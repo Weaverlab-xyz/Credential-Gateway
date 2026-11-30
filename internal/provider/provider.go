@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 )
 
 // Ref identifies a credential inside a vault. Keys are provider specific, e.g.
@@ -21,6 +22,12 @@ type Secret struct {
 	Fields       map[string]string
 	ChangeMarker string
 	Release      func(context.Context) error
+	// CacheUntil, when set, lets the broker reuse this secret until then even if
+	// the provider has no cache_ttl (dynamic secrets: one lease serves many calls).
+	CacheUntil time.Time
+	// Revoke, when set, is called once when the broker drops the secret
+	// (eviction or shutdown), e.g. to revoke a dynamic-secret lease. Best effort.
+	Revoke func(context.Context) error
 }
 
 // Field returns a field value and whether it exists.

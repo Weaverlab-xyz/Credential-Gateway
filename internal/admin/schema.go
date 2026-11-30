@@ -54,7 +54,9 @@ var Schema = []TypeSchema{
 			{Key: "api_version", Label: "API version", Kind: "text", Default: "2026-04-28"},
 		}, common...),
 		Ref: []Field{
-			{Key: "path", Label: "Secret path", Kind: "text", Help: "e.g. prod/db/password (folder prod/db, secret password)"},
+			{Key: "kind", Label: "Secret type", Kind: "select", Options: []string{"static", "dynamic"}, Default: "static",
+				Help: "static: read a stored secret. dynamic: generate a short-lived credential (lease) on demand; the gateway reuses it until it expires and revokes it on shutdown."},
+			{Key: "path", Label: "Secret path", Kind: "text", Help: "e.g. prod/db/password (folder prod/db, secret password). For dynamic: folder/name of the dynamic secret."},
 		},
 	},
 	{

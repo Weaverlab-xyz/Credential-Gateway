@@ -101,6 +101,17 @@ Same API registration and access as Password Safe; grant the RunAs user read acc
 
 Applications then use the gateway as an HTTP proxy for `http://api.example.com/...`. The gateway connects to the destination over HTTPS and adds the credential. Any credentials the application sent are removed, and redirects are not followed.
 
+### Dynamic secrets (Workload Credentials)
+
+For a Workload Credentials connector set **Secret type** to `dynamic` and the path to the dynamic secret (for example `prod/aws-role`).
+Each use generates a short-lived credential (a *lease*). The gateway reuses a lease until 30 seconds before it expires, then generates
+a new one, and revokes outstanding leases on shutdown or config reload. Some leases (for example AWS STS assumed roles) cannot be
+revoked and simply expire.
+
+The credential's fields keep the names the vault returns (for example `accessKeyId`, `secretAccessKey`, `sessionToken`, `client_id`, `client_secret`),
+so inject them with a **header template**, e.g. `{{.client_secret}}`. The proxy cannot sign AWS (SigV4) requests, so AWS dynamic credentials are
+not useful for proxy injection yet.
+
 ## 6. Callers and CCP accounts
 
 **Callers & CCP**: add callers with source CIDRs, client certificate CN and/or AppID. *All* identifiers you set must match.

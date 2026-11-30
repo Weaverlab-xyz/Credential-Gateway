@@ -17,6 +17,19 @@ type entry struct {
 	mu      sync.Mutex
 	fields  map[string]string
 	expires time.Time
+	revoke  func(context.Context) error
+}
+
+// drop zeroes the cached value and revokes any lease. Caller holds e.mu.
+func (e *entry) drop() {
+	zero(e.fields)
+	e.fields = nil
+	if e.revoke != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = e.revoke(ctx) // best effort: some leases (e.g. AWS STS) cannot be revoked
+		cancel()
+		e.revoke = nil
+	}
 }
 
 type Broker struct {
@@ -31,7 +44,8 @@ func New() *Broker {
 }
 
 // Add registers a provider with a cache TTL (0 = never cache, the safe default
-// for Password Safe where check-in may rotate the password).
+// for Password Safe where check-in may rotate the password). Secrets that carry
+// their own expiry (dynamic secrets) are cached until then regardless.
 func (b *Broker) Add(p provider.Provider, ttl time.Duration) {
 	b.providers[p.Name()] = p
 	b.ttl[p.Name()] = ttl
@@ -60,10 +74,6 @@ func (b *Broker) Get(ctx context.Context, name string, ref provider.Ref) (map[st
 	if !ok {
 		return nil, fmt.Errorf("unknown provider %q", name)
 	}
-	ttl := b.ttl[name]
-	if ttl <= 0 {
-		return b.fetch(ctx, p, ref)
-	}
 	k := key(name, ref)
 	b.mu.Lock()
 	e := b.cache[k]
@@ -73,44 +83,49 @@ func (b *Broker) Get(ctx context.Context, name string, ref provider.Ref) (map[st
 	}
 	b.mu.Unlock()
 
-	e.mu.Lock() // also dedupes concurrent fetches of the same key
+	e.mu.Lock() // also dedupes concurrent fetches (and lease generation) of the same key
 	defer e.mu.Unlock()
 	if e.fields != nil && time.Now().Before(e.expires) {
 		return clone(e.fields), nil
 	}
-	zero(e.fields)
-	f, err := b.fetch(ctx, p, ref)
-	if err != nil {
-		e.fields = nil
-		return nil, err
-	}
-	e.fields, e.expires = clone(f), time.Now().Add(ttl)
-	return f, nil
-}
+	e.drop()
 
-func (b *Broker) fetch(ctx context.Context, p provider.Provider, ref provider.Ref) (map[string]string, error) {
 	s, err := p.Get(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
 	out := clone(s.Fields)
-	s.Zero()
 	if s.Release != nil {
 		if err := s.Release(context.WithoutCancel(ctx)); err != nil {
+			s.Zero()
 			return nil, fmt.Errorf("release: %w", err)
 		}
 	}
+	until := time.Time{}
+	if ttl := b.ttl[name]; ttl > 0 {
+		until = time.Now().Add(ttl)
+	}
+	if !s.CacheUntil.IsZero() && (until.IsZero() || s.CacheUntil.Before(until)) {
+		until = s.CacheUntil
+	}
+	if until.After(time.Now()) {
+		e.fields, e.expires, e.revoke = clone(out), until, s.Revoke
+		s.Fields = nil // the cache owns its own copy
+		return out, nil
+	}
+	// Not cacheable: hand the value out and let any lease expire on its own.
+	// (Revoking here would kill the credential before the caller can use it.)
+	s.Zero()
 	return out, nil
 }
 
-// Close zeroes the cache.
+// Close zeroes the cache and revokes outstanding leases.
 func (b *Broker) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, e := range b.cache {
 		e.mu.Lock()
-		zero(e.fields)
-		e.fields = nil
+		e.drop()
 		e.mu.Unlock()
 	}
 }

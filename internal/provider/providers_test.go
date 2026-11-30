@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/beyondtrust-se/ccgateway/internal/provider"
 	_ "github.com/beyondtrust-se/ccgateway/internal/provider/passwordsafe"
@@ -157,5 +159,72 @@ func TestWorkloadIdentityTokenFileRotation(t *testing.T) {
 	p.Get(context.Background(), provider.Ref{"path": "a/b"})
 	if len(seen) != 2 || seen[0] != "Bearer jwt-1" || seen[1] != "Bearer jwt-2" {
 		t.Fatalf("tokens sent: %v", seen)
+	}
+}
+
+func TestWorkloadCredsDynamicGenerateAndRevoke(t *testing.T) {
+	var gens, revokes int32
+	exp := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/site/s/wlc/dynamic/aws-role/generate" && r.URL.Query().Get("folder") == "prod":
+			atomic.AddInt32(&gens, 1)
+			w.WriteHeader(201)
+			fmt.Fprintf(w, `{"secret":{"accessKeyId":"AKIA1","secretAccessKey":"sek","leaseId":"L-1","expiration":%q}}`, exp)
+		case r.Method == "DELETE" && r.URL.Path == "/site/s/wlc/leases/id/L-1":
+			atomic.AddInt32(&revokes, 1)
+			w.WriteHeader(204)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	p, err := provider.New("workloadcreds", "wlc", map[string]any{"site_id": "s", "api_url": srv.URL + "/site", "token": "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := p.Get(context.Background(), provider.Ref{"kind": "dynamic", "path": "prod/aws-role"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Fields["accessKeyId"] != "AKIA1" || s.CacheUntil.IsZero() || s.CacheUntil.After(time.Now().Add(time.Hour)) {
+		t.Fatalf("bad dynamic secret: %+v until=%v", s.Fields, s.CacheUntil)
+	}
+	if err := s.Revoke(context.Background()); err != nil || revokes != 1 {
+		t.Fatalf("revoke err=%v n=%d", err, revokes)
+	}
+}
+
+func TestDynamicPermissionDeniedMapsToForbidden(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		w.Write([]byte(`{"code":"aws_permission_denied","message":"no"}`))
+	}))
+	defer srv.Close()
+	p, _ := provider.New("workloadcreds", "wlc", map[string]any{"site_id": "s", "api_url": srv.URL + "/site", "token": "t"})
+	if _, err := p.Get(context.Background(), provider.Ref{"kind": "dynamic", "name": "x"}); !errors.Is(err, provider.ErrForbidden) {
+		t.Fatalf("want ErrForbidden, got %v", err)
+	}
+}
+
+func TestNotRevocableLeaseIsNotAnError(t *testing.T) {
+	exp := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			w.WriteHeader(400)
+			w.Write([]byte(`{"code":"lease_not_revocable","message":"AWS STS"}`))
+			return
+		}
+		w.WriteHeader(201)
+		fmt.Fprintf(w, `{"secret":{"leaseId":"L","expiration":%q,"accessKeyId":"A"}}`, exp)
+	}))
+	defer srv.Close()
+	p, _ := provider.New("workloadcreds", "wlc", map[string]any{"site_id": "s", "api_url": srv.URL + "/site", "token": "t"})
+	s, err := p.Get(context.Background(), provider.Ref{"kind": "dynamic", "name": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Revoke(context.Background()); err != nil {
+		t.Fatalf("STS lease revoke should be ignored, got %v", err)
 	}
 }
