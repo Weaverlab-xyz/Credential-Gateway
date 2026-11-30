@@ -11,8 +11,8 @@ import (
 	"net/url"
 	"strconv"
 
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
-	"github.com/beyondtrust-se/ccgateway/internal/provider/beyondinsight"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/beyondinsight"
 )
 
 const Type = "passwordsafe"

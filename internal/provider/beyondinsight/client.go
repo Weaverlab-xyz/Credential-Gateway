@@ -19,8 +19,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
-	"github.com/beyondtrust-se/ccgateway/internal/provider/httpx"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/httpx"
 )
 
 // MaxBody caps any response; Secrets Safe files are limited to 5 MB by the safe.

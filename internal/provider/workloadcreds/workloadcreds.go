@@ -22,8 +22,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
-	"github.com/beyondtrust-se/ccgateway/internal/provider/httpx"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/httpx"
 )
 
 const (

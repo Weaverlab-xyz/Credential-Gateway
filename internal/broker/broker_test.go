@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/beyondtrust-se/ccgateway/internal/broker"
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 )
 
 type fake struct {

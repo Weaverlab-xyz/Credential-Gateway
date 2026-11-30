@@ -1,5 +1,7 @@
 # Credential Gateway
 
+[![CI](https://github.com/Weaverlab-xyz/Credential-Gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/Weaverlab-xyz/Credential-Gateway/actions/workflows/ci.yml)
+
 A safe-agnostic gateway that gives downstream applications plug-and-play access to
 BeyondTrust-managed credentials, similar in spirit to Idira/CyberArk CCP and its connector
 marketplace, but not limited to credential rotation.
@@ -51,3 +53,9 @@ copy config.example.yaml config.yaml   # edit providers, callers, accounts
 - If check-in fails after a successful read, the broker currently fails the request (fail closed).
 - Verified against mock safes only. A live run against real Password Safe/Secrets Safe and Workload Credentials tenants has not been done.
 # Credential-Gateway
+
+## Support and status
+
+This is an open-source project released under the [Apache License 2.0](LICENSE). Unless stated otherwise it is **not** an officially
+supported BeyondTrust product: use GitHub issues for bugs and questions and read [SECURITY.md](SECURITY.md) to report vulnerabilities.
+See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved.

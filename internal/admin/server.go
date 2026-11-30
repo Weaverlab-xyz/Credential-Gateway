@@ -24,10 +24,10 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/beyondtrust-se/ccgateway/internal/app"
-	"github.com/beyondtrust-se/ccgateway/internal/audit"
-	"github.com/beyondtrust-se/ccgateway/internal/config"
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/app"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 )
 
 //go:embed static
@@ -122,7 +122,16 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			recent = append(recent, t)
 		}
 	}
-	s.fails[ip] = recent
+	if len(recent) == 0 {
+		delete(s.fails, ip)
+	} else {
+		s.fails[ip] = recent
+	}
+	for id, exp := range s.sessions { // drop expired sessions
+		if time.Now().After(exp) {
+			delete(s.sessions, id)
+		}
+	}
 	locked := len(recent) >= 5
 	s.sessMu.Unlock()
 	if locked {
@@ -130,7 +139,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct{ Token string }
-	json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) // a bad body just yields an empty token below
 	want, err := s.adminToken()
 	if err != nil || body.Token == "" || subtle.ConstantTimeCompare([]byte(body.Token), []byte(want)) != 1 {
 		s.sessMu.Lock()
@@ -146,8 +155,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.sessMu.Lock()
 	s.sessions[id] = time.Now().Add(8 * time.Hour)
 	s.sessMu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: "ccgw_session", Value: id, Path: "/", HttpOnly: true,
-		Secure: !s.App.State().Cfg.Admin.Insecure, SameSite: http.SameSiteStrictMode, MaxAge: 8 * 3600})
+	cookie := &http.Cookie{ //nolint:gosec // Secure is true unless admin.insecure_http (loopback lab only)
+		Name: "ccgw_session", Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 8 * 3600,
+		// Secure is always on except when admin.insecure_http is set (loopback lab use only).
+		Secure: !s.App.State().Cfg.Admin.Insecure,
+	}
+	http.SetCookie(w, cookie)
 	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "login", Caller: ip})
 	jsonOut(w, 200, map[string]bool{"ok": true})
 }
@@ -251,7 +264,7 @@ func checkNoInlineSecrets(opts map[string]any) error {
 
 func (s *Server) writeAtomic(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if err := os.WriteFile(tmp, data, 0o600); err != nil { //nolint:gosec // path is the operator-configured config/connector location, not request input
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -311,13 +324,19 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	cand.Broker.Close()
 
-	os.WriteFile(s.App.Path+".bak", prev, 0o600)
+	if err := os.WriteFile(s.App.Path+".bak", prev, 0o600); err != nil { //nolint:gosec // operator-configured config path, not request input
+		jerr(w, 500, "cannot write backup, config not changed: "+err.Error())
+		return
+	}
 	if err := s.writeAtomic(s.App.Path, data); err != nil {
 		jerr(w, 500, err.Error())
 		return
 	}
 	if err := s.App.Load(); err != nil {
-		s.writeAtomic(s.App.Path, prev) // roll back
+		if rerr := s.writeAtomic(s.App.Path, prev); rerr != nil { // roll back
+			jerr(w, 500, "reload failed AND rollback failed (restore config.yaml.bak by hand): "+rerr.Error())
+			return
+		}
 		jerr(w, 500, "reload failed, rolled back: "+err.Error())
 		return
 	}
@@ -367,16 +386,21 @@ func (s *Server) putConnector(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prev, hadPrev := os.ReadFile(path)
+	prev, readErr := os.ReadFile(path)
 	if err := s.writeAtomic(path, data); err != nil {
 		jerr(w, 500, err.Error())
 		return
 	}
 	if err := s.App.Load(); err != nil {
-		if hadPrev == nil {
-			s.writeAtomic(path, prev)
-		} else {
-			os.Remove(path)
+		var rerr error
+		if readErr == nil { // there was a previous version: restore it
+			rerr = s.writeAtomic(path, prev)
+		} else { // brand new connector: remove it
+			rerr = os.Remove(path)
+		}
+		if rerr != nil {
+			jerr(w, 500, "connector rejected ("+err.Error()+") AND rollback failed: "+rerr.Error())
+			return
 		}
 		jerr(w, 400, err.Error())
 		return
@@ -399,9 +423,15 @@ func (s *Server) deleteConnector(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 404, "connector not found (it may live in a differently named file)")
 		return
 	}
-	os.Remove(path)
+	if err := os.Remove(path); err != nil {
+		jerr(w, 500, err.Error())
+		return
+	}
 	if err := s.App.Load(); err != nil {
-		s.writeAtomic(path, prev)
+		if rerr := s.writeAtomic(path, prev); rerr != nil {
+			jerr(w, 500, err.Error()+" AND restoring the connector failed: "+rerr.Error())
+			return
+		}
 		jerr(w, 500, err.Error())
 		return
 	}

@@ -19,13 +19,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/beyondtrust-se/ccgateway/internal/audit"
-	"github.com/beyondtrust-se/ccgateway/internal/broker"
-	"github.com/beyondtrust-se/ccgateway/internal/config"
-	"github.com/beyondtrust-se/ccgateway/internal/connector"
-	"github.com/beyondtrust-se/ccgateway/internal/identity"
-	"github.com/beyondtrust-se/ccgateway/internal/mitm"
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/identity"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 )
 
 type Handler struct {
@@ -36,6 +36,9 @@ type Handler struct {
 	CA         *mitm.CA // nil = CONNECT refused
 	// Transport is used for upstream calls; nil gives a verifying default.
 	Transport http.RoundTripper
+
+	once   sync.Once
+	shared *http.Transport
 }
 
 var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
@@ -45,11 +48,18 @@ func (h *Handler) transport() http.RoundTripper {
 	if h.Transport != nil {
 		return h.Transport
 	}
-	return &http.Transport{
-		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
-		Proxy:               nil, // never chain through env proxies (would loop / leak creds)
-		TLSHandshakeTimeout: 10 * time.Second,
-	}
+	// One shared transport so upstream connections are pooled and reused.
+	h.once.Do(func() {
+		h.shared = &http.Transport{
+			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+			Proxy:                 nil, // never chain through env proxies (would loop / leak creds)
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 60 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+			MaxIdleConnsPerHost:   16,
+		}
+	})
+	return h.shared
 }
 
 func deny(w http.ResponseWriter, status int, msg string) { http.Error(w, msg, status) }

@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/beyondtrust-se/ccgateway/internal/connector"
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 )
 
 // ssServer mimics the documented Secrets Safe behaviour: list returns
@@ -24,10 +24,10 @@ func ssServer(decrypts *int32) *httptest.Server {
 		{"Id": "c1", "Title": "svc", "FolderPath": "Apps", "SecretType": "Credential", "Username": "u", "Password": "pw"},
 	}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == base+"/Auth/SignAppin":
+		switch r.URL.Path {
+		case base + "/Auth/SignAppin":
 			w.Write([]byte("{}"))
-		case r.URL.Path == base+"/Secrets-Safe/Secrets":
+		case base + "/Secrets-Safe/Secrets":
 			dec := strings.EqualFold(r.URL.Query().Get("decrypt"), "true")
 			if dec {
 				atomic.AddInt32(decrypts, 1)
@@ -47,9 +47,9 @@ func ssServer(decrypts *int32) *httptest.Server {
 				out = append(out, c)
 			}
 			json.NewEncoder(w).Encode(out)
-		case r.URL.Path == base+"/Secrets-Safe/Secrets/c1":
+		case base + "/Secrets-Safe/Secrets/c1":
 			json.NewEncoder(w).Encode(map[string]any{"Id": "c1", "Username": "u", "Password": "pw", "SecretType": "Credential"})
-		case r.URL.Path == base+"/Secrets-Safe/Secrets/f1/file/download":
+		case base + "/Secrets-Safe/Secrets/f1/file/download":
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.Write([]byte("-----BEGIN KEY-----\nabc\n-----END KEY-----\n"))
 		default:
@@ -82,15 +82,15 @@ func TestSecretsSafeTextFileCredential(t *testing.T) {
 			t.Fatal("a different secret's decrypted value leaked into the result")
 		}
 	}
-	if decrypts != 1 {
-		t.Fatalf("decrypt should be requested exactly once, got %d", decrypts)
+	if atomic.LoadInt32(&decrypts) != 1 {
+		t.Fatalf("decrypt should be requested exactly once, got %d", atomic.LoadInt32(&decrypts))
 	}
 
 	f, err := p.Get(ctx, provider.Ref{"title": "tls-key", "path": "Apps"})
 	if err != nil || !strings.HasPrefix(f.Fields["content"], "-----BEGIN KEY-----") || f.Fields["filename"] != "key.pem" || f.Fields["filehash"] != "abc" {
 		t.Fatalf("file: err=%v fields=%v", err, f)
 	}
-	if decrypts != 1 {
+	if atomic.LoadInt32(&decrypts) != 1 {
 		t.Fatal("file lookup must not ask the safe to decrypt")
 	}
 
@@ -98,7 +98,7 @@ func TestSecretsSafeTextFileCredential(t *testing.T) {
 	if err != nil || c.Fields["password"] != "pw" || c.Fields["username"] != "u" {
 		t.Fatalf("credential regression: err=%v fields=%v", err, c)
 	}
-	if decrypts != 1 {
+	if atomic.LoadInt32(&decrypts) != 1 {
 		t.Fatal("credential lookup must not ask the safe to decrypt")
 	}
 }
