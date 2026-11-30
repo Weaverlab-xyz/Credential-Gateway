@@ -12,6 +12,7 @@ import (
 	"github.com/beyondtrust-se/ccgateway/internal/ccp"
 	"github.com/beyondtrust-se/ccgateway/internal/config"
 	"github.com/beyondtrust-se/ccgateway/internal/connector"
+	"github.com/beyondtrust-se/ccgateway/internal/mitm"
 	"github.com/beyondtrust-se/ccgateway/internal/provider"
 	"github.com/beyondtrust-se/ccgateway/internal/proxy"
 )
@@ -58,10 +59,18 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 			}
 		}
 	}
+	var ca *mitm.CA
+	if m := cfg.Proxy.MITM; m.Enabled() {
+		var err error
+		if ca, err = mitm.Load(m.CACert, m.CAKey); err != nil {
+			br.Close()
+			return nil, err
+		}
+	}
 	return &State{
 		Cfg: cfg, Broker: br, Conns: conns,
 		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al}).Routes(),
-		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al},
+		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca},
 	}, nil
 }
 

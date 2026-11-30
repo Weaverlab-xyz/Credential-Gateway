@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,13 +19,41 @@ import (
 	"github.com/beyondtrust-se/ccgateway/internal/app"
 	"github.com/beyondtrust-se/ccgateway/internal/audit"
 	"github.com/beyondtrust-se/ccgateway/internal/config"
+	"github.com/beyondtrust-se/ccgateway/internal/mitm"
 
 	_ "github.com/beyondtrust-se/ccgateway/internal/provider/passwordsafe"
 	_ "github.com/beyondtrust-se/ccgateway/internal/provider/secretssafe"
 	_ "github.com/beyondtrust-se/ccgateway/internal/provider/workloadcreds"
 )
 
+func genCA(args []string) {
+	fs := flag.NewFlagSet("gen-ca", flag.ExitOnError)
+	out := fs.String("out", "./certs", "directory for ca.crt and ca.key")
+	permit := fs.String("permit", "", "comma-separated domains the CA may issue for (required), e.g. api.example.com,*.corp.example")
+	days := fs.Int("days", 730, "CA lifetime in days")
+	fs.Parse(args)
+	var domains []string
+	for _, d := range strings.Split(*permit, ",") {
+		if d = strings.TrimSpace(d); d != "" {
+			domains = append(domains, d)
+		}
+	}
+	certPEM, keyPEM, err := mitm.Generate(domains, *days)
+	if err != nil {
+		log.Fatal(err)
+	}
+	cp, kp, err := mitm.WriteFiles(*out, certPEM, keyPEM)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("Created %s and %s\nDistribute ONLY %s to clients; protect %s like any CA key.\nThe CA can only ever issue for: %s\n", cp, kp, cp, kp, strings.Join(domains, ", "))
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "gen-ca" {
+		genCA(os.Args[2:])
+		return
+	}
 	cfgPath := flag.String("config", "config.yaml", "path to config file")
 	verify := flag.String("verify-audit", "", "verify an audit log's hash chain and exit")
 	flag.Parse()

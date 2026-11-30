@@ -19,6 +19,9 @@ admin:                             # web console (changes here are written back 
 
 proxy:                             # injecting forward proxy (omit listen to disable)
   listen: ":3128"
+  # mitm:                          # optional: accept HTTPS CONNECT for hosts that have a connector
+  #   ca_cert: ./certs/ca.crt      # make one with: ccgateway gen-ca -permit api.example.com
+  #   ca_key: ./certs/ca.key       # clients must trust ca_cert
 
 # One entry per safe instance. Add as many as you like, of any mix of types.
 providers:

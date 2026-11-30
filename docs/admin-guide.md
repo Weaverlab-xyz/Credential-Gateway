@@ -122,6 +122,37 @@ The credential's fields keep the names the safe returns (for example `accessKeyI
 so inject them with a **header template**, e.g. `{{.client_secret}}`. The proxy cannot sign AWS (SigV4) requests, so AWS dynamic credentials are
 not useful for proxy injection yet.
 
+### HTTPS proxy settings (CONNECT interception)
+
+Most applications simply set an HTTP proxy and call `http://host/...`, which needs nothing extra. Some clients can only speak
+HTTPS through a proxy (they send `CONNECT host:443`). To support them the gateway terminates the tunnel, injects the credential,
+and re-encrypts to the destination. This needs a **CA that your clients trust**:
+
+1. Create a CA that can only ever issue for the hosts you list (name constraints limit the damage if its key leaks):
+
+```powershell
+.\ccgateway.exe gen-ca -out .\certs -permit "api.example.com,*.corp.example"
+```
+
+   Or issue a CA from your own PKI. It must be a CA certificate that can sign certificates.
+2. Point the proxy at the files (the key is read from disk by path, never stored in the config):
+
+```yaml
+proxy:
+  listen: :3128
+  mitm:
+    ca_cert: ./certs/ca.crt
+    ca_key: ./certs/ca.key      # protect like any CA key: service account read-only access
+```
+
+3. Install **only `ca.crt`** in the trust store of the applications that use the proxy. Never distribute `ca.key`.
+4. Restart the gateway (the CA is read at startup and on config reload).
+
+Safeguards: a tunnel is accepted only for a host that has a connector the caller may use (anything else gets 403); the certificate is
+issued for exactly that host (a client asking for another name is refused); leaf certificates last 24 hours and live only in memory;
+and every request inside the tunnel is checked against the connector's host, path prefix and callers like any other request.
+Applications that pin certificates will reject the gateway's certificate and must use plain-HTTP proxying instead.
+
 ## 6. Callers and CCP accounts
 
 **Callers & CCP**: add callers with source CIDRs, client certificate CN and/or AppID. *All* identifiers you set must match.

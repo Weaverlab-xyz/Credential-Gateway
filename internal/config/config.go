@@ -42,7 +42,17 @@ type AdminConfig struct {
 
 type ProxyConfig struct {
 	Listen string `yaml:"listen"` // empty = disabled
+	// MITM enables HTTPS (CONNECT) interception for hosts that have a connector.
+	// Both files are customer-supplied; clients must trust ca_cert.
+	MITM MITMConfig `yaml:"mitm"`
 }
+
+type MITMConfig struct {
+	CACert string `yaml:"ca_cert"`
+	CAKey  string `yaml:"ca_key"`
+}
+
+func (m MITMConfig) Enabled() bool { return m.CACert != "" || m.CAKey != "" }
 
 // ProviderConfig is one safe instance. Everything besides name/type/cache_ttl
 // is passed to the provider factory unchanged.
@@ -133,6 +143,9 @@ func (c *Config) Validate() error {
 	}
 	if c.CCP.Listen != "" && !c.CCP.Insecure && (c.CCP.CertFile == "" || c.CCP.KeyFile == "") {
 		return fmt.Errorf("ccp.listen requires tls_cert and tls_key (or insecure_http: true for lab use)")
+	}
+	if m := c.Proxy.MITM; m.Enabled() && (m.CACert == "" || m.CAKey == "") {
+		return fmt.Errorf("proxy.mitm needs both ca_cert and ca_key")
 	}
 	if c.Admin.Listen != "" {
 		if c.Admin.TokenEnv == "" && c.Admin.TokenFile == "" {

@@ -40,7 +40,7 @@ copy config.example.yaml config.yaml   # edit providers, callers, accounts
 
 - **Default deny.** No matching connector/account, or caller not permitted, gives 403, and the two cases are indistinguishable to the caller.
 - **Callers**: every identifier configured on a caller must match (AND): mTLS cert CN, source CIDR, and, on the CCP endpoint only, `AppID`. `AppID` is a label, not a secret; pair it with CIDR or mTLS. `X-Forwarded-For` is ignored.
-- **Proxy**: client-supplied `Authorization`/`Proxy-Authorization` are stripped before injection; redirects are not followed (credentials never follow a redirect to another host); `CONNECT` is refused; a plaintext upstream requires `allow_plaintext: true` per connector.
+- **Proxy**: client-supplied `Authorization`/`Proxy-Authorization` are stripped before injection; redirects are not followed (credentials never follow a redirect to another host); `CONNECT` is refused unless `proxy.mitm` is configured (then only for hosts with a connector the caller may use, with a per-host certificate from a customer-supplied, name-constrained CA); a plaintext upstream requires `allow_plaintext: true` per connector.
 - **Secrets** live only in memory, are zeroed after use, and never appear in logs or the audit trail. Safe hold (Password Safe request) is released right after the read; failures also release.
 - **Caching** is per provider (`cache_ttl`, default off). Leave Password Safe uncached unless rotation on check-in is not in play.
 - **Audit** is hash-chained JSONL; `-verify-audit` detects edits and truncation.
@@ -48,7 +48,6 @@ copy config.example.yaml config.yaml   # edit providers, callers, accounts
 ## Known limits / next steps
 
 - Workload Credentials authenticates with workload identity (a platform-issued OIDC token read from a file, no provisioned secret) or, as a fallback, a Pathfinder PAT. Password Safe/Secrets Safe use an API Key Policy registration (key + RunAs user, plus an extra `token=` PAT factor if required) or an OAuth client. OIDC/SSO login for the console is planned; for now it uses a bootstrap admin token supplied by reference.
-- HTTPS interception for clients that insist on `CONNECT` is not implemented.
 - If check-in fails after a successful read, the broker currently fails the request (fail closed).
 - Verified against mock safes only. A live run against real Password Safe/Secrets Safe and Workload Credentials tenants has not been done.
 # Credential-Gateway
