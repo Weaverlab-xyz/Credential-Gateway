@@ -1,0 +1,55 @@
+# Credential Gateway
+
+A vault-agnostic gateway that gives downstream applications plug-and-play access to
+BeyondTrust-managed credentials, similar in spirit to Idira/CyberArk CCP and its connector
+marketplace, but not limited to credential rotation.
+
+Two front-ends share one core:
+
+| Front-end | What apps do |
+|---|---|
+| **CCP-compatible API** `GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=` | Existing CCP-integrated apps keep their code and point at the gateway. |
+| **Injecting forward proxy** | Apps send plain `http://` proxy requests; the gateway fetches the secret and injects it (basic, bearer, header, query, template), then forwards to the upstream, over HTTPS by default. No app change beyond a proxy setting. |
+
+Back-ends (providers), selectable per connector/account, any number of instances:
+
+- `workloadcreds`: BeyondTrust Workload Credentials (`/wlc/static/{name}?folder=`), best fit for non-human credentials.
+- `passwordsafe`: managed accounts (request, credential, **always** check-in).
+- `secretssafe`: Secrets Safe credential secrets.
+
+Adding a downstream app is a connector YAML file in `connectors/`, with no code. Adding a vault is a
+package implementing `provider.Provider`.
+
+## Web console
+
+An embedded admin console (no extra install) configures vaults, connectors, callers and CCP accounts, with
+**Test connection** / **Test secret reference** buttons, an audit viewer and hot reload. It never stores or accepts
+secret values: vault credentials (Pathfinder PATs, API keys) are entered as environment-variable or file references.
+See [docs/admin-guide.md](docs/admin-guide.md).
+
+## Run
+
+```powershell
+go build -o ccgateway.exe ./cmd/ccgateway
+copy config.example.yaml config.yaml   # edit providers, callers, accounts
+.\ccgateway.exe -config config.yaml
+.\ccgateway.exe -verify-audit audit.jsonl
+```
+
+## Security model
+
+- **Default deny.** No matching connector/account, or caller not permitted, gives 403, and the two cases are indistinguishable to the caller.
+- **Callers**: every identifier configured on a caller must match (AND): mTLS cert CN, source CIDR, and, on the CCP endpoint only, `AppID`. `AppID` is a label, not a secret; pair it with CIDR or mTLS. `X-Forwarded-For` is ignored.
+- **Proxy**: client-supplied `Authorization`/`Proxy-Authorization` are stripped before injection; redirects are not followed (credentials never follow a redirect to another host); `CONNECT` is refused; a plaintext upstream requires `allow_plaintext: true` per connector.
+- **Secrets** live only in memory, are zeroed after use, and never appear in logs or the audit trail. Vault hold (Password Safe request) is released right after the read; failures also release.
+- **Caching** is per provider (`cache_ttl`, default off). Leave Password Safe uncached unless rotation on check-in is not in play.
+- **Audit** is hash-chained JSONL; `-verify-audit` detects edits and truncation.
+
+## Known limits / next steps
+
+- Vault auth uses a Pathfinder Personal Access Token (Workload Credentials bearer; Password Safe/Secrets Safe: an extra `token=` factor on API Key Policy registrations, never standalone) or an API key/OAuth client. OIDC/SSO login for the console is planned; for now it uses a bootstrap admin token supplied by reference. Dynamic secrets (`/dynamic/{name}/generate`, leases) are not yet supported.
+- HTTPS interception for clients that insist on `CONNECT` is not implemented.
+- Secrets Safe: only fields returned by *get secret* (credential type) are exposed; text/file secret shapes are unverified.
+- If check-in fails after a successful read, the broker currently fails the request (fail closed).
+- Verified against mock vaults only. A live run against real Password Safe/Secrets Safe and Workload Credentials tenants has not been done.
+# Credential-Gateway
