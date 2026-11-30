@@ -1,0 +1,261 @@
+package admin
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+)
+
+// SSO uses the OIDC authorization-code flow with PKCE as a public client, so no
+// client secret is ever configured or stored. Safeguards:
+//   - state is single use, expires in 10 minutes, and is bound to the browser that
+//     started the login by a cookie (prevents login CSRF / session fixation);
+//   - the ID token's signature, issuer, audience and expiry are verified by
+//     go-oidc, and its nonce must match the one sent;
+//   - authorization is default deny: an admin group claim, or an allowlist of
+//     immutable subjects / verified emails. Having an account at the IdP is not enough.
+
+const (
+	oidcCookie   = "ccgw_oidc"
+	oidcStateTTL = 10 * time.Minute
+)
+
+type pendingLogin struct {
+	verifier, nonce string
+	exp             time.Time
+}
+
+type oidcAuth struct {
+	cfg    config.OIDCConfig
+	secure bool
+
+	mu       sync.Mutex
+	provider *oidc.Provider
+	pending  map[string]pendingLogin
+}
+
+func newOIDC(cfg config.OIDCConfig, secure bool) *oidcAuth {
+	return &oidcAuth{cfg: cfg, secure: secure, pending: map[string]pendingLogin{}}
+}
+
+func randToken(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // the OS random source failing is unrecoverable
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// discover resolves the IdP lazily so an IdP outage cannot stop the gateway
+// from starting; it is retried on the next login attempt.
+func (o *oidcAuth) discover(ctx context.Context) (*oidc.Provider, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.provider != nil {
+		return o.provider, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	p, err := oidc.NewProvider(ctx, o.cfg.Issuer)
+	if err != nil {
+		return nil, err
+	}
+	o.provider = p
+	return p, nil
+}
+
+func (o *oidcAuth) oauthConfig(p *oidc.Provider) *oauth2.Config {
+	scopes := o.cfg.Scopes
+	if len(scopes) == 0 {
+		scopes = []string{"profile", "email"}
+	}
+	hasOpenID := false
+	for _, s := range scopes {
+		hasOpenID = hasOpenID || s == oidc.ScopeOpenID
+	}
+	if !hasOpenID {
+		scopes = append([]string{oidc.ScopeOpenID}, scopes...)
+	}
+	return &oauth2.Config{ClientID: o.cfg.ClientID, Endpoint: p.Endpoint(), RedirectURL: o.cfg.RedirectURL, Scopes: scopes}
+}
+
+// authorize applies the default-deny admin rules to verified ID token claims.
+// It returns a display identity and whether the user may administer the gateway.
+func (o *oidcAuth) authorize(claims map[string]any) (who string, ok bool) {
+	email, _ := claims["email"].(string)
+	sub, _ := claims["sub"].(string)
+	who = email
+	if who == "" {
+		who = sub
+	}
+
+	if g := o.cfg.AdminGroup; g != "" && o.cfg.GroupClaim != "" {
+		switch v := claims[o.cfg.GroupClaim].(type) {
+		case string:
+			if v == g {
+				return who, true
+			}
+		case []any:
+			for _, x := range v {
+				if s, _ := x.(string); s == g {
+					return who, true
+				}
+			}
+		}
+	}
+	for _, s := range o.cfg.AllowedSubjects {
+		if sub != "" && subtle.ConstantTimeCompare([]byte(s), []byte(sub)) == 1 {
+			return who, true
+		}
+	}
+	if email != "" {
+		verified := claims["email_verified"] == true
+		if v, isStr := claims["email_verified"].(string); isStr {
+			verified = strings.EqualFold(v, "true")
+		}
+		if verified || o.cfg.AllowUnverifiedEmail {
+			for _, e := range o.cfg.AllowedEmails {
+				if strings.EqualFold(e, email) {
+					return who, true
+				}
+			}
+		}
+	}
+	return who, false
+}
+
+func (s *Server) cookieFor(name, value, path string, maxAge int, site http.SameSite) *http.Cookie {
+	return &http.Cookie{ //nolint:gosec // Secure is true unless admin.insecure_http (loopback lab only)
+		Name: name, Value: value, Path: path, HttpOnly: true, SameSite: site, MaxAge: maxAge,
+		Secure: !s.App.State().Cfg.Admin.Insecure,
+	}
+}
+
+func (s *Server) loginOptions(w http.ResponseWriter, _ *http.Request) {
+	a := s.App.State().Cfg.Admin
+	jsonOut(w, 200, map[string]bool{"sso": s.oidc != nil, "token": a.TokenEnv != "" || a.TokenFile != ""})
+}
+
+func (s *Server) oidcLogin(w http.ResponseWriter, r *http.Request) {
+	if s.oidc == nil {
+		http.NotFound(w, r)
+		return
+	}
+	p, err := s.oidc.discover(r.Context())
+	if err != nil {
+		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "error", Detail: "sso: identity provider discovery failed", Caller: clientIP(r)})
+		http.Error(w, "the identity provider is unavailable; try again or use the admin token", http.StatusBadGateway)
+		return
+	}
+	state, nonce, verifier := randToken(32), randToken(32), oauth2.GenerateVerifier()
+	s.oidc.mu.Lock()
+	for k, v := range s.oidc.pending { // drop expired attempts
+		if time.Now().After(v.exp) {
+			delete(s.oidc.pending, k)
+		}
+	}
+	if len(s.oidc.pending) > 1000 { // bound memory against login floods
+		s.oidc.mu.Unlock()
+		http.Error(w, "too many sign-in attempts; try again shortly", http.StatusTooManyRequests)
+		return
+	}
+	s.oidc.pending[state] = pendingLogin{verifier: verifier, nonce: nonce, exp: time.Now().Add(oidcStateTTL)}
+	s.oidc.mu.Unlock()
+
+	// Lax (not Strict) because the IdP redirects back with a top-level cross-site navigation.
+	http.SetCookie(w, s.cookieFor(oidcCookie, state, "/auth", int(oidcStateTTL.Seconds()), http.SameSiteLaxMode))
+	url := s.oidc.oauthConfig(p).AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier))
+	http.Redirect(w, r, url, http.StatusFound)
+}
+
+func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
+	if s.oidc == nil {
+		http.NotFound(w, r)
+		return
+	}
+	ip := clientIP(r)
+	fail := func(code, detail string) {
+		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "sso: " + detail, Caller: ip})
+		http.Redirect(w, r, "/?error="+code, http.StatusFound)
+	}
+	http.SetCookie(w, s.cookieFor(oidcCookie, "", "/auth", -1, http.SameSiteLaxMode)) // single use either way
+
+	q := r.URL.Query()
+	if q.Get("error") != "" { // user cancelled or the IdP refused; never echo its text
+		fail("cancelled", "identity provider returned an error")
+		return
+	}
+	state := q.Get("state")
+	c, err := r.Cookie(oidcCookie)
+	if err != nil || state == "" || subtle.ConstantTimeCompare([]byte(c.Value), []byte(state)) != 1 {
+		// Not the browser that started this login (login CSRF) or a stale/forged callback.
+		http.Error(w, "sign-in could not be verified; start again from the console", http.StatusBadRequest)
+		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "sso: state does not match this browser", Caller: ip})
+		return
+	}
+	s.oidc.mu.Lock()
+	pl, found := s.oidc.pending[state]
+	delete(s.oidc.pending, state) // single use: a replayed callback finds nothing
+	s.oidc.mu.Unlock()
+	if !found || time.Now().After(pl.exp) {
+		http.Error(w, "sign-in expired or was already used; start again", http.StatusBadRequest)
+		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "sso: unknown, expired or replayed state", Caller: ip})
+		return
+	}
+	code := q.Get("code")
+	if code == "" {
+		fail("failed", "callback without a code")
+		return
+	}
+	p, err := s.oidc.discover(r.Context())
+	if err != nil {
+		fail("failed", "identity provider discovery failed")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	tok, err := s.oidc.oauthConfig(p).Exchange(ctx, code, oauth2.VerifierOption(pl.verifier))
+	if err != nil {
+		fail("failed", "code exchange failed")
+		return
+	}
+	raw, _ := tok.Extra("id_token").(string)
+	if raw == "" {
+		fail("failed", "no id_token returned")
+		return
+	}
+	idt, err := p.Verifier(&oidc.Config{ClientID: s.oidc.cfg.ClientID}).Verify(ctx, raw)
+	if err != nil { // signature, issuer, audience, expiry
+		fail("failed", "id_token verification failed")
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(pl.nonce)) != 1 {
+		fail("failed", "nonce mismatch")
+		return
+	}
+	var claims map[string]any
+	if err := idt.Claims(&claims); err != nil {
+		fail("failed", "unreadable claims")
+		return
+	}
+	who, ok := s.oidc.authorize(claims)
+	if !ok {
+		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "sso: user is not an authorized admin", Caller: who})
+		http.Redirect(w, r, "/?error=denied", http.StatusFound)
+		return
+	}
+	s.startSession(w, who)
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "sso login", Caller: who})
+	http.Redirect(w, r, "/", http.StatusFound) // fixed destination: no open redirect
+}
