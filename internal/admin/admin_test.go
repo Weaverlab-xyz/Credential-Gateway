@@ -12,11 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/beyondtrust-se/ccgateway/internal/admin"
-	"github.com/beyondtrust-se/ccgateway/internal/app"
-	"github.com/beyondtrust-se/ccgateway/internal/audit"
-	_ "github.com/beyondtrust-se/ccgateway/internal/provider/passwordsafe"
-	_ "github.com/beyondtrust-se/ccgateway/internal/provider/workloadcreds"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/admin"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/app"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/passwordsafe"
+	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/workloadcreds"
 )
 
 type env struct {
@@ -221,5 +221,60 @@ func TestPasswordSafePATFactorSent(t *testing.T) {
 	got := <-e.psAuth
 	if got != "PS-Auth key=key; runas=svc; token=ps-pat-456;" {
 		t.Fatalf("PS-Auth header = %q", got)
+	}
+}
+
+func TestAuditEndpointsAndLogout(t *testing.T) {
+	t.Setenv("GW_ADMIN_TOKEN", "letmein")
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	auditPath := filepath.Join(dir, "audit.jsonl")
+	os.WriteFile(cfgPath, []byte("audit_file: "+filepath.ToSlash(auditPath)+"\nadmin:\n  listen: 127.0.0.1:0\n  insecure_http: true\n  token_env: GW_ADMIN_TOKEN\n"), 0o600)
+	al, err := audit.Open(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer al.Close()
+	a := &app.App{Path: cfgPath, Audit: al}
+	if err := a.Load(); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer((&admin.Server{App: a}).Routes())
+	defer srv.Close()
+	jar, _ := cookiejar.New(nil)
+	e := &env{srv: srv, client: &http.Client{Jar: jar}}
+
+	e.login(t) // writes an audit event
+	if c, m := e.do("POST", "/api/audit/verify", nil, true); c != 200 || m["ok"] != true {
+		t.Fatalf("verify: %d %v", c, m)
+	}
+	req, _ := http.NewRequest("GET", srv.URL+"/api/audit", nil)
+	resp, err := e.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []map[string]any
+	json.NewDecoder(resp.Body).Decode(&events)
+	resp.Body.Close()
+	if len(events) == 0 || events[0]["kind"] != "admin" {
+		t.Fatalf("audit list: %v", events)
+	}
+	raw, _ := json.Marshal(events)
+	if strings.Contains(string(raw), "letmein") {
+		t.Fatal("admin token leaked into the audit log")
+	}
+
+	// Tampering is reported by verify.
+	b, _ := os.ReadFile(auditPath)
+	os.WriteFile(auditPath, []byte(strings.Replace(string(b), `"outcome":"ok"`, `"outcome":"no"`, 1)), 0o600)
+	if _, m := e.do("POST", "/api/audit/verify", nil, true); m["ok"] != false {
+		t.Fatalf("tampered log should fail verification: %v", m)
+	}
+
+	if c, _ := e.do("POST", "/api/logout", nil, true); c != 200 {
+		t.Fatalf("logout %d", c)
+	}
+	if c, _ := e.do("GET", "/api/state", nil, false); c != 401 {
+		t.Fatalf("session should be gone after logout, got %d", c)
 	}
 }

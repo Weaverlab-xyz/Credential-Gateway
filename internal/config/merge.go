@@ -25,6 +25,14 @@ func MergeSections(prev []byte, next *Config) ([]byte, error) {
 	if err := yaml.Unmarshal(nb, &newDoc); err != nil {
 		return nil, err
 	}
+	// Refuse to edit a file that is not strictly valid YAML (for example one with
+	// duplicate keys): the node API tolerates it, but re-encoding would not round-trip.
+	var probe any
+	if len(bytes.TrimSpace(prev)) > 0 {
+		if err := yaml.Unmarshal(prev, &probe); err != nil {
+			return nil, fmt.Errorf("existing config is not valid YAML, fix it first: %w", err)
+		}
+	}
 	var oldDoc yaml.Node
 	if len(bytes.TrimSpace(prev)) == 0 || yaml.Unmarshal(prev, &oldDoc) != nil ||
 		oldDoc.Kind != yaml.DocumentNode || len(oldDoc.Content) == 0 || oldDoc.Content[0].Kind != yaml.MappingNode {

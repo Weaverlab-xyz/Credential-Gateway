@@ -7,14 +7,14 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"github.com/beyondtrust-se/ccgateway/internal/audit"
-	"github.com/beyondtrust-se/ccgateway/internal/broker"
-	"github.com/beyondtrust-se/ccgateway/internal/ccp"
-	"github.com/beyondtrust-se/ccgateway/internal/config"
-	"github.com/beyondtrust-se/ccgateway/internal/connector"
-	"github.com/beyondtrust-se/ccgateway/internal/mitm"
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
-	"github.com/beyondtrust-se/ccgateway/internal/proxy"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/ccp"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/proxy"
 )
 
 type State struct {

@@ -9,14 +9,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
-	_ "github.com/beyondtrust-se/ccgateway/internal/provider/passwordsafe"
-	_ "github.com/beyondtrust-se/ccgateway/internal/provider/secretssafe"
-	_ "github.com/beyondtrust-se/ccgateway/internal/provider/workloadcreds"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/passwordsafe"
+	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/secretssafe"
+	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/workloadcreds"
 )
 
 func TestWorkloadCreds(t *testing.T) {
@@ -100,11 +101,11 @@ func TestPasswordSafe(t *testing.T) {
 	if s.Fields["password"] != "s3cret" || s.Fields["username"] != "root" {
 		t.Fatalf("bad %+v", s.Fields)
 	}
-	if err := s.Release(context.Background()); err != nil || ci != 1 {
-		t.Fatalf("release err=%v checkins=%d", err, ci)
+	if err := s.Release(context.Background()); err != nil || atomic.LoadInt32(&ci) != 1 {
+		t.Fatalf("release err=%v checkins=%d", err, atomic.LoadInt32(&ci))
 	}
 	_ = s.Release(context.Background()) // idempotent
-	if ci != 1 {
+	if atomic.LoadInt32(&ci) != 1 {
 		t.Fatalf("double checkin")
 	}
 }
@@ -117,8 +118,8 @@ func TestPasswordSafeChecksInOnFailure(t *testing.T) {
 	if _, err := p.Get(context.Background(), provider.Ref{"system": "host1", "account": "root"}); err == nil {
 		t.Fatal("expected error")
 	}
-	if ci != 1 {
-		t.Fatalf("request not checked in after failure: %d", ci)
+	if atomic.LoadInt32(&ci) != 1 {
+		t.Fatalf("request not checked in after failure: %d", atomic.LoadInt32(&ci))
 	}
 }
 
@@ -142,9 +143,14 @@ func TestSecretsSafe(t *testing.T) {
 // Workload identity: the platform rewrites a short-lived JWT file; the provider
 // must pick up each new token with no restart and no provisioned secret.
 func TestWorkloadIdentityTokenFileRotation(t *testing.T) {
-	var seen []string
+	var (
+		mu   sync.Mutex
+		seen []string
+	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		seen = append(seen, r.Header.Get("Authorization"))
+		mu.Unlock()
 		w.Write([]byte(`{"secret":{"password":"x"},"metadata":{"version":1}}`))
 	}))
 	defer srv.Close()
@@ -157,6 +163,8 @@ func TestWorkloadIdentityTokenFileRotation(t *testing.T) {
 	p.Get(context.Background(), provider.Ref{"path": "a/b"})
 	os.WriteFile(f, []byte("jwt-2\n"), 0o600) // kubelet-style rotation
 	p.Get(context.Background(), provider.Ref{"path": "a/b"})
+	mu.Lock()
+	defer mu.Unlock()
 	if len(seen) != 2 || seen[0] != "Bearer jwt-1" || seen[1] != "Bearer jwt-2" {
 		t.Fatalf("tokens sent: %v", seen)
 	}
@@ -190,8 +198,8 @@ func TestWorkloadCredsDynamicGenerateAndRevoke(t *testing.T) {
 	if s.Fields["accessKeyId"] != "AKIA1" || s.CacheUntil.IsZero() || s.CacheUntil.After(time.Now().Add(time.Hour)) {
 		t.Fatalf("bad dynamic secret: %+v until=%v", s.Fields, s.CacheUntil)
 	}
-	if err := s.Revoke(context.Background()); err != nil || revokes != 1 {
-		t.Fatalf("revoke err=%v n=%d", err, revokes)
+	if err := s.Revoke(context.Background()); err != nil || atomic.LoadInt32(&revokes) != 1 {
+		t.Fatalf("revoke err=%v n=%d", err, atomic.LoadInt32(&revokes))
 	}
 }
 

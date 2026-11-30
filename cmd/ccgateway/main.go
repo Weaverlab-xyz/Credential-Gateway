@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -15,15 +16,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/beyondtrust-se/ccgateway/internal/admin"
-	"github.com/beyondtrust-se/ccgateway/internal/app"
-	"github.com/beyondtrust-se/ccgateway/internal/audit"
-	"github.com/beyondtrust-se/ccgateway/internal/config"
-	"github.com/beyondtrust-se/ccgateway/internal/mitm"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/admin"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/app"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
 
-	_ "github.com/beyondtrust-se/ccgateway/internal/provider/passwordsafe"
-	_ "github.com/beyondtrust-se/ccgateway/internal/provider/secretssafe"
-	_ "github.com/beyondtrust-se/ccgateway/internal/provider/workloadcreds"
+	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/passwordsafe"
+	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/secretssafe"
+	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/workloadcreds"
 )
 
 func genCA(args []string) {
@@ -31,7 +32,7 @@ func genCA(args []string) {
 	out := fs.String("out", "./certs", "directory for ca.crt and ca.key")
 	permit := fs.String("permit", "", "comma-separated domains the CA may issue for (required), e.g. api.example.com,*.corp.example")
 	days := fs.Int("days", 730, "CA lifetime in days")
-	fs.Parse(args)
+	_ = fs.Parse(args) // ExitOnError: never returns an error
 	var domains []string
 	for _, d := range strings.Split(*permit, ",") {
 		if d = strings.TrimSpace(d); d != "" {
@@ -80,7 +81,7 @@ func run(cfgPath string) error {
 	if err != nil {
 		return err
 	}
-	defer al.Close()
+	defer func() { _ = al.Close() }()
 
 	a := &app.App{Path: cfgPath, Audit: al}
 	if err := a.Load(); err != nil {
@@ -145,7 +146,7 @@ func run(cfgPath string) error {
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	select {
 	case err := <-errc:
-		if err != nil && err != http.ErrServerClosed {
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
 	case <-sig:
@@ -153,7 +154,7 @@ func run(cfgPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	for _, s := range servers {
-		s.Shutdown(ctx)
+		_ = s.Shutdown(ctx)
 	}
 	return nil
 }

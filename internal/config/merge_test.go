@@ -100,3 +100,14 @@ func TestMergeEmptyPrevAndClearedSection(t *testing.T) {
 		t.Fatalf("cleared section kept:\n%s", out)
 	}
 }
+
+func TestMergeRefusesInvalidExistingFile(t *testing.T) {
+	c := load(t, sample)
+	// Found by fuzzing: duplicate keys parse as a node tree but cannot be re-encoded.
+	if _, err := MergeSections([]byte("0: a\n0: b\n"), c); err == nil {
+		t.Fatal("a file with duplicate keys must be rejected, not rewritten")
+	}
+	if _, err := MergeSections([]byte("providers: [unclosed\n"), c); err == nil {
+		t.Fatal("malformed YAML must be rejected")
+	}
+}

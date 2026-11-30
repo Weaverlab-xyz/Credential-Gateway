@@ -162,5 +162,5 @@ func WriteFiles(dir string, certPEM, keyPEM []byte) (certPath, keyPath string, e
 	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
 		return "", "", err
 	}
-	return certPath, keyPath, os.WriteFile(certPath, certPEM, 0o644)
+	return certPath, keyPath, os.WriteFile(certPath, certPEM, 0o644) //nolint:gosec // ca.crt is the public certificate clients must read
 }

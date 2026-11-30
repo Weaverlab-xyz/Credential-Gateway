@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"sync"
 	"time"
@@ -40,7 +41,7 @@ func Open(path string) (*Logger, error) {
 	if path == "" {
 		return l, nil
 	}
-	if f, err := os.Open(path); err == nil {
+	if f, err := os.Open(path); err == nil { //nolint:gosec // operator-configured audit path
 		sc := bufio.NewScanner(f)
 		sc.Buffer(make([]byte, 1<<20), 1<<20)
 		for sc.Scan() {
@@ -51,7 +52,7 @@ func Open(path string) (*Logger, error) {
 		}
 		f.Close()
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // operator-configured audit path
 	if err != nil {
 		return nil, err
 	}
@@ -85,8 +86,15 @@ func (l *Logger) Log(e Event) {
 		return
 	}
 	b, _ := json.Marshal(e)
-	l.f.Write(append(b, '\n'))
-	l.f.Sync()
+	// A failed audit write must never be silent: surface it on stderr so
+	// operators can alert on it (the chain will then show the gap).
+	if _, err := l.f.Write(append(b, '\n')); err != nil {
+		log.Printf("AUDIT WRITE FAILED: %v", err)
+		return
+	}
+	if err := l.f.Sync(); err != nil {
+		log.Printf("AUDIT SYNC FAILED: %v", err)
+	}
 }
 
 // Verify checks the chain of a log file.

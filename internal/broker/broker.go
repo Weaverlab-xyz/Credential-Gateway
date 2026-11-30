@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 )
 
 type entry struct {

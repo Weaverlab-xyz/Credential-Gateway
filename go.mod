@@ -1,4 +1,4 @@
-module github.com/beyondtrust-se/ccgateway
+module github.com/Weaverlab-xyz/Credential-Gateway
 
 go 1.27.4
 

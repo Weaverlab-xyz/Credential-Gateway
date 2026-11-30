@@ -91,7 +91,7 @@ type CCPAccount struct {
 }
 
 func Load(path string) (*Config, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // operator-supplied config path
 	if err != nil {
 		return nil, err
 	}

@@ -5,7 +5,7 @@ import (
 	"net"
 	"net/http"
 
-	"github.com/beyondtrust-se/ccgateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 )
 
 // Match returns the names of all callers whose configured identifiers all match. appID comes
