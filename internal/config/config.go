@@ -44,7 +44,7 @@ type ProxyConfig struct {
 	Listen string `yaml:"listen"` // empty = disabled
 }
 
-// ProviderConfig is one vault instance. Everything besides name/type/cache_ttl
+// ProviderConfig is one safe instance. Everything besides name/type/cache_ttl
 // is passed to the provider factory unchanged.
 type ProviderConfig struct {
 	Name     string         `yaml:"name"`
@@ -71,7 +71,7 @@ type Caller struct {
 
 func (c *Caller) Nets() []*net.IPNet { return c.nets }
 
-// CCPAccount maps a CCP-style (AppID, Safe, Object) query to a vault secret.
+// CCPAccount maps a CCP-style (AppID, Safe, Object) query to a safe secret.
 type CCPAccount struct {
 	Safe     string            `yaml:"safe"`
 	Object   string            `yaml:"object"`

@@ -1,4 +1,4 @@
-// ccgateway: vault-agnostic credential gateway (CCP-compatible API + injecting proxy).
+// ccgateway: safe-agnostic credential gateway (CCP-compatible API + injecting proxy).
 package main
 
 import (

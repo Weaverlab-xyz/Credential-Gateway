@@ -1,4 +1,4 @@
-// Package proxy is an HTTP forward proxy that injects vault credentials into
+// Package proxy is an HTTP forward proxy that injects safe credentials into
 // outbound requests according to connectors.
 //
 // Clients send plain-HTTP proxy requests (absolute-URI form). The connector

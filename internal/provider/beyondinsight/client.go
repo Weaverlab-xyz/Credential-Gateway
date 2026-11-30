@@ -1,5 +1,5 @@
 // Package beyondinsight is the shared REST client for BeyondInsight-hosted
-// vaults (Password Safe and Secrets Safe). It handles both auth modes:
+// safes (Password Safe and Secrets Safe). It handles both auth modes:
 //
 //	apikey: POST /Auth/SignAppin with "Authorization: PS-Auth key=<key>; runas=<user>;"
 //	        (session cookie), optional "; pwd=[<pwd>]" for RunAs password.
@@ -23,7 +23,7 @@ import (
 	"github.com/beyondtrust-se/ccgateway/internal/provider/httpx"
 )
 
-// MaxBody caps any response; Secrets Safe files are limited to 5 MB by the vault.
+// MaxBody caps any response; Secrets Safe files are limited to 5 MB by the safe.
 const MaxBody = 6 << 20
 
 type Client struct {

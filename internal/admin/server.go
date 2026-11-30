@@ -1,5 +1,5 @@
 // Package admin is the embedded web console. It edits the gateway's
-// non-secret configuration and never stores or accepts secret values: vault
+// non-secret configuration and never stores or accepts secret values: safe
 // credentials are references (environment variable or file).
 package admin
 

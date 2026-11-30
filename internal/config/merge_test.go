@@ -14,7 +14,7 @@ admin:
   listen: 127.0.0.1:9443    # admin network only
   token_env: CCGW_ADMIN_TOKEN
 
-# Vaults
+# Safes
 providers:
   # Workload Credentials for services
   - name: wlc
@@ -49,7 +49,7 @@ func TestMergeKeepsCommentsAndUnrelatedKeys(t *testing.T) {
 	}
 	s := string(out)
 	for _, want := range []string{"# Gateway config - managed by Ops", "# keep on the data disk", "# admin network only",
-		"# Vaults", "# Workload Credentials for services", "# registration key", "# billing", "site_id: xyz"} {
+		"# Safes", "# Workload Credentials for services", "# registration key", "# billing", "site_id: xyz"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("missing %q in:\n%s", want, s)
 		}

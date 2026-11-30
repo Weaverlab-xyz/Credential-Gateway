@@ -1,5 +1,5 @@
 // Package connector loads declarative connector definitions: which outbound
-// requests to match, which vault secret to use, and how to inject it.
+// requests to match, which safe secret to use, and how to inject it.
 package connector
 
 import (

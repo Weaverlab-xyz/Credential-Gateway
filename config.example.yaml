@@ -20,7 +20,7 @@ admin:                             # web console (changes here are written back 
 proxy:                             # injecting forward proxy (omit listen to disable)
   listen: ":3128"
 
-# One entry per vault instance. Add as many as you like, of any mix of types.
+# One entry per safe instance. Add as many as you like, of any mix of types.
 providers:
   - name: wlc-prod
     type: workloadcreds            # preferred for non-human / workload credentials
@@ -57,7 +57,7 @@ callers:
   - name: ci-runners
     cidrs: ["10.30.0.0/16"]
 
-# CCP-style mappings: (AppID, Safe, Object) -> vault secret
+# CCP-style mappings: (AppID, Safe, Object) -> safe secret
 ccp_accounts:
   - safe: Prod
     object: db-reader

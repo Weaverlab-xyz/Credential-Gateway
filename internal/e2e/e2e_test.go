@@ -24,8 +24,8 @@ import (
 	"github.com/beyondtrust-se/ccgateway/internal/proxy"
 )
 
-// mockVault speaks enough of Password Safe, Secrets Safe and Workload Credentials.
-func mockVault() *httptest.Server {
+// mockSafe speaks enough of Password Safe, Secrets Safe and Workload Credentials.
+func mockSafe() *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		const b = "/BeyondTrust/api/public/v3"
 		switch r.URL.Path {
@@ -64,7 +64,7 @@ type rig struct {
 }
 
 func setup(t *testing.T) *rig {
-	v := mockVault()
+	v := mockSafe()
 	t.Cleanup(v.Close)
 	rg := &rig{seen: make(chan http.Header, 8), log: filepath.Join(t.TempDir(), "audit.jsonl")}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +142,7 @@ func viaProxy(t *testing.T, rg *rig, target string) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
-func TestProxyInjectsFromAllVaults(t *testing.T) {
+func TestProxyInjectsFromAllSafes(t *testing.T) {
 	rg := setup(t)
 	check := func(path string, verify func(h http.Header)) {
 		code, body := viaProxy(t, rg, "http://"+rg.host+path)

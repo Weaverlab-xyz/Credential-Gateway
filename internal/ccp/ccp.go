@@ -1,5 +1,5 @@
 // Package ccp serves a CCP-compatible REST endpoint so apps already integrated
-// with CyberArk/Idira CCP can fetch credentials from any configured vault.
+// with CyberArk/Idira CCP can fetch credentials from any configured safe.
 //
 //	GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=
 //	-> {"Content","UserName","Address","Name","Folder","PolicyID":...}
@@ -112,13 +112,13 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 func errKind(err error) string {
 	switch {
 	case errors.Is(err, provider.ErrNotFound):
-		return "not found in vault"
+		return "not found in safe"
 	case errors.Is(err, provider.ErrForbidden):
-		return "vault denied gateway"
+		return "safe denied gateway"
 	case errors.Is(err, provider.ErrUnauthorized):
-		return "gateway auth to vault failed"
+		return "gateway auth to safe failed"
 	case errors.Is(err, provider.ErrRateLimited):
-		return "vault rate limited"
+		return "safe rate limited"
 	}
-	return "vault error"
+	return "safe error"
 }

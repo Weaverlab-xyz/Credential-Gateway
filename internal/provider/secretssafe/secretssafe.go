@@ -37,14 +37,14 @@ func (p *Provider) Type() string { return Type }
 //
 // Credential secrets yield username/password; Text secrets yield text; File
 // secrets yield content (raw bytes as a string), filename and filehash. Other
-// vault fields are lower-cased (secrettype, title, ...). The connector and CCP
+// safe fields are lower-cased (secrettype, title, ...). The connector and CCP
 // layers fall back from password to text to content, so any type can be injected.
 func (p *Provider) Get(ctx context.Context, ref provider.Ref) (*provider.Secret, error) {
 	title := ref["title"]
 	if title == "" {
 		return nil, fmt.Errorf("secretssafe ref needs title")
 	}
-	// First find the exact secret and its type WITHOUT asking the vault to decrypt.
+	// First find the exact secret and its type WITHOUT asking the safe to decrypt.
 	item, err := p.find(ctx, ref, false)
 	if err != nil {
 		return nil, err
@@ -77,7 +77,7 @@ func (p *Provider) Get(ctx context.Context, ref provider.Ref) (*provider.Secret,
 			return nil, err
 		}
 		if len(body) >= beyondinsight.MaxBody {
-			return nil, fmt.Errorf("file secret exceeds the 5 MB vault limit")
+			return nil, fmt.Errorf("file secret exceeds the 5 MB safe limit")
 		}
 		fields = lower(item)
 		fields["content"] = string(body)

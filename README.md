@@ -1,6 +1,6 @@
 # Credential Gateway
 
-A vault-agnostic gateway that gives downstream applications plug-and-play access to
+A safe-agnostic gateway that gives downstream applications plug-and-play access to
 BeyondTrust-managed credentials, similar in spirit to Idira/CyberArk CCP and its connector
 marketplace, but not limited to credential rotation.
 
@@ -17,14 +17,14 @@ Back-ends (providers), selectable per connector/account, any number of instances
 - `passwordsafe`: managed accounts (request, credential, **always** check-in).
 - `secretssafe`: Secrets Safe credential, text and file secrets.
 
-Adding a downstream app is a connector YAML file in `connectors/`, with no code. Adding a vault is a
+Adding a downstream app is a connector YAML file in `connectors/`, with no code. Adding a safe is a
 package implementing `provider.Provider`.
 
 ## Web console
 
-An embedded admin console (no extra install) configures vaults, connectors, callers and CCP accounts, with
+An embedded admin console (no extra install) configures safes, connectors, callers and CCP accounts, with
 **Test connection** / **Test secret reference** buttons, an audit viewer and hot reload. It never stores or accepts
-secret values: vault credentials (Pathfinder PATs, API keys) are entered as environment-variable or file references.
+secret values: safe credentials (Pathfinder PATs, API keys) are entered as environment-variable or file references.
 See [docs/admin-guide.md](docs/admin-guide.md).
 
 ## Run
@@ -41,7 +41,7 @@ copy config.example.yaml config.yaml   # edit providers, callers, accounts
 - **Default deny.** No matching connector/account, or caller not permitted, gives 403, and the two cases are indistinguishable to the caller.
 - **Callers**: every identifier configured on a caller must match (AND): mTLS cert CN, source CIDR, and, on the CCP endpoint only, `AppID`. `AppID` is a label, not a secret; pair it with CIDR or mTLS. `X-Forwarded-For` is ignored.
 - **Proxy**: client-supplied `Authorization`/`Proxy-Authorization` are stripped before injection; redirects are not followed (credentials never follow a redirect to another host); `CONNECT` is refused; a plaintext upstream requires `allow_plaintext: true` per connector.
-- **Secrets** live only in memory, are zeroed after use, and never appear in logs or the audit trail. Vault hold (Password Safe request) is released right after the read; failures also release.
+- **Secrets** live only in memory, are zeroed after use, and never appear in logs or the audit trail. Safe hold (Password Safe request) is released right after the read; failures also release.
 - **Caching** is per provider (`cache_ttl`, default off). Leave Password Safe uncached unless rotation on check-in is not in play.
 - **Audit** is hash-chained JSONL; `-verify-audit` detects edits and truncation.
 
@@ -50,5 +50,5 @@ copy config.example.yaml config.yaml   # edit providers, callers, accounts
 - Workload Credentials authenticates with workload identity (a platform-issued OIDC token read from a file, no provisioned secret) or, as a fallback, a Pathfinder PAT. Password Safe/Secrets Safe use an API Key Policy registration (key + RunAs user, plus an extra `token=` PAT factor if required) or an OAuth client. OIDC/SSO login for the console is planned; for now it uses a bootstrap admin token supplied by reference.
 - HTTPS interception for clients that insist on `CONNECT` is not implemented.
 - If check-in fails after a successful read, the broker currently fails the request (fail closed).
-- Verified against mock vaults only. A live run against real Password Safe/Secrets Safe and Workload Credentials tenants has not been done.
+- Verified against mock safes only. A live run against real Password Safe/Secrets Safe and Workload Credentials tenants has not been done.
 # Credential-Gateway

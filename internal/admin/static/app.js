@@ -1,9 +1,9 @@
 'use strict';
 // All DOM is built with textContent / properties (never innerHTML) so values
-// from the server or vaults cannot inject markup.
+// from the server or safes cannot inject markup.
 const $app = document.getElementById('app');
 let S = null;          // server state
-let tab = 'vaults';
+let tab = 'safes';
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -108,12 +108,12 @@ function fields(list, obj) {
   draw(); return box;
 }
 
-// ---------- vaults ----------
-function vaultsView() {
+// ---------- safes ----------
+function safesView() {
   const root = h('div');
   const draw = () => {
     root.replaceChildren(
-      h('p', { class: 'sub' }, 'Connect the vaults the gateway can read from. Credentials are entered as references to an environment variable or file, so the gateway never stores secrets.'),
+      h('p', { class: 'sub' }, 'Connect the safes the gateway can read from. Credentials are entered as references to an environment variable or file, so the gateway never stores secrets.'),
       ...(S.providers || []).map((p, i) => h('div', { class: 'card' },
         h('div', { class: 'row' }, h('div', {}, h('h2', {}, p.name), h('span', { class: 'tag' }, typeSchema(p.type)?.title || p.type)),
           h('div', { class: 'fit' }, h('button', { class: 'btn', onclick: () => edit(i) }, 'Edit'), ' ',
@@ -123,7 +123,7 @@ function vaultsView() {
   async function del(i) {
     const p = S.providers[i];
     const used = (S.connectors || []).filter(c => c.provider === p.name).length + (S.ccp_accounts || []).filter(a => a.provider === p.name).length;
-    if (used) return alert(used + ' connector(s)/account(s) still use this vault.');
+    if (used) return alert(used + ' connector(s)/account(s) still use this safe.');
     if (!confirm('Delete ' + p.name + '?')) return;
     S.providers.splice(i, 1);
     try { await saveConfig(); draw(); } catch (e) { alert(e.message); await load(); draw(); }
@@ -183,7 +183,7 @@ function connectorsView() {
       h('button', { class: 'btn pri', onclick: () => edit(null) }, '+ New connector'));
   };
   function edit(c) {
-    if (!(S.providers || []).length) return alert('Add a vault first.');
+    if (!(S.providers || []).length) return alert('Add a safe first.');
     const o = c ? JSON.parse(JSON.stringify(c)) : { name: '', match: { host: '' }, provider: provNames()[0], ref: {}, inject: { type: 'bearer' }, callers: [] };
     o.match = o.match || {}; o.ref = o.ref || {}; o.inject = o.inject || { type: 'bearer' }; o.callers = o.callers || [];
     const msg = h('div'), refBox = h('div'), injBox = h('div'), snip = h('pre');
@@ -218,7 +218,7 @@ function connectorsView() {
     const plain = h('input', { type: 'checkbox', style: 'width:auto' });
     plain.checked = o.upstream_scheme === 'http';
     const testRef = h('button', { class: 'btn', onclick: async () => {
-      msg.replaceChildren(h('div', { class: 'msg' }, 'Reading from vault… (Password Safe will check the account out and back in)'));
+      msg.replaceChildren(h('div', { class: 'msg' }, 'Reading from safe… (Password Safe will check the account out and back in)'));
       try {
         const r = await api('POST', '/api/test/ref', { provider: o.provider, ref: o.ref });
         flash(msg, r.ok, r.ok ? 'Found. Fields available: ' + r.fields.join(', ') + ' (values are never shown).' : r.error);
@@ -237,7 +237,7 @@ function connectorsView() {
       h('label', {}, 'Name *'), name,
       h('label', {}, 'Destination host *', h('div', { class: 'help' }, 'Clients request this host through the gateway.')), host,
       h('label', {}, 'Path prefix'), pref,
-      h('label', {}, 'Vault *'), provSel, refBox, testRef,
+      h('label', {}, 'Safe *'), provSel, refBox, testRef,
       h('label', {}, 'How to inject'), injSel, injBox,
       h('label', {}, 'Allowed callers *', h('div', { class: 'help' }, 'Default deny: only the callers ticked here can use this connector.')),
       (S.callers || []).length ? checks : h('p', { class: 'warn' }, 'Define callers first (Callers tab).'),
@@ -268,9 +268,9 @@ function callersView() {
       h('div', { class: 'card' }, h('table', {}, h('tr', {}, ['Name', 'Source CIDRs', 'Client cert CN', 'AppID (CCP only)', ''].map(t => h('th', {}, t))), ...rows),
         h('p'), h('button', { class: 'btn', onclick: () => { S.callers.push({ name: '' }); draw(); } }, '+ Add caller')),
       h('h2', {}, 'CCP accounts'),
-      h('p', { class: 'sub' }, 'Maps a CCP request (AppID, Safe, Object) to a vault secret.'),
+      h('p', { class: 'sub' }, 'Maps a CCP request (AppID, Safe, Object) to a safe secret.'),
       ...(S.ccp_accounts = S.ccp_accounts || []).map((a, i) => acctCard(a, i, draw)),
-      h('button', { class: 'btn', onclick: () => { if (!provNames().length) return alert('Add a vault first.'); S.ccp_accounts.push({ safe: '', object: '', provider: provNames()[0], ref: {}, callers: [] }); draw(); } }, '+ Add CCP account'),
+      h('button', { class: 'btn', onclick: () => { if (!provNames().length) return alert('Add a safe first.'); S.ccp_accounts.push({ safe: '', object: '', provider: provNames()[0], ref: {}, callers: [] }); draw(); } }, '+ Add CCP account'),
       msg, h('p'), h('button', { class: 'btn pri', onclick: async () => {
         try { await saveConfig(); flash(msg, true, 'Saved and applied.'); draw(); } catch (e) { flash(msg, false, e.message); }
       } }, 'Save callers & accounts'));
@@ -291,7 +291,7 @@ function acctCard(a, i, redraw) {
     cb.addEventListener('change', () => { a.callers = a.callers.filter(x => x !== cl.name); if (cb.checked) a.callers.push(cl.name); });
     return h('label', {}, cb, cl.name);
   }));
-  return h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Safe'), safe), h('div', {}, h('label', {}, 'Object'), obj), h('div', {}, h('label', {}, 'Vault'), sel),
+  return h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Safe'), safe), h('div', {}, h('label', {}, 'Object'), obj), h('div', {}, h('label', {}, 'Safe'), sel),
     h('div', { class: 'fit' }, h('button', { class: 'btn danger', onclick: () => { S.ccp_accounts.splice(i, 1); redraw(); } }, 'Remove'))),
     refBox, h('label', {}, 'Allowed callers'), checks);
 }
@@ -306,7 +306,7 @@ function auditView() {
       h('div', { class: 'row' }, h('div'), h('button', { class: 'btn fit', onclick: async () => {
         const r = await api('POST', '/api/audit/verify'); flash(msg, r.ok, r.ok ? 'Hash chain intact (' + r.records + ' records).' : 'CHAIN BROKEN: ' + r.error);
       } }, 'Verify hash chain')), msg,
-      h('div', { class: 'card' }, h('table', {}, h('tr', {}, ['Time', 'Kind', 'Outcome', 'Caller', 'Vault', 'Target', 'Detail'].map(t => h('th', {}, t))),
+      h('div', { class: 'card' }, h('table', {}, h('tr', {}, ['Time', 'Kind', 'Outcome', 'Caller', 'Safe', 'Target', 'Detail'].map(t => h('th', {}, t))),
         ...ev.map(e => h('tr', {}, h('td', {}, e.ts.replace('T', ' ').slice(0, 19)), h('td', {}, e.kind), h('td', { class: e.outcome === 'ok' ? 'ok' : e.outcome === 'denied' ? 'warn' : 'bad' }, e.outcome),
           h('td', {}, e.caller || ''), h('td', {}, e.provider || ''), h('td', {}, e.connector || (e.ref ? Object.values(e.ref).filter(Boolean).join(' / ') : '')), h('td', {}, e.detail || ''))))));
   })().catch(e => flash(root, false, e.message));
@@ -319,13 +319,13 @@ function helpView() {
     h('div', { class: 'card' }, h('h2', {}, 'Using the gateway'),
       h('p', {}, 'Proxy: set the application\'s HTTP proxy to the gateway; it injects the credential and forwards to the destination.'), pre('curl -x http://<gateway>:3128 http://api.example.com/v1/things'),
       h('p', {}, 'CCP API: existing CCP integrations call the gateway instead.'), pre('GET https://<gateway>:8443/AIMWebService/api/Accounts?AppID=billing&Safe=Prod&Object=db-reader')),
-    h('div', { class: 'card' }, h('h2', {}, 'Where do vault credentials come from?'),
+    h('div', { class: 'card' }, h('h2', {}, 'Where do safe credentials come from?'),
       h('p', {}, 'Workload Credentials can use workload identity: your platform issues a short-lived token (audience = your site ID) into a file, and you enter only that file path. No secret is provisioned.'),
-      h('p', {}, 'Password Safe and Secrets Safe need one credential per vault (API key + RunAs user, or OAuth client). Secrets are never typed into this console: supply them as an environment variable or file (Docker/Kubernetes secret, systemd credential, Windows service environment) and enter only the name or path.')));
+      h('p', {}, 'Password Safe and Secrets Safe need one credential per safe (API key + RunAs user, or OAuth client). Secrets are never typed into this console: supply them as an environment variable or file (Docker/Kubernetes secret, systemd credential, Windows service environment) and enter only the name or path.')));
 }
 
 // ---------- shell ----------
-const TABS = { vaults: ['Vaults', vaultsView], connectors: ['Connectors', connectorsView], callers: ['Callers & CCP', callersView], audit: ['Audit', auditView], help: ['Help', helpView] };
+const TABS = { safes: ['Safes', safesView], connectors: ['Connectors', connectorsView], callers: ['Callers & CCP', callersView], audit: ['Audit', auditView], help: ['Help', helpView] };
 
 function render() {
   if (!S) return $app.replaceChildren(loginView());

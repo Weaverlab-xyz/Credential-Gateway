@@ -24,7 +24,7 @@ type env struct {
 	client *http.Client
 	cfg    string
 	conns  string
-	vault  *httptest.Server
+	safe   *httptest.Server
 	psAuth chan string
 }
 
@@ -34,7 +34,7 @@ func setup(t *testing.T) *env {
 	t.Setenv("PS_PAT", "ps-pat-456")
 	t.Setenv("PS_KEY", "key")
 	e := &env{psAuth: make(chan string, 4)}
-	e.vault = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	e.safe = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/Auth/SignAppin"):
 			select {
@@ -54,7 +54,7 @@ func setup(t *testing.T) *env {
 			w.WriteHeader(404)
 		}
 	}))
-	t.Cleanup(e.vault.Close)
+	t.Cleanup(e.safe.Close)
 
 	dir := t.TempDir()
 	e.conns = filepath.Join(dir, "connectors")
@@ -143,7 +143,7 @@ func TestRejectsInlineSecrets(t *testing.T) {
 func TestEndToEndConfigAndHotReload(t *testing.T) {
 	e := setup(t)
 	e.login(t)
-	opts := map[string]any{"site_id": "s1", "api_url": e.vault.URL + "/site", "token_env": "WLC_PAT"}
+	opts := map[string]any{"site_id": "s1", "api_url": e.safe.URL + "/site", "token_env": "WLC_PAT"}
 
 	c, m := e.do("POST", "/api/test/provider", map[string]any{"type": "workloadcreds", "name": "w", "options": opts}, true)
 	if c != 200 || m["ok"] != true {
@@ -157,7 +157,7 @@ func TestEndToEndConfigAndHotReload(t *testing.T) {
 	opts["token_env"] = "WLC_PAT"
 
 	cfg := map[string]any{
-		"providers": []map[string]any{{"name": "wlc", "type": "workloadcreds", "site_id": "s1", "api_url": e.vault.URL + "/site", "token_env": "WLC_PAT"}},
+		"providers": []map[string]any{{"name": "wlc", "type": "workloadcreds", "site_id": "s1", "api_url": e.safe.URL + "/site", "token_env": "WLC_PAT"}},
 		"callers":   []map[string]any{{"name": "app", "cidrs": []string{"127.0.0.0/8"}}},
 	}
 	if c, m := e.do("PUT", "/api/config", cfg, true); c != 200 {
@@ -169,7 +169,7 @@ func TestEndToEndConfigAndHotReload(t *testing.T) {
 		t.Fatalf("config file wrong:\n%s", b)
 	}
 
-	// Hot reload: the new vault is usable immediately for a secret test.
+	// Hot reload: the new safe is usable immediately for a secret test.
 	c, m = e.do("POST", "/api/test/ref", map[string]any{"provider": "wlc", "ref": map[string]string{"path": "prod/tok"}}, true)
 	if c != 200 || m["ok"] != true || len(m["fields"].([]any)) != 1 {
 		t.Fatalf("test ref: %d %v", c, m)
@@ -198,7 +198,7 @@ func TestEndToEndConfigAndHotReload(t *testing.T) {
 		t.Fatalf("delete connector: %d", c)
 	}
 
-	// Config that references a missing vault is rejected and the old config survives.
+	// Config that references a missing safe is rejected and the old config survives.
 	bad := map[string]any{"providers": []any{}, "callers": cfg["callers"],
 		"ccp_accounts": []map[string]any{{"safe": "S", "object": "O", "provider": "nope", "callers": []string{"app"}}}}
 	if c, _ := e.do("PUT", "/api/config", bad, true); c != 400 {
@@ -213,7 +213,7 @@ func TestEndToEndConfigAndHotReload(t *testing.T) {
 func TestPasswordSafePATFactorSent(t *testing.T) {
 	e := setup(t)
 	e.login(t)
-	opts := map[string]any{"base_url": e.vault.URL, "api_key_env": "PS_KEY", "runas": "svc", "pat_env": "PS_PAT"}
+	opts := map[string]any{"base_url": e.safe.URL, "api_key_env": "PS_KEY", "runas": "svc", "pat_env": "PS_PAT"}
 	c, m := e.do("POST", "/api/test/provider", map[string]any{"type": "passwordsafe", "name": "ps", "options": opts}, true)
 	if c != 200 || m["ok"] != true {
 		t.Fatalf("ps test: %d %v", c, m)

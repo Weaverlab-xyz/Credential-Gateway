@@ -91,7 +91,7 @@ func TestSecretsSafeTextFileCredential(t *testing.T) {
 		t.Fatalf("file: err=%v fields=%v", err, f)
 	}
 	if decrypts != 1 {
-		t.Fatal("file lookup must not ask the vault to decrypt")
+		t.Fatal("file lookup must not ask the safe to decrypt")
 	}
 
 	c, err := p.Get(ctx, provider.Ref{"title": "svc", "path": "Apps"})
@@ -99,7 +99,7 @@ func TestSecretsSafeTextFileCredential(t *testing.T) {
 		t.Fatalf("credential regression: err=%v fields=%v", err, c)
 	}
 	if decrypts != 1 {
-		t.Fatal("credential lookup must not ask the vault to decrypt")
+		t.Fatal("credential lookup must not ask the safe to decrypt")
 	}
 }
 
