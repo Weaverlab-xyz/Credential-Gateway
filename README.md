@@ -15,7 +15,7 @@ Back-ends (providers), selectable per connector/account, any number of instances
 
 - `workloadcreds`: BeyondTrust Workload Credentials: static secrets and dynamic secrets with lease caching/revocation. Best fit for non-human credentials.
 - `passwordsafe`: managed accounts (request, credential, **always** check-in).
-- `secretssafe`: Secrets Safe credential secrets.
+- `secretssafe`: Secrets Safe credential, text and file secrets.
 
 Adding a downstream app is a connector YAML file in `connectors/`, with no code. Adding a vault is a
 package implementing `provider.Provider`.
@@ -49,7 +49,6 @@ copy config.example.yaml config.yaml   # edit providers, callers, accounts
 
 - Workload Credentials authenticates with workload identity (a platform-issued OIDC token read from a file, no provisioned secret) or, as a fallback, a Pathfinder PAT. Password Safe/Secrets Safe use an API Key Policy registration (key + RunAs user, plus an extra `token=` PAT factor if required) or an OAuth client. OIDC/SSO login for the console is planned; for now it uses a bootstrap admin token supplied by reference.
 - HTTPS interception for clients that insist on `CONNECT` is not implemented.
-- Secrets Safe: only fields returned by *get secret* (credential type) are exposed; text/file secret shapes are unverified.
 - If check-in fails after a successful read, the broker currently fails the request (fail closed).
 - Verified against mock vaults only. A live run against real Password Safe/Secrets Safe and Workload Credentials tenants has not been done.
 # Credential-Gateway

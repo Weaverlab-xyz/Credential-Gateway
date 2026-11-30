@@ -23,6 +23,9 @@ import (
 	"github.com/beyondtrust-se/ccgateway/internal/provider/httpx"
 )
 
+// MaxBody caps any response; Secrets Safe files are limited to 5 MB by the vault.
+const MaxBody = 6 << 20
+
 type Client struct {
 	base string // https://host/BeyondTrust/api/public/v3
 	cfg  map[string]any
@@ -174,7 +177,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) (int, []
 		if err != nil {
 			return 0, nil, err
 		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, MaxBody))
 		resp.Body.Close()
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
 			c.mu.Lock()

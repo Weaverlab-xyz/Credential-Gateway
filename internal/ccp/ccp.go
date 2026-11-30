@@ -93,8 +93,14 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	content := fields["password"]
+	if content == "" { // Secrets Safe text / file secrets
+		if content = fields["text"]; content == "" {
+			content = fields["content"]
+		}
+	}
 	json.NewEncoder(w).Encode(map[string]any{
-		"Content":  fields["password"],
+		"Content":  content,
 		"UserName": fields["username"],
 		"Address":  fields["address"],
 		"Name":     object,

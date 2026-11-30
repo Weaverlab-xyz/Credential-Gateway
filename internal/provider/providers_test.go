@@ -228,3 +228,7 @@ func TestNotRevocableLeaseIsNotAnError(t *testing.T) {
 		t.Fatalf("STS lease revoke should be ignored, got %v", err)
 	}
 }
+
+func writeFile(dir, name, content string) error {
+	return os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600)
+}

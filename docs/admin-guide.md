@@ -89,6 +89,16 @@ Each read of a managed account is a *request → credential → check-in*. Passw
 ### Secrets Safe
 Same API registration and access as Password Safe; grant the RunAs user read access to the folders involved.
 
+All three Secrets Safe secret types are supported. The gateway looks up the secret's type first, then reads it:
+
+| Type | Fields available to connectors/templates | Default injection |
+|---|---|---|
+| Credential | `username`, `password` | as before |
+| Text (up to 4096 characters) | `text` | used automatically where `password` is expected (bearer, header, query, CCP `Content`) |
+| File (up to 5 MB) | `content` (the file's bytes), `filename`, `filehash` | `content` is used automatically; useful for PEM keys or certificates |
+
+Text and file values are only decrypted for the one exact secret you reference; other secrets matching the title are never read.
+
 ## 5. Create a connector (proxy injection)
 
 **Connectors → + New connector**
