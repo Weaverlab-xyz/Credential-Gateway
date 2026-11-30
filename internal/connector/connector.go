@@ -1,0 +1,203 @@
+// Package connector loads declarative connector definitions: which outbound
+// requests to match, which vault secret to use, and how to inject it.
+package connector
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/template"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Match struct {
+	Host       string `yaml:"host"`        // exact, lower-case; may include :port
+	PathPrefix string `yaml:"path_prefix"` // optional
+}
+
+type Inject struct {
+	// Type: basic | bearer | header | query | template
+	Type          string `yaml:"type"`
+	Header        string `yaml:"header"`         // header (default Authorization/…)
+	Param         string `yaml:"param"`          // query: parameter name
+	Field         string `yaml:"field"`          // bearer/header/query: secret field (default password)
+	UsernameField string `yaml:"username_field"` // basic (default username)
+	PasswordField string `yaml:"password_field"` // basic (default password)
+	Template      string `yaml:"template"`       // template: text/template with .Fields; e.g. "Token {{.password}}"
+	Prefix        string `yaml:"prefix"`         // header: value prefix, e.g. "ApiKey "
+
+	tmpl *template.Template
+}
+
+type Connector struct {
+	Name           string            `yaml:"name"`
+	Match          Match             `yaml:"match"`
+	Provider       string            `yaml:"provider"`
+	Ref            map[string]string `yaml:"ref"`
+	Inject         Inject            `yaml:"inject"`
+	Callers        []string          `yaml:"callers"`
+	UpstreamScheme string            `yaml:"upstream_scheme"` // https (default) | http
+	AllowPlaintext bool              `yaml:"allow_plaintext"` // required for upstream_scheme: http
+}
+
+func (c *Connector) validate() error {
+	if c.Name == "" || c.Match.Host == "" || c.Provider == "" {
+		return fmt.Errorf("connector needs name, match.host and provider")
+	}
+	c.Match.Host = strings.ToLower(c.Match.Host)
+	if c.UpstreamScheme == "" {
+		c.UpstreamScheme = "https"
+	}
+	if c.UpstreamScheme == "http" && !c.AllowPlaintext {
+		return fmt.Errorf("connector %s: plaintext upstream requires allow_plaintext: true", c.Name)
+	}
+	if c.UpstreamScheme != "http" && c.UpstreamScheme != "https" {
+		return fmt.Errorf("connector %s: upstream_scheme must be http or https", c.Name)
+	}
+	switch c.Inject.Type {
+	case "basic", "bearer", "header":
+	case "query":
+		if c.Inject.Param == "" {
+			return fmt.Errorf("connector %s: query inject needs param", c.Name)
+		}
+	case "template":
+		if c.Inject.Header == "" || c.Inject.Template == "" {
+			return fmt.Errorf("connector %s: template inject needs header and template", c.Name)
+		}
+		t, err := template.New(c.Name).Option("missingkey=error").Parse(c.Inject.Template)
+		if err != nil {
+			return fmt.Errorf("connector %s: %w", c.Name, err)
+		}
+		c.Inject.tmpl = t
+	default:
+		return fmt.Errorf("connector %s: unknown inject type %q", c.Name, c.Inject.Type)
+	}
+	return nil
+}
+
+// Apply injects credentials into the outbound request, first removing any
+// client-supplied credentials so a caller cannot smuggle its own.
+func (c *Connector) Apply(r *http.Request, fields map[string]string) error {
+	in := &c.Inject
+	get := func(name, def string) (string, error) {
+		if name == "" {
+			name = def
+		}
+		v, ok := fields[name]
+		if !ok || v == "" {
+			return "", fmt.Errorf("secret has no field %q", name)
+		}
+		return v, nil
+	}
+	r.Header.Del("Authorization")
+	r.Header.Del("Proxy-Authorization")
+	switch in.Type {
+	case "basic":
+		u, err := get(in.UsernameField, "username")
+		if err != nil {
+			return err
+		}
+		p, err := get(in.PasswordField, "password")
+		if err != nil {
+			return err
+		}
+		r.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(u+":"+p)))
+	case "bearer":
+		v, err := get(in.Field, "password")
+		if err != nil {
+			return err
+		}
+		r.Header.Set("Authorization", "Bearer "+v)
+	case "header":
+		v, err := get(in.Field, "password")
+		if err != nil {
+			return err
+		}
+		h := in.Header
+		if h == "" {
+			h = "Authorization"
+		}
+		r.Header.Del(h)
+		r.Header.Set(h, in.Prefix+v)
+	case "query":
+		v, err := get(in.Field, "password")
+		if err != nil {
+			return err
+		}
+		q := r.URL.Query()
+		q.Set(in.Param, v)
+		r.URL.RawQuery = q.Encode()
+	case "template":
+		var b bytes.Buffer
+		if err := in.tmpl.Execute(&b, fields); err != nil {
+			return fmt.Errorf("render template: %w", err)
+		}
+		r.Header.Del(in.Header)
+		r.Header.Set(in.Header, b.String())
+	}
+	return nil
+}
+
+// Set is a loaded group of connectors.
+type Set struct{ list []*Connector }
+
+// Load reads every *.yaml / *.yml file in dir.
+func Load(dir string) (*Set, error) {
+	s := &Set{}
+	if dir == "" {
+		return s, nil
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, e := range ents {
+		ext := strings.ToLower(filepath.Ext(e.Name()))
+		if e.IsDir() || (ext != ".yaml" && ext != ".yml") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return nil, err
+		}
+		var c Connector
+		if err := yaml.Unmarshal(b, &c); err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name(), err)
+		}
+		if err := c.validate(); err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name(), err)
+		}
+		if seen[c.Name] {
+			return nil, fmt.Errorf("duplicate connector name %q", c.Name)
+		}
+		seen[c.Name] = true
+		cc := c
+		s.list = append(s.list, &cc)
+	}
+	return s, nil
+}
+
+func (s *Set) All() []*Connector { return s.list }
+
+// Find returns the connector whose host matches and has the longest matching
+// path prefix.
+func (s *Set) Find(host string, u *url.URL) *Connector {
+	host = strings.ToLower(host)
+	var best *Connector
+	for _, c := range s.list {
+		if c.Match.Host != host || !strings.HasPrefix(u.Path, c.Match.PathPrefix) {
+			continue
+		}
+		if best == nil || len(c.Match.PathPrefix) > len(best.Match.PathPrefix) {
+			best = c
+		}
+	}
+	return best
+}

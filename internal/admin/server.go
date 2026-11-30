@@ -1,0 +1,530 @@
+// Package admin is the embedded web console. It edits the gateway's
+// non-secret configuration and never stores or accepts secret values: vault
+// credentials are references (environment variable or file).
+package admin
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/beyondtrust-se/ccgateway/internal/app"
+	"github.com/beyondtrust-se/ccgateway/internal/audit"
+	"github.com/beyondtrust-se/ccgateway/internal/config"
+	"github.com/beyondtrust-se/ccgateway/internal/provider"
+)
+
+//go:embed static
+var staticFS embed.FS
+
+type Server struct {
+	App *app.App
+
+	mu       sync.Mutex // serializes config writes
+	sessMu   sync.Mutex
+	sessions map[string]time.Time
+	fails    map[string][]time.Time
+}
+
+var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+func (s *Server) Routes() http.Handler {
+	s.sessions = map[string]time.Time{}
+	s.fails = map[string][]time.Time{}
+	mux := http.NewServeMux()
+	sub, _ := fs.Sub(staticFS, "static")
+	mux.Handle("/", http.FileServer(http.FS(sub)))
+	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/logout", s.auth(s.logout))
+	mux.HandleFunc("GET /api/state", s.auth(s.state))
+	mux.HandleFunc("PUT /api/config", s.auth(s.putConfig))
+	mux.HandleFunc("PUT /api/connectors/{name}", s.auth(s.putConnector))
+	mux.HandleFunc("DELETE /api/connectors/{name}", s.auth(s.deleteConnector))
+	mux.HandleFunc("POST /api/test/provider", s.auth(s.testProvider))
+	mux.HandleFunc("POST /api/test/ref", s.auth(s.testRef))
+	mux.HandleFunc("GET /api/audit", s.auth(s.auditList))
+	mux.HandleFunc("POST /api/audit/verify", s.auth(s.auditVerify))
+	return secureHeaders(mux)
+}
+
+func secureHeaders(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+		h.ServeHTTP(w, r)
+	})
+}
+
+func jsonOut(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func jerr(w http.ResponseWriter, code int, msg string) {
+	jsonOut(w, code, map[string]string{"error": msg})
+}
+
+// ---------- auth ----------
+
+func (s *Server) adminToken() (string, error) {
+	c := s.App.State().Cfg.Admin
+	if c.TokenEnv != "" {
+		if v := os.Getenv(c.TokenEnv); v != "" {
+			return v, nil
+		}
+	}
+	if c.TokenFile != "" {
+		b, err := os.ReadFile(c.TokenFile)
+		if err == nil {
+			return strings.TrimSpace(string(b)), nil
+		}
+	}
+	return "", fmt.Errorf("admin token is not available")
+}
+
+func clientIP(r *http.Request) string {
+	h, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return h
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Requested-With") != "ccgw" {
+		jerr(w, 400, "missing header")
+		return
+	}
+	ip := clientIP(r)
+	s.sessMu.Lock()
+	recent := s.fails[ip][:0]
+	for _, t := range s.fails[ip] {
+		if time.Since(t) < time.Minute {
+			recent = append(recent, t)
+		}
+	}
+	s.fails[ip] = recent
+	locked := len(recent) >= 5
+	s.sessMu.Unlock()
+	if locked {
+		jerr(w, 429, "too many attempts; wait a minute")
+		return
+	}
+	var body struct{ Token string }
+	json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	want, err := s.adminToken()
+	if err != nil || body.Token == "" || subtle.ConstantTimeCompare([]byte(body.Token), []byte(want)) != 1 {
+		s.sessMu.Lock()
+		s.fails[ip] = append(s.fails[ip], time.Now())
+		s.sessMu.Unlock()
+		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "login failed", Caller: ip})
+		jerr(w, 401, "invalid token")
+		return
+	}
+	b := make([]byte, 32)
+	rand.Read(b)
+	id := hex.EncodeToString(b)
+	s.sessMu.Lock()
+	s.sessions[id] = time.Now().Add(8 * time.Hour)
+	s.sessMu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: "ccgw_session", Value: id, Path: "/", HttpOnly: true,
+		Secure: !s.App.State().Cfg.Admin.Insecure, SameSite: http.SameSiteStrictMode, MaxAge: 8 * 3600})
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "login", Caller: ip})
+	jsonOut(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) valid(r *http.Request) bool {
+	c, err := r.Cookie("ccgw_session")
+	if err != nil {
+		return false
+	}
+	s.sessMu.Lock()
+	defer s.sessMu.Unlock()
+	exp, ok := s.sessions[c.Value]
+	if !ok || time.Now().After(exp) {
+		delete(s.sessions, c.Value)
+		return false
+	}
+	return true
+}
+
+func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.valid(r) {
+			jerr(w, 401, "not signed in")
+			return
+		}
+		if r.Method != http.MethodGet && r.Header.Get("X-Requested-With") != "ccgw" {
+			jerr(w, 400, "missing header")
+			return
+		}
+		h(w, r)
+	}
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie("ccgw_session"); err == nil {
+		s.sessMu.Lock()
+		delete(s.sessions, c.Value)
+		s.sessMu.Unlock()
+	}
+	jsonOut(w, 200, map[string]bool{"ok": true})
+}
+
+// ---------- yaml<->json helpers ----------
+
+func toMap(v any) (any, error) {
+	b, err := yaml.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var out any
+	return out, yaml.Unmarshal(b, &out)
+}
+
+func fromJSON(raw []byte, into any) error {
+	var m any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return err
+	}
+	b, err := yaml.Marshal(m)
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(strings.NewReader(string(b)))
+	dec.KnownFields(true)
+	return dec.Decode(into)
+}
+
+// ---------- state ----------
+
+func (s *Server) state(w http.ResponseWriter, r *http.Request) {
+	st := s.App.State()
+	cfg := st.Cfg
+	prov, _ := toMap(cfg.Providers)
+	callers, _ := toMap(cfg.Callers)
+	accts, _ := toMap(cfg.Accounts)
+	var conns []any
+	for _, c := range st.Conns.All() {
+		m, _ := toMap(c)
+		conns = append(conns, m)
+	}
+	jsonOut(w, 200, map[string]any{
+		"providers": prov, "callers": callers, "ccp_accounts": accts, "connectors": conns,
+		"listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "admin": cfg.Admin.Listen},
+		"schema":    Schema, "audit_enabled": cfg.AuditFile != "",
+	})
+}
+
+// ---------- guardrails ----------
+
+// checkNoInlineSecrets rejects literal credential values in provider options.
+func checkNoInlineSecrets(opts map[string]any) error {
+	for _, k := range provider.InlineSecretKeys {
+		if v, ok := opts[k]; ok && v != nil && v != "" {
+			return fmt.Errorf("%q must not be entered as a value: use %s_env (environment variable name) or %s_file (path to a file) so the gateway never stores secrets", k, k, k)
+		}
+	}
+	return nil
+}
+
+// ---------- config writes ----------
+
+func (s *Server) writeAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
+	raw := mustRead(w, r)
+	if raw == nil {
+		return
+	}
+	var in struct {
+		Providers []config.ProviderConfig `yaml:"providers"`
+		Callers   []config.Caller         `yaml:"callers"`
+		Accounts  []config.CCPAccount     `yaml:"ccp_accounts"`
+	}
+	if err := fromJSON(raw, &in); err != nil {
+		jerr(w, 400, "invalid config: "+err.Error())
+		return
+	}
+	for _, p := range in.Providers {
+		if err := checkNoInlineSecrets(p.Options); err != nil {
+			jerr(w, 400, fmt.Sprintf("provider %s: %v", p.Name, err))
+			return
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cur, err := config.Load(s.App.Path)
+	if err != nil {
+		jerr(w, 500, err.Error())
+		return
+	}
+	prev, _ := os.ReadFile(s.App.Path)
+	next := *cur
+	next.Providers, next.Callers, next.Accounts = in.Providers, in.Callers, in.Accounts
+	data, err := yaml.Marshal(&next)
+	if err != nil {
+		jerr(w, 500, err.Error())
+		return
+	}
+	// Validate by reparsing and building a throwaway runtime before touching disk.
+	var check config.Config
+	if err := yaml.Unmarshal(data, &check); err != nil {
+		jerr(w, 400, err.Error())
+		return
+	}
+	if err := check.Validate(); err != nil {
+		jerr(w, 400, err.Error())
+		return
+	}
+	cand, err := app.Build(&check, s.App.Audit)
+	if err != nil {
+		jerr(w, 400, err.Error())
+		return
+	}
+	cand.Broker.Close()
+
+	os.WriteFile(s.App.Path+".bak", prev, 0o600)
+	if err := s.writeAtomic(s.App.Path, data); err != nil {
+		jerr(w, 500, err.Error())
+		return
+	}
+	if err := s.App.Load(); err != nil {
+		s.writeAtomic(s.App.Path, prev) // roll back
+		jerr(w, 500, "reload failed, rolled back: "+err.Error())
+		return
+	}
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "config updated", Caller: clientIP(r)})
+	jsonOut(w, 200, map[string]bool{"ok": true})
+}
+
+func mustRead(w http.ResponseWriter, r *http.Request) []byte {
+	var buf strings.Builder
+	sc := bufio.NewReader(http.MaxBytesReader(w, r.Body, 1<<20))
+	if _, err := sc.WriteTo(&buf); err != nil {
+		jerr(w, 413, "body too large")
+		return nil
+	}
+	return []byte(buf.String())
+}
+
+func (s *Server) connPath(name string) (string, bool) {
+	dir := s.App.State().Cfg.Connectors
+	if dir == "" || !nameRe.MatchString(name) {
+		return "", false
+	}
+	return filepath.Join(dir, name+".yaml"), true
+}
+
+func (s *Server) putConnector(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	path, ok := s.connPath(name)
+	if !ok {
+		jerr(w, 400, "invalid connector name (lowercase letters, digits, - and _) or connectors_dir not set")
+		return
+	}
+	raw := mustRead(w, r)
+	if raw == nil {
+		return
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		jerr(w, 400, err.Error())
+		return
+	}
+	m["name"] = name
+	data, err := yaml.Marshal(m)
+	if err != nil {
+		jerr(w, 400, err.Error())
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev, hadPrev := os.ReadFile(path)
+	if err := s.writeAtomic(path, data); err != nil {
+		jerr(w, 500, err.Error())
+		return
+	}
+	if err := s.App.Load(); err != nil {
+		if hadPrev == nil {
+			s.writeAtomic(path, prev)
+		} else {
+			os.Remove(path)
+		}
+		jerr(w, 400, err.Error())
+		return
+	}
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "connector saved: " + name, Caller: clientIP(r)})
+	jsonOut(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) deleteConnector(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	path, ok := s.connPath(name)
+	if !ok {
+		jerr(w, 400, "invalid connector name")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev, err := os.ReadFile(path)
+	if err != nil {
+		jerr(w, 404, "connector not found (it may live in a differently named file)")
+		return
+	}
+	os.Remove(path)
+	if err := s.App.Load(); err != nil {
+		s.writeAtomic(path, prev)
+		jerr(w, 500, err.Error())
+		return
+	}
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "connector deleted: " + name, Caller: clientIP(r)})
+	jsonOut(w, 200, map[string]bool{"ok": true})
+}
+
+// ---------- tests ----------
+
+func (s *Server) testProvider(w http.ResponseWriter, r *http.Request) {
+	raw := mustRead(w, r)
+	if raw == nil {
+		return
+	}
+	var in struct {
+		Type, Name string
+		Options    map[string]any
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		jerr(w, 400, err.Error())
+		return
+	}
+	if err := checkNoInlineSecrets(in.Options); err != nil {
+		jerr(w, 400, err.Error())
+		return
+	}
+	p, err := provider.New(in.Type, in.Name, in.Options)
+	if err != nil {
+		jsonOut(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	pg, ok := p.(provider.Pinger)
+	if !ok {
+		jsonOut(w, 200, map[string]any{"ok": false, "error": "this provider cannot be tested"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	if err := pg.Ping(ctx); err != nil {
+		jsonOut(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	jsonOut(w, 200, map[string]any{"ok": true})
+}
+
+// testRef reads a secret through a saved provider and reports ONLY field names.
+func (s *Server) testRef(w http.ResponseWriter, r *http.Request) {
+	raw := mustRead(w, r)
+	if raw == nil {
+		return
+	}
+	var in struct {
+		Provider string
+		Ref      map[string]string
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		jerr(w, 400, err.Error())
+		return
+	}
+	st := s.App.State()
+	if !st.Broker.Has(in.Provider) {
+		jerr(w, 400, "unknown provider; save it first")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	fields, err := st.Broker.Get(ctx, in.Provider, provider.Ref(in.Ref))
+	s.App.Audit.Log(audit.Event{Kind: "admin", Provider: in.Provider, Ref: in.Ref, Caller: clientIP(r),
+		Outcome: map[bool]string{true: "ok", false: "error"}[err == nil], Detail: "test secret reference"})
+	if err != nil {
+		jsonOut(w, 200, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	names := make([]string, 0, len(fields))
+	for k, v := range fields {
+		if v != "" {
+			names = append(names, k)
+		}
+	}
+	jsonOut(w, 200, map[string]any{"ok": true, "fields": names})
+}
+
+// ---------- audit ----------
+
+func (s *Server) auditList(w http.ResponseWriter, r *http.Request) {
+	path := s.App.State().Cfg.AuditFile
+	if path == "" {
+		jsonOut(w, 200, []any{})
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		jsonOut(w, 200, []any{})
+		return
+	}
+	defer f.Close()
+	var all []audit.Event
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	for sc.Scan() {
+		var e audit.Event
+		if json.Unmarshal(sc.Bytes(), &e) == nil {
+			all = append(all, e)
+		}
+	}
+	if len(all) > 300 {
+		all = all[len(all)-300:]
+	}
+	for i, j := 0, len(all)-1; i < j; i, j = i+1, j-1 {
+		all[i], all[j] = all[j], all[i]
+	}
+	jsonOut(w, 200, all)
+}
+
+func (s *Server) auditVerify(w http.ResponseWriter, r *http.Request) {
+	path := s.App.State().Cfg.AuditFile
+	if path == "" {
+		jerr(w, 400, "audit_file is not configured")
+		return
+	}
+	n, err := audit.Verify(path)
+	if err != nil {
+		jsonOut(w, 200, map[string]any{"ok": false, "records": n, "error": err.Error()})
+		return
+	}
+	jsonOut(w, 200, map[string]any{"ok": true, "records": n})
+}

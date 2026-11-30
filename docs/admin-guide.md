@@ -1,0 +1,121 @@
+# Credential Gateway: Administrator Guide
+
+This guide takes you from nothing to an application receiving a vault credential through the gateway,
+using the web console. You do not need to write YAML or call vault APIs yourself.
+
+## 1. Concepts
+
+| Term | Meaning |
+|---|---|
+| **Vault** | A BeyondTrust source of secrets: Workload Credentials, Password Safe (managed accounts) or Secrets Safe. |
+| **Connector** | A rule for the injecting proxy: *requests to this host get this secret injected this way, for these callers*. |
+| **Caller** | An application allowed to use the gateway, identified by network range, client certificate and/or AppID. |
+| **CCP account** | A mapping from a CCP request (`AppID`, `Safe`, `Object`) to a vault secret, for apps already using a CCP-style API. |
+
+The gateway **never stores secrets**. It holds one bootstrap credential per vault, supplied by your platform (section 3), and fetches everything else from the vaults on demand.
+
+## 2. Install and first start
+
+1. Build or obtain `ccgateway` (single binary) or the container image (`deploy/Dockerfile`).
+2. Copy `config.example.yaml` to `config.yaml` and set only the listeners and the `admin:` block:
+
+```yaml
+audit_file: ./audit.jsonl
+connectors_dir: ./connectors
+admin:
+  listen: 127.0.0.1:9443          # keep on loopback or an admin-only network
+  tls_cert: ./certs/server.crt
+  tls_key: ./certs/server.key
+  token_env: CCGW_ADMIN_TOKEN     # or token_file: /run/secrets/ccgw_admin_token
+proxy:
+  listen: :3128
+ccp:
+  listen: :8443
+  tls_cert: ./certs/server.crt
+  tls_key: ./certs/server.key
+```
+
+3. Generate a long random admin token and provide it through the platform (never in the file):
+
+```powershell
+$env:CCGW_ADMIN_TOKEN = [Convert]::ToBase64String((1..32 | % { Get-Random -Max 256 }) -as [byte[]])
+.\ccgateway.exe -config config.yaml
+```
+
+4. Browse to `https://127.0.0.1:9443` and sign in with the token. (SSO login is planned.)
+
+The console saves changes back to `config.yaml` (previous version kept as `config.yaml.bak`) and applies them
+immediately, with no restart. A change that fails validation is refused and the running configuration is untouched.
+Listener addresses and certificates are read-only in the console and need a restart.
+
+## 3. Giving the gateway its vault credentials
+
+The console asks for the **name of an environment variable** or the **path to a file**, never the secret itself. If you try to submit a literal key or token, it is rejected.
+
+| Platform | How to supply the value |
+|---|---|
+| Docker / Compose | `secrets:` mounted at `/run/secrets/<name>`, then choose **File path** |
+| Kubernetes | Secret mounted as a file or `env.valueFrom.secretKeyRef` |
+| Windows service | Machine-level environment variable, or a file readable only by the service account |
+| systemd | `LoadCredential=` or `EnvironmentFile=` with mode 0600 |
+
+Files are re-read on every use, so rotating the token needs no restart.
+
+## 4. Vault setup checklists
+
+### Workload Credentials
+1. In Pathfinder, create a **Personal Access Token** for an identity that can read only the secrets the gateway should serve. (PATs may need to be enabled for your site; contact BeyondTrust if you do not see them.)
+2. Note your **Site ID**.
+3. In the console: **Vaults → + Workload Credentials**. Enter the site ID and the token reference, then **Test connection**.
+
+### Password Safe
+1. In BeyondInsight (**Configuration → General → API Registrations**), create an **API Key Policy** registration for the gateway with an authentication rule for the gateway's source IP, and note its key. Activate it.
+2. Optional hardening: tick **Personal access token required** on that registration and create the PAT for the RunAs user in the BeyondInsight console. A PAT is an *additional factor* alongside the key and RunAs user; it cannot be used alone, and it is not available on API Access Policy (OAuth) registrations.
+3. Give the RunAs user the least access it needs: request/check-out on the specific managed accounts.
+4. In the console: **Vaults → + Password Safe**. Choose `apikey` (key + RunAs user, plus PAT if the registration requires it) or `oauth` (an API Access Policy registration: client ID + secret reference, no PAT). **Test connection**.
+
+Each read of a managed account is a *request → credential → check-in*. Password Safe may rotate the password on check-in
+(per your account policy); do not enable caching for such accounts.
+
+### Secrets Safe
+Same API registration and access as Password Safe; grant the RunAs user read access to the folders involved.
+
+## 5. Create a connector (proxy injection)
+
+**Connectors → + New connector**
+
+1. **Destination host** (and optional path prefix): the service the app calls, e.g. `api.example.com`, `/v1`.
+2. **Vault** and the **secret reference** (path, or system + account, or folder + title). Use **Test secret reference**; it confirms the secret exists and lists its *field names* (values are never shown).
+3. **How to inject**: Basic, Bearer, custom header, query parameter, or a header template (e.g. `Token {{.password}}`).
+4. **Allowed callers**: tick who may use it. Nobody is allowed by default.
+5. Save. The page shows the exact `curl` an application would use.
+
+Applications then use the gateway as an HTTP proxy for `http://api.example.com/...`. The gateway connects to the destination over HTTPS and adds the credential. Any credentials the application sent are removed, and redirects are not followed.
+
+## 6. Callers and CCP accounts
+
+**Callers & CCP**: add callers with source CIDRs, client certificate CN and/or AppID. *All* identifiers you set must match.
+An AppID is only a label (anyone can type it), so always pair it with a CIDR or client certificate. AppID only exists on the CCP endpoint, so use a separate caller for proxy-only apps.
+
+Add CCP accounts to serve `GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=` from any vault. The response contains `Content` (password), `UserName`, `Address`, `Name`, `Folder`.
+
+## 7. Audit
+
+**Audit** shows the newest events: who asked for what, allowed or denied, and which vault. Secret values are never logged.
+**Verify hash chain** detects edited or truncated logs. Also available from the command line: `ccgateway -verify-audit audit.jsonl`.
+
+## 8. Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Test connection says *authentication failed* | Token/key wrong or expired; PAT factor not enabled on the registration; gateway IP not allowed by the API registration. |
+| *env var … is empty* | The variable is not set in the gateway **process** environment (services need a restart to see new machine variables). |
+| Proxy returns 403 | No connector matches the host/path, or the caller is not in the connector's allowed list (the two look identical on purpose). |
+| Proxy returns 502 *credential unavailable* | Open **Audit**, see the detail; use **Test secret reference** on the connector. |
+| Saving is refused | The message names the problem (unknown vault or caller, bad name, literal secret). |
+
+## 9. Security notes
+
+- Run the console on loopback or an admin network with TLS; the token is the only credential protecting it. Five failed sign-ins per minute from one address locks that address out for a minute.
+- Give the gateway's vault identities least privilege; the gateway can read every secret its connectors and accounts reference.
+- Plain-HTTP destinations require an explicit per-connector opt-in.

@@ -1,0 +1,226 @@
+// Package beyondinsight is the shared REST client for BeyondInsight-hosted
+// vaults (Password Safe and Secrets Safe). It handles both auth modes:
+//
+//	apikey: POST /Auth/SignAppin with "Authorization: PS-Auth key=<key>; runas=<user>;"
+//	        (session cookie), optional "; pwd=[<pwd>]" for RunAs password.
+//	oauth:  POST /Auth/connect/token (client_credentials) -> Bearer token.
+package beyondinsight
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/beyondtrust-se/ccgateway/internal/provider"
+	"github.com/beyondtrust-se/ccgateway/internal/provider/httpx"
+)
+
+type Client struct {
+	base string // https://host/BeyondTrust/api/public/v3
+	cfg  map[string]any
+	hc   *http.Client
+	mode string
+
+	mu      sync.Mutex
+	bearer  string
+	expires time.Time
+	authed  bool
+}
+
+// NewClient config keys: base_url (required, up to host or full /api/public/v3),
+// auth (apikey|oauth, default apikey), api_key|_env|_file, runas, runas_password*,
+// client_id, client_secret*, ca_file, insecure_skip_verify.
+func NewClient(name string, cfg map[string]any) (*Client, error) {
+	b := strings.TrimRight(provider.Str(cfg, "base_url"), "/")
+	if b == "" {
+		return nil, fmt.Errorf("provider %s: base_url is required", name)
+	}
+	if !strings.Contains(b, "/api/public/") {
+		b += "/BeyondTrust/api/public/v3"
+	}
+	mode := provider.Str(cfg, "auth")
+	if mode == "" {
+		mode = "apikey"
+	}
+	switch mode {
+	case "apikey":
+		if _, err := httpx.Secret(cfg, "api_key"); err != nil {
+			return nil, fmt.Errorf("provider %s: %w", name, err)
+		}
+		if provider.Str(cfg, "runas") == "" {
+			return nil, fmt.Errorf("provider %s: runas is required for apikey auth", name)
+		}
+	case "oauth":
+		if provider.Str(cfg, "client_id") == "" {
+			return nil, fmt.Errorf("provider %s: client_id is required for oauth", name)
+		}
+		if _, err := httpx.Secret(cfg, "client_secret"); err != nil {
+			return nil, fmt.Errorf("provider %s: %w", name, err)
+		}
+	default:
+		return nil, fmt.Errorf("provider %s: auth must be apikey or oauth", name)
+	}
+	hc, err := httpx.NewClient(provider.Str(cfg, "ca_file"), provider.Bool(cfg, "insecure_skip_verify"))
+	if err != nil {
+		return nil, err
+	}
+	jar, _ := cookiejar.New(nil)
+	hc.Jar = jar
+	return &Client{base: b, cfg: cfg, hc: hc, mode: mode}, nil
+}
+
+func (c *Client) login(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch c.mode {
+	case "apikey":
+		key, err := httpx.Secret(c.cfg, "api_key")
+		if err != nil {
+			return err
+		}
+		h := fmt.Sprintf("PS-Auth key=%s; runas=%s;", key, provider.Str(c.cfg, "runas"))
+		if pw, err := httpx.Secret(c.cfg, "runas_password"); err == nil {
+			h += fmt.Sprintf(" pwd=[%s];", pw)
+		}
+		// Personal Access Token factor (Pathfinder). Only valid when the factor
+		// is enabled on the API registration.
+		if pat, err := httpx.Secret(c.cfg, "pat"); err == nil {
+			h += fmt.Sprintf(" token=%s;", pat)
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/Auth/SignAppin", nil)
+		req.Header.Set("Authorization", h)
+		resp, err := c.hc.Do(req)
+		if err != nil {
+			return fmt.Errorf("SignAppin: %w", err)
+		}
+		defer resp.Body.Close()
+		io.Copy(io.Discard, resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("%w: SignAppin HTTP %d", provider.ErrUnauthorized, resp.StatusCode)
+		}
+	case "oauth":
+		secret, err := httpx.Secret(c.cfg, "client_secret")
+		if err != nil {
+			return err
+		}
+		tokenURL := strings.Split(c.base, "/api/public/")[0] + "/Auth/connect/token"
+		form := url.Values{"grant_type": {"client_credentials"}, "client_id": {provider.Str(c.cfg, "client_id")}, "client_secret": {secret}}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := c.hc.Do(req)
+		if err != nil {
+			return fmt.Errorf("oauth token: %w", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			io.Copy(io.Discard, resp.Body)
+			return fmt.Errorf("%w: token HTTP %d", provider.ErrUnauthorized, resp.StatusCode)
+		}
+		var t struct {
+			AccessToken string `json:"access_token"`
+			ExpiresIn   int    `json:"expires_in"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&t); err != nil || t.AccessToken == "" {
+			return fmt.Errorf("%w: bad token response", provider.ErrUnauthorized)
+		}
+		c.bearer = t.AccessToken
+		c.expires = time.Now().Add(time.Duration(t.ExpiresIn-30) * time.Second)
+	}
+	c.authed = true
+	return nil
+}
+
+func (c *Client) ensureAuth(ctx context.Context) error {
+	c.mu.Lock()
+	ok := c.authed && (c.mode == "apikey" || time.Now().Before(c.expires))
+	c.mu.Unlock()
+	if ok {
+		return nil
+	}
+	return c.login(ctx)
+}
+
+// Do sends an authenticated request, re-authenticating once on 401. The raw
+// body and status are returned; HTTP errors are mapped by MapStatus.
+func (c *Client) Do(ctx context.Context, method, path string, body any) (int, []byte, error) {
+	if err := c.ensureAuth(ctx); err != nil {
+		return 0, nil, err
+	}
+	for attempt := 0; ; attempt++ {
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		req, _ := http.NewRequestWithContext(ctx, method, c.base+path, rdr)
+		req.Header.Set("Accept", "application/json")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		c.mu.Lock()
+		if c.bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+c.bearer)
+		}
+		c.mu.Unlock()
+		resp, err := c.hc.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
+			c.mu.Lock()
+			c.authed = false
+			c.mu.Unlock()
+			if err := c.login(ctx); err != nil {
+				return 0, nil, err
+			}
+			continue
+		}
+		return resp.StatusCode, b, nil
+	}
+}
+
+// MapStatus converts non-2xx statuses to provider sentinel errors.
+func MapStatus(what string, status int) error {
+	switch {
+	case status >= 200 && status < 300:
+		return nil
+	case status == 401:
+		return fmt.Errorf("%w: %s", provider.ErrUnauthorized, what)
+	case status == 403:
+		return fmt.Errorf("%w: %s", provider.ErrForbidden, what)
+	case status == 404:
+		return fmt.Errorf("%w: %s", provider.ErrNotFound, what)
+	case status == 429:
+		return fmt.Errorf("%w: %s", provider.ErrRateLimited, what)
+	}
+	return fmt.Errorf("%s: HTTP %d", what, status)
+}
+
+// Ping authenticates and calls a cheap read-only endpoint, so a bad token or
+// missing permission shows up here rather than at first use.
+func (c *Client) Ping(ctx context.Context) error {
+	c.mu.Lock()
+	c.authed = false
+	c.mu.Unlock()
+	if err := c.login(ctx); err != nil {
+		return err
+	}
+	st, _, err := c.Do(ctx, "GET", "/ManagedAccounts?limit=1", nil)
+	if err != nil {
+		return err
+	}
+	if st == http.StatusNotFound { // reachable and authenticated; nothing listed
+		return nil
+	}
+	return MapStatus("verify access (GET /ManagedAccounts)", st)
+}
