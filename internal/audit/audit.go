@@ -1,0 +1,114 @@
+// Package audit writes a hash-chained JSONL audit log. Each record embeds the
+// SHA-256 of the previous record so tampering or truncation is detectable.
+// Secret values are never passed to this package.
+package audit
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+)
+
+type Event struct {
+	Time      string            `json:"ts"`
+	Kind      string            `json:"kind"` // ccp, proxy, startup
+	Outcome   string            `json:"outcome"`
+	Caller    string            `json:"caller,omitempty"`
+	Provider  string            `json:"provider,omitempty"`
+	Ref       map[string]string `json:"ref,omitempty"`
+	Connector string            `json:"connector,omitempty"`
+	Detail    string            `json:"detail,omitempty"`
+	Prev      string            `json:"prev"`
+	Hash      string            `json:"hash"`
+}
+
+type Logger struct {
+	mu   sync.Mutex
+	f    *os.File
+	prev string
+}
+
+// Open appends to path, resuming the chain from the last record. An empty path
+// returns a logger that discards (still usable).
+func Open(path string) (*Logger, error) {
+	l := &Logger{prev: "genesis"}
+	if path == "" {
+		return l, nil
+	}
+	if f, err := os.Open(path); err == nil {
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 1<<20), 1<<20)
+		for sc.Scan() {
+			var e Event
+			if json.Unmarshal(sc.Bytes(), &e) == nil && e.Hash != "" {
+				l.prev = e.Hash
+			}
+		}
+		f.Close()
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	l.f = f
+	return l, nil
+}
+
+func (l *Logger) Close() error {
+	if l.f != nil {
+		return l.f.Close()
+	}
+	return nil
+}
+
+func digest(e Event) string {
+	e.Hash = ""
+	b, _ := json.Marshal(e)
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+// Log appends an event.
+func (l *Logger) Log(e Event) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e.Time = time.Now().UTC().Format(time.RFC3339Nano)
+	e.Prev = l.prev
+	e.Hash = digest(e)
+	l.prev = e.Hash
+	if l.f == nil {
+		return
+	}
+	b, _ := json.Marshal(e)
+	l.f.Write(append(b, '\n'))
+	l.f.Sync()
+}
+
+// Verify checks the chain of a log file.
+func Verify(path string) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	prev, n := "genesis", 0
+	for sc.Scan() {
+		var e Event
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+			return n, fmt.Errorf("line %d: %w", n+1, err)
+		}
+		if e.Prev != prev || digest(e) != e.Hash {
+			return n, fmt.Errorf("chain broken at record %d", n+1)
+		}
+		prev = e.Hash
+		n++
+	}
+	return n, sc.Err()
+}

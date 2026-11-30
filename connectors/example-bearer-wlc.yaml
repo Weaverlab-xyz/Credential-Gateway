@@ -1,0 +1,13 @@
+# Inject a Workload Credentials secret as a bearer token into calls to api.example.com.
+# Clients call:  curl -x http://gateway:3128 http://api.example.com/v1/things
+# The gateway forwards over HTTPS (upstream_scheme defaults to https).
+name: example-api-bearer
+match:
+  host: api.example.com
+  path_prefix: /v1
+provider: wlc-prod
+ref:
+  path: prod/example-api/token     # folder prod/example-api, secret "token"
+inject:
+  type: bearer                     # uses field "password" by default; set field: to change
+callers: [ci-runners]

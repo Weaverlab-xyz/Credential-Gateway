@@ -1,0 +1,8 @@
+# local lab/test artifacts (contain admin token, audit log, binaries)
+lab/
+*.exe
+*.exe~
+audit.jsonl
+config.yaml
+config.yaml.bak
+certs/

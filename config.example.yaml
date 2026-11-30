@@ -1,0 +1,66 @@
+# Credential Gateway example configuration.
+# Secrets never go inline in real deployments: use *_env or *_file keys.
+
+audit_file: ./audit.jsonl          # hash-chained; verify with: ccgateway -verify-audit audit.jsonl
+connectors_dir: ./connectors
+
+ccp:                               # CCP-compatible REST endpoint (omit listen to disable)
+  listen: ":8443"
+  tls_cert: ./certs/server.crt
+  tls_key: ./certs/server.key
+  # client_ca: ./certs/clients-ca.pem   # enables mTLS; callers can then match on cert_cn
+  # insecure_http: true                 # lab only
+
+admin:                             # web console (changes here are written back to this file)
+  listen: 127.0.0.1:9443
+  tls_cert: ./certs/server.crt
+  tls_key: ./certs/server.key
+  token_env: CCGW_ADMIN_TOKEN      # or token_file; OIDC/SSO login is planned
+
+proxy:                             # injecting forward proxy (omit listen to disable)
+  listen: ":3128"
+
+# One entry per vault instance. Add as many as you like, of any mix of types.
+providers:
+  - name: wlc-prod
+    type: workloadcreds            # preferred for non-human / workload credentials
+    site_id: 00000000-0000-0000-0000-000000000000
+    token_file: /run/secrets/wlc_token     # Pathfinder Personal Access Token (or JWT) (re-read each call, so rotation needs no restart)
+    # api_url: https://api.beyondtrust.io/site
+    cache_ttl: 60s
+
+  - name: ps-main
+    type: passwordsafe
+    base_url: https://passwordsafe.example.com
+    auth: apikey                   # or: oauth (client_id + client_secret_env)
+    api_key_env: PS_API_KEY
+    runas: svc-ccgateway
+    # pat_env: PS_PAT              # only if the Personal Access Token factor is enabled on the registration
+    duration_minutes: 5
+    # cache_ttl omitted = never cache (check-in may rotate the password)
+
+  - name: ss-main
+    type: secretssafe
+    base_url: https://passwordsafe.example.com
+    auth: oauth
+    client_id: ccgateway
+    client_secret_env: PS_CLIENT_SECRET
+    cache_ttl: 30s
+
+# Callers. EVERY identifier set on a caller must match.
+# app_id is only a label and is available on the CCP endpoint only (the proxy has
+# no AppID), so combine it with cidrs/cert_cn, and use separate callers for the proxy.
+callers:
+  - name: billing-app
+    app_id: billing
+    cidrs: ["10.20.0.0/24"]
+  - name: ci-runners
+    cidrs: ["10.30.0.0/16"]
+
+# CCP-style mappings: (AppID, Safe, Object) -> vault secret
+ccp_accounts:
+  - safe: Prod
+    object: db-reader
+    provider: ps-main
+    ref: { system: db01.example.com, account: svc-reader }
+    callers: [billing-app]

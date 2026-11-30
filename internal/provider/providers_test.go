@@ -1,0 +1,136 @@
+package provider_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+
+	"github.com/beyondtrust-se/ccgateway/internal/provider"
+	_ "github.com/beyondtrust-se/ccgateway/internal/provider/passwordsafe"
+	_ "github.com/beyondtrust-se/ccgateway/internal/provider/secretssafe"
+	_ "github.com/beyondtrust-se/ccgateway/internal/provider/workloadcreds"
+)
+
+func TestWorkloadCreds(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok" || r.Header.Get("bt-wlc-api-version") != "2026-04-28" {
+			w.WriteHeader(401)
+			return
+		}
+		if r.URL.Path != "/site/s1/wlc/static/db" || r.URL.Query().Get("folder") != "prod" {
+			w.WriteHeader(404)
+			json.NewEncoder(w).Encode(map[string]string{"code": "secret_not_found", "message": "nope"})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"secret":   map[string]any{"username": "svc", "password": "pw", "port": 5432},
+			"metadata": map[string]any{"version": 3},
+		})
+	}))
+	defer srv.Close()
+	p, err := provider.New("workloadcreds", "wlc", map[string]any{"site_id": "s1", "api_url": srv.URL + "/site", "token": "tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := p.Get(context.Background(), provider.Ref{"path": "prod/db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Fields["password"] != "pw" || s.Fields["port"] != "5432" || s.ChangeMarker != "3" {
+		t.Fatalf("bad secret %+v", s)
+	}
+	if _, err := p.Get(context.Background(), provider.Ref{"path": "prod/missing"}); !errors.Is(err, provider.ErrNotFound) {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+}
+
+func psServer(checkins *int32, failCred bool) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base := "/BeyondTrust/api/public/v3"
+		switch {
+		case r.URL.Path == base+"/Auth/SignAppin":
+			if r.Header.Get("Authorization") != "PS-Auth key=k; runas=svc;" {
+				w.WriteHeader(401)
+				return
+			}
+			w.Write([]byte(`{}`))
+		case r.URL.Path == base+"/ManagedAccounts":
+			json.NewEncoder(w).Encode(map[string]any{"SystemId": 1, "AccountId": 7, "AccountName": "root", "SystemName": "host1"})
+		case r.URL.Path == base+"/Requests" && r.Method == "POST":
+			w.Write([]byte(`"42"`))
+		case r.URL.Path == base+"/Credentials/42":
+			if failCred {
+				w.WriteHeader(500)
+				return
+			}
+			w.Write([]byte(`"s3cret"`))
+		case r.URL.Path == base+"/Requests/42/Checkin":
+			atomic.AddInt32(checkins, 1)
+			w.WriteHeader(204)
+		case r.URL.Path == base+"/Secrets-Safe/Secrets":
+			json.NewEncoder(w).Encode([]map[string]any{{"Id": "abc", "Title": "api-key", "FolderPath": "Apps/Billing"}})
+		case r.URL.Path == base+"/Secrets-Safe/Secrets/abc":
+			json.NewEncoder(w).Encode(map[string]any{"Id": "abc", "Title": "api-key", "Username": "u", "Password": "p"})
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+}
+
+func TestPasswordSafe(t *testing.T) {
+	var ci int32
+	srv := psServer(&ci, false)
+	defer srv.Close()
+	p, err := provider.New("passwordsafe", "ps", map[string]any{"base_url": srv.URL, "api_key": "k", "runas": "svc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := p.Get(context.Background(), provider.Ref{"system": "host1", "account": "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Fields["password"] != "s3cret" || s.Fields["username"] != "root" {
+		t.Fatalf("bad %+v", s.Fields)
+	}
+	if err := s.Release(context.Background()); err != nil || ci != 1 {
+		t.Fatalf("release err=%v checkins=%d", err, ci)
+	}
+	_ = s.Release(context.Background()) // idempotent
+	if ci != 1 {
+		t.Fatalf("double checkin")
+	}
+}
+
+func TestPasswordSafeChecksInOnFailure(t *testing.T) {
+	var ci int32
+	srv := psServer(&ci, true)
+	defer srv.Close()
+	p, _ := provider.New("passwordsafe", "ps", map[string]any{"base_url": srv.URL, "api_key": "k", "runas": "svc"})
+	if _, err := p.Get(context.Background(), provider.Ref{"system": "host1", "account": "root"}); err == nil {
+		t.Fatal("expected error")
+	}
+	if ci != 1 {
+		t.Fatalf("request not checked in after failure: %d", ci)
+	}
+}
+
+func TestSecretsSafe(t *testing.T) {
+	var ci int32
+	srv := psServer(&ci, false)
+	defer srv.Close()
+	p, err := provider.New("secretssafe", "ss", map[string]any{"base_url": srv.URL, "api_key": "k", "runas": "svc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := p.Get(context.Background(), provider.Ref{"title": "api-key", "path": "Apps/Billing"})
+	if err != nil || s.Fields["password"] != "p" {
+		t.Fatalf("err=%v s=%+v", err, s)
+	}
+	if _, err := p.Get(context.Background(), provider.Ref{"title": "api-key", "path": "Other"}); !errors.Is(err, provider.ErrNotFound) {
+		t.Fatalf("want not found, got %v", err)
+	}
+}
