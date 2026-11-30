@@ -12,7 +12,7 @@ using the web console. You do not need to write YAML or call vault APIs yourself
 | **Caller** | An application allowed to use the gateway, identified by network range, client certificate and/or AppID. |
 | **CCP account** | A mapping from a CCP request (`AppID`, `Safe`, `Object`) to a vault secret, for apps already using a CCP-style API. |
 
-The gateway **never stores secrets**. It holds one bootstrap credential per vault, supplied by your platform (section 3), and fetches everything else from the vaults on demand.
+The gateway **never stores secrets**. For Workload Credentials it can authenticate with **workload identity** (a short-lived token your platform issues, so no secret is provisioned at all). Password Safe and Secrets Safe need one credential per vault, supplied by your platform (section 3). Everything else is fetched from the vaults on demand.
 
 ## 2. Install and first start
 
@@ -48,25 +48,34 @@ The console saves changes back to `config.yaml` (previous version kept as `confi
 immediately, with no restart. A change that fails validation is refused and the running configuration is untouched.
 Listener addresses and certificates are read-only in the console and need a restart.
 
-## 3. Giving the gateway its vault credentials
+## 3. How the gateway authenticates to each vault
 
-The console asks for the **name of an environment variable** or the **path to a file**, never the secret itself. If you try to submit a literal key or token, it is rejected.
+| Vault | Preferred | Needs a provisioned secret? |
+|---|---|---|
+| **Workload Credentials** | **Workload identity**: the platform issues a short-lived OIDC token (Kubernetes projected service-account token, CI/cloud identity token) whose audience is your site ID. The gateway reads that token from a file and sends it as the bearer token. | **No** |
+| Workload Credentials (fallback) | Pathfinder Personal Access Token | Yes (a PAT) |
+| **Password Safe / Secrets Safe** | API Key Policy registration (key + RunAs user, + PAT if the registration requires it), or OAuth client credentials | Yes (one per vault) |
 
-| Platform | How to supply the value |
+Where a secret is needed, the console asks for the **name of an environment variable** or the **path to a file**, never the secret itself. If you try to submit a literal key or token, it is rejected.
+
+| Platform | How to supply a value or token file |
 |---|---|
 | Docker / Compose | `secrets:` mounted at `/run/secrets/<name>`, then choose **File path** |
-| Kubernetes | Secret mounted as a file or `env.valueFrom.secretKeyRef` |
+| Kubernetes | Projected service-account token (workload identity) or a Secret mounted as a file / `secretKeyRef` |
 | Windows service | Machine-level environment variable, or a file readable only by the service account |
 | systemd | `LoadCredential=` or `EnvironmentFile=` with mode 0600 |
 
-Files are re-read on every use, so rotating the token needs no restart.
+Token files are re-read on every use, so a rotating workload-identity token or a rotated PAT needs no restart.
 
 ## 4. Vault setup checklists
 
 ### Workload Credentials
-1. In Pathfinder, create a **Personal Access Token** for an identity that can read only the secrets the gateway should serve. (PATs may need to be enabled for your site; contact BeyondTrust if you do not see them.)
-2. Note your **Site ID**.
-3. In the console: **Vaults → + Workload Credentials**. Enter the site ID and the token reference, then **Test connection**.
+**Workload identity (recommended, no secret):**
+1. In Pathfinder, register your platform's **OIDC issuer** and grant the gateway's identity read access to only the secrets it should serve. The token's audience must be your **Site ID**.
+2. Make the platform write the gateway's identity token to a file (for Kubernetes, a projected service-account token with that audience).
+3. In the console: **Vaults → + Workload Credentials**. Enter the site ID, choose **File path**, and enter the token file's path. **Test connection**.
+
+**Personal Access Token (fallback):** create the PAT in Pathfinder for an identity limited to the secrets the gateway should serve (PATs may need enabling for your site), supply it as an environment variable or file, and enter that reference instead.
 
 ### Password Safe
 1. In BeyondInsight (**Configuration → General → API Registrations**), create an **API Key Policy** registration for the gateway with an authentication rule for the gateway's source IP, and note its key. Activate it.

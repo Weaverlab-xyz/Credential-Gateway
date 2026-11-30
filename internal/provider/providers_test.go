@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -132,5 +134,28 @@ func TestSecretsSafe(t *testing.T) {
 	}
 	if _, err := p.Get(context.Background(), provider.Ref{"title": "api-key", "path": "Other"}); !errors.Is(err, provider.ErrNotFound) {
 		t.Fatalf("want not found, got %v", err)
+	}
+}
+
+// Workload identity: the platform rewrites a short-lived JWT file; the provider
+// must pick up each new token with no restart and no provisioned secret.
+func TestWorkloadIdentityTokenFileRotation(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("Authorization"))
+		w.Write([]byte(`{"secret":{"password":"x"},"metadata":{"version":1}}`))
+	}))
+	defer srv.Close()
+	f := filepath.Join(t.TempDir(), "token")
+	os.WriteFile(f, []byte("jwt-1\n"), 0o600)
+	p, err := provider.New("workloadcreds", "wlc", map[string]any{"site_id": "s", "api_url": srv.URL + "/site", "token_file": f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Get(context.Background(), provider.Ref{"path": "a/b"})
+	os.WriteFile(f, []byte("jwt-2\n"), 0o600) // kubelet-style rotation
+	p.Get(context.Background(), provider.Ref{"path": "a/b"})
+	if len(seen) != 2 || seen[0] != "Bearer jwt-1" || seen[1] != "Bearer jwt-2" {
+		t.Fatalf("tokens sent: %v", seen)
 	}
 }

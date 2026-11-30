@@ -47,7 +47,7 @@ copy config.example.yaml config.yaml   # edit providers, callers, accounts
 
 ## Known limits / next steps
 
-- Vault auth uses a Pathfinder Personal Access Token (Workload Credentials bearer; Password Safe/Secrets Safe: an extra `token=` factor on API Key Policy registrations, never standalone) or an API key/OAuth client. OIDC/SSO login for the console is planned; for now it uses a bootstrap admin token supplied by reference. Dynamic secrets (`/dynamic/{name}/generate`, leases) are not yet supported.
+- Workload Credentials authenticates with workload identity (a platform-issued OIDC token read from a file, no provisioned secret) or, as a fallback, a Pathfinder PAT. Password Safe/Secrets Safe use an API Key Policy registration (key + RunAs user, plus an extra `token=` PAT factor if required) or an OAuth client. OIDC/SSO login for the console is planned; for now it uses a bootstrap admin token supplied by reference. Dynamic secrets (`/dynamic/{name}/generate`, leases) are not yet supported.
 - HTTPS interception for clients that insist on `CONNECT` is not implemented.
 - Secrets Safe: only fields returned by *get secret* (credential type) are exposed; text/file secret shapes are unverified.
 - If check-in fails after a successful read, the broker currently fails the request (fail closed).

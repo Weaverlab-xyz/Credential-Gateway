@@ -320,7 +320,8 @@ function helpView() {
       h('p', {}, 'Proxy: set the application\'s HTTP proxy to the gateway; it injects the credential and forwards to the destination.'), pre('curl -x http://<gateway>:3128 http://api.example.com/v1/things'),
       h('p', {}, 'CCP API: existing CCP integrations call the gateway instead.'), pre('GET https://<gateway>:8443/AIMWebService/api/Accounts?AppID=billing&Safe=Prod&Object=db-reader')),
     h('div', { class: 'card' }, h('h2', {}, 'Where do vault credentials come from?'),
-      h('p', {}, 'The gateway needs one bootstrap credential per vault (a Personal Access Token or API key). It is never typed into this console. Supply it as an environment variable or a file via your platform (Docker/Kubernetes secret, systemd credential, Windows service environment) and enter only its name or path here.')));
+      h('p', {}, 'Workload Credentials can use workload identity: your platform issues a short-lived token (audience = your site ID) into a file, and you enter only that file path. No secret is provisioned.'),
+      h('p', {}, 'Password Safe and Secrets Safe need one credential per vault (API key + RunAs user, or OAuth client). Secrets are never typed into this console: supply them as an environment variable or file (Docker/Kubernetes secret, systemd credential, Windows service environment) and enter only the name or path.')));
 }
 
 // ---------- shell ----------
