@@ -288,7 +288,8 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	prev, _ := os.ReadFile(s.App.Path)
 	next := *cur
 	next.Providers, next.Callers, next.Accounts = in.Providers, in.Callers, in.Accounts
-	data, err := yaml.Marshal(&next)
+	// Edit only the console-managed sections; comments and everything else stay.
+	data, err := config.MergeSections(prev, &next)
 	if err != nil {
 		jerr(w, 500, err.Error())
 		return
