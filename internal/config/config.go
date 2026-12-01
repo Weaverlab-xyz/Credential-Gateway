@@ -148,6 +148,14 @@ type CCPAccount struct {
 	Cache CachePolicy `yaml:"cache,omitempty"`
 	// Approval makes a human approve before this account's credential is handed out.
 	Approval Approval `yaml:"approval,omitempty"`
+	// Attributes a CCP client may filter by (UserName, Address, Database, PolicyID). An account
+	// declares the ones it has; a request that supplies a filter the account does not declare is
+	// refused, and one that supplies a different value is treated as not found. Declared values are
+	// also returned in the response when the secret has no such field.
+	UserName string `yaml:"username,omitempty"`
+	Address  string `yaml:"address,omitempty"`
+	Database string `yaml:"database,omitempty"`
+	PolicyID string `yaml:"policy_id,omitempty"`
 }
 
 func Load(path string) (*Config, error) {
@@ -221,6 +229,11 @@ func (c *Config) Validate() error {
 		}
 		if err := a.Approval.Validate("ccp account " + a.Safe + "/" + a.Object); err != nil {
 			return err
+		}
+		for k, v := range map[string]string{"username": a.UserName, "address": a.Address, "database": a.Database, "policy_id": a.PolicyID} {
+			if len(v) > 256 || strings.ContainsAny(v, "\r\n\x00") {
+				return fmt.Errorf("ccp account %s/%s: %s is too long or has a control character", a.Safe, a.Object, k)
+			}
 		}
 		if !names[a.Provider] {
 			return fmt.Errorf("ccp_accounts %s/%s: unknown provider %q", a.Safe, a.Object, a.Provider)

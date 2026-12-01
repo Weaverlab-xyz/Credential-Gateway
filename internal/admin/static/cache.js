@@ -133,3 +133,14 @@ function approvalBox(obj) {
       h('label', {}, 'Longest approval'), ttl,
       h('label', {}, 'Requests per approval'), uses));
 }
+
+// CCP attributes of an account: what a CCP client may filter by, and what the response reports.
+function ccpAttrBox(obj) {
+  const one = (k, label, ph) => { const el = h('input', { value: obj[k] || '', placeholder: ph }); el.addEventListener('input', () => { if (el.value.trim()) obj[k] = el.value.trim(); else delete obj[k]; }); return h('div', {}, h('label', {}, label), el); };
+  const any = ['username', 'address', 'database', 'policy_id'].some(k => obj[k]);
+  return h('details', { open: any },
+    h('summary', {}, 'CCP attributes (optional)'),
+    h('div', {},
+      h('p', { class: 'help' }, 'Applications written for a CCP API sometimes send UserName, Address, Database or PolicyID as extra filters. Declare the ones this account has: a request that supplies a filter the account does not declare is refused, and one with a different value is treated as not found. Declared values are also returned in the response when the secret has no such field.'),
+      one('username', 'UserName', 'svc-db'), one('address', 'Address', 'db01.example.com'), one('database', 'Database', 'orders'), one('policy_id', 'PolicyID', 'Linux-90d')));
+}

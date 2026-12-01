@@ -385,7 +385,7 @@ function acctCard(a, i, redraw) {
   }));
   return h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Safe'), safe), h('div', {}, h('label', {}, 'Object'), obj), h('div', {}, h('label', {}, 'Safe'), sel),
     h('div', { class: 'fit' }, h('button', { class: 'btn danger', 'data-write': true, onclick: () => { S.ccp_accounts.splice(i, 1); redraw(); } }, 'Remove'))),
-    refBox, cacheBox(a, () => provByName(a.provider)), approvalBox(a), h('label', {}, 'Allowed callers'), checks);
+    refBox, cacheBox(a, () => provByName(a.provider)), approvalBox(a), ccpAttrBox(a), h('label', {}, 'Allowed callers'), checks);
 }
 
 // ---------- audit ----------

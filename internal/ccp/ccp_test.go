@@ -169,3 +169,63 @@ func TestOnlyGETAndCacheHeaders(t *testing.T) {
 		t.Fatalf("credential responses must not be cached: %q", resp.Header.Get("Cache-Control"))
 	}
 }
+
+func serverWith(t *testing.T, acct config.CCPAccount) *httptest.Server {
+	t.Helper()
+	acct.Safe, acct.Object, acct.Provider, acct.Callers = "Prod", "db-reader", "fake", []string{"app"}
+	cfg := &config.Config{
+		Callers:   []config.Caller{{Name: "app", AppID: "billing", CIDRs: []string{"127.0.0.0/8"}}},
+		Accounts:  []config.CCPAccount{acct},
+		Providers: []config.ProviderConfig{{Name: "fake", Type: "fake"}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	br := broker.New()
+	br.Add(fakeSafe{}, broker.Policy{})
+	al, _ := audit.Open("")
+	srv := httptest.NewServer((&ccp.Handler{Cfg: cfg, Broker: br, Audit: al}).Routes())
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestDeclaredAttributesAreFilterableAndReturned(t *testing.T) {
+	srv := serverWith(t, config.CCPAccount{Database: "orders", PolicyID: "Linux-90d", UserName: "SVC-DB", Address: "db01"})
+	base := "AppID=billing&Safe=Prod&Object=db-reader"
+	for name, qs := range map[string]string{
+		"as parameters":       base + "&UserName=svc-db&Address=DB01&Database=orders&PolicyID=Linux-90d",
+		"inside Query":        "AppID=billing&Query=" + url.QueryEscape("Safe=Prod;Object=db-reader;UserName=svc-db;Database=orders"),
+		"no filters at all":   base,
+		"harmless parameters": base + "&Reason=nightly&ConnectionTimeout=30&FailRequestOnPasswordChange=false",
+	} {
+		code, m := get(t, srv, qs)
+		if code != 200 || m["Content"] != "s3cret" {
+			t.Fatalf("%s: %d %v", name, code, m)
+		}
+		if m["Database"] != "orders" || m["PolicyID"] != "Linux-90d" || m["UserName"] != "svc-db" || m["Address"] != "db01" {
+			t.Fatalf("%s: the response should carry the account's attributes (the secret's own fields win): %v", name, m)
+		}
+	}
+}
+
+func TestAFilterThatDoesNotMatchIsNotFoundAndOneTheAccountLacksIsRefused(t *testing.T) {
+	srv := serverWith(t, config.CCPAccount{Database: "orders"})
+	base := "AppID=billing&Safe=Prod&Object=db-reader"
+	code, mismatch := get(t, srv, base+"&Database=other")
+	if code != 403 || mismatch["ErrorCode"] != ccp.CodeDenied {
+		t.Fatalf("a different value is 'not found': %d %v", code, mismatch)
+	}
+	_, unknown := get(t, srv, "AppID=billing&Safe=Prod&Object=nope")
+	if mismatch["ErrorMsg"] != unknown["ErrorMsg"] {
+		t.Fatalf("a mismatch must look exactly like an unknown account: %v vs %v", mismatch, unknown)
+	}
+	code, m := get(t, srv, base+"&UserName=admin")
+	if code != 400 || m["ErrorCode"] != ccp.CodeBadRequest || !strings.Contains(m["ErrorMsg"].(string), "UserName") {
+		t.Fatalf("a filter the account does not declare must be refused, not ignored: %d %v", code, m)
+	}
+	// a caller that is not allowed learns nothing from filters: same 403 as any stranger
+	code, m = get(t, srv, "AppID=someone-else&Safe=Prod&Object=db-reader&UserName=admin")
+	if code != 403 || m["ErrorCode"] != ccp.CodeDenied {
+		t.Fatalf("a stranger must get the usual 403 whatever filters it sends: %d %v", code, m)
+	}
+}
