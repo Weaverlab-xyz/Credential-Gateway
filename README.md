@@ -29,6 +29,11 @@ An embedded admin console (no extra install) configures safes, connectors, calle
 secret values: safe credentials (Pathfinder PATs, API keys) are entered as environment-variable or file references.
 See [docs/admin-guide.md](docs/admin-guide.md).
 
+## Platforms
+
+Runs on **Linux** and **Windows** (and in a container) as a single binary: a hardened systemd unit on Linux, a native Windows service
+(`ccgateway service install`), and a non-root image. Both OS service paths are tested in CI. See [docs/deployment.md](docs/deployment.md).
+
 ## Run
 
 ```powershell

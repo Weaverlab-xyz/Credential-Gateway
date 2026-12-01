@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/version"
 )
 
 //go:embed static
@@ -263,7 +265,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOut(w, 200, map[string]any{
 		"providers": prov, "callers": callers, "ccp_accounts": accts, "connectors": conns,
-		"me": s.who(r), "listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "admin": cfg.Admin.Listen},
+		"me": s.who(r), "version": version.Info(), "platform": runtime.GOOS, "listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "admin": cfg.Admin.Listen},
 		"schema": Schema, "audit_enabled": cfg.AuditFile != "",
 	})
 }

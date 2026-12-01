@@ -1,0 +1,142 @@
+name: Platform smoke tests
+
+# Installs the gateway the way a customer would (systemd on Linux, the Windows
+# Service Control Manager on Windows), starts it, exercises it and stops it.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-systemd:
+    name: Linux (systemd service)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build and install
+        run: |
+          go build -o ccgateway ./cmd/ccgateway
+          sudo install -m 0755 ccgateway /usr/local/bin/ccgateway
+          sudo useradd --system --home-dir /var/lib/ccgateway --shell /usr/sbin/nologin ccgateway
+          sudo install -d -o ccgateway -g ccgateway -m 0750 /etc/ccgateway /etc/ccgateway/connectors
+          printf 'smoke-token-%s' "$RANDOM$RANDOM" | sudo tee /etc/ccgateway/admin.token >/dev/null
+          sudo chown ccgateway:ccgateway /etc/ccgateway/admin.token
+          sudo chmod 0600 /etc/ccgateway/admin.token
+          sudo tee /etc/ccgateway/config.yaml >/dev/null <<'EOF'
+          audit_file: /var/lib/ccgateway/audit.jsonl
+          connectors_dir: ./connectors
+          admin:
+            listen: 127.0.0.1:19090
+            insecure_http: true
+            token_file: ./admin.token
+          ccp:
+            listen: 127.0.0.1:18080
+            insecure_http: true
+          EOF
+          sudo chown ccgateway:ccgateway /etc/ccgateway/config.yaml
+          sudo cp deploy/systemd/ccgateway.service /etc/systemd/system/
+          sudo systemctl daemon-reload
+      - name: Unit file passes systemd-analyze
+        run: sudo systemd-analyze verify /etc/systemd/system/ccgateway.service
+      - name: Start and check health
+        run: |
+          sudo systemctl start ccgateway
+          for i in $(seq 1 50); do curl -fsS http://127.0.0.1:18080/healthz && break; sleep 0.3; done
+          curl -fsS http://127.0.0.1:18080/healthz
+          systemctl is-active ccgateway
+      - name: The sandboxed service can save config from the console
+        run: |
+          TOKEN=$(sudo cat /etc/ccgateway/admin.token)
+          curl -fsS -c jar -H 'X-Requested-With: ccgw' -H 'Content-Type: application/json' \
+            -d "{\"token\":\"$TOKEN\"}" http://127.0.0.1:19090/api/login
+          curl -fsS -b jar -X PUT -H 'X-Requested-With: ccgw' -H 'Content-Type: application/json' \
+            -d '{"providers":[],"callers":[{"name":"smoke","cidrs":["10.0.0.0/8"]}],"ccp_accounts":[]}' \
+            http://127.0.0.1:19090/api/config
+          sudo grep -q 'name: smoke' /etc/ccgateway/config.yaml
+      - name: Reload (SIGHUP) and stop cleanly
+        run: |
+          sudo systemctl reload ccgateway
+          sleep 1
+          sudo grep -q '"kind":"reload","outcome":"ok"' /var/lib/ccgateway/audit.jsonl
+          sudo systemctl stop ccgateway
+          sudo grep -q '"kind":"shutdown"' /var/lib/ccgateway/audit.jsonl
+          systemctl show ccgateway -p Result -p ExecMainStatus
+          test "$(systemctl show ccgateway -p Result --value)" = success
+      - name: Service logs (on failure)
+        if: failure()
+        run: sudo journalctl -u ccgateway --no-pager -n 100
+
+  windows-service:
+    name: Windows (service)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build and install the service
+        shell: pwsh
+        run: |
+          $dir = 'C:\ProgramData\CredentialGateway'
+          New-Item -ItemType Directory -Force "$dir\connectors" | Out-Null
+          go build -o "$dir\ccgateway.exe" ./cmd/ccgateway
+          Set-Content -NoNewline "$dir\admin.token" ("smoke-token-" + (Get-Random))
+          @'
+          audit_file: ./audit.jsonl
+          connectors_dir: ./connectors
+          admin:
+            listen: 127.0.0.1:19090
+            insecure_http: true
+            token_file: ./admin.token
+          ccp:
+            listen: 127.0.0.1:18080
+            insecure_http: true
+          '@ | Set-Content "$dir\config.yaml"
+          # The least-privilege service account must be able to use the folder.
+          icacls $dir /grant 'NT AUTHORITY\LocalService:(OI)(CI)M' | Out-Null
+          & "$dir\ccgateway.exe" service install -config "$dir\config.yaml" -start
+          if ($LASTEXITCODE -ne 0) { throw "service install failed" }
+      - name: Service runs and answers
+        shell: pwsh
+        run: |
+          $ok = $false
+          foreach ($i in 1..50) {
+            try { if ((Invoke-WebRequest -UseBasicParsing http://127.0.0.1:18080/healthz).StatusCode -eq 200) { $ok = $true; break } } catch { Start-Sleep -Milliseconds 300 }
+          }
+          if (-not $ok) { throw "gateway did not become healthy" }
+          & 'C:\ProgramData\CredentialGateway\ccgateway.exe' service status
+          if ((Get-Service CredentialGateway).Status -ne 'Running') { throw "service is not running" }
+      - name: Relative paths resolved next to the config (service starts in System32)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\ProgramData\CredentialGateway\audit.jsonl')) { throw "audit.jsonl not created next to the config" }
+          if (Test-Path 'C:\Windows\System32\audit.jsonl') { throw "audit.jsonl leaked into System32" }
+          if (-not (Select-String -Path 'C:\ProgramData\CredentialGateway\audit.jsonl' -Pattern '"kind":"startup"' -Quiet)) { throw "no startup event" }
+      - name: Stop cleanly, then uninstall
+        shell: pwsh
+        run: |
+          & 'C:\ProgramData\CredentialGateway\ccgateway.exe' service stop
+          foreach ($i in 1..40) { if ((Get-Service CredentialGateway).Status -eq 'Stopped') { break }; Start-Sleep -Milliseconds 500 }
+          if ((Get-Service CredentialGateway).Status -ne 'Stopped') { throw "service did not stop" }
+          if (-not (Select-String -Path 'C:\ProgramData\CredentialGateway\audit.jsonl' -Pattern '"kind":"shutdown"' -Quiet)) { throw "no graceful shutdown event" }
+          & 'C:\ProgramData\CredentialGateway\ccgateway.exe' service uninstall
+          if (Get-Service CredentialGateway -ErrorAction SilentlyContinue) { throw "service still present" }
+      - name: Event log entries (on failure)
+        if: failure()
+        shell: pwsh
+        run: Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='CredentialGateway'} -MaxEvents 20 -ErrorAction SilentlyContinue | Format-List TimeCreated, LevelDisplayName, Message
