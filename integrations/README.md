@@ -11,7 +11,7 @@ There are two kinds:
 - **Injecting proxy**: an HTTP API. The application calls it through the gateway's proxy and the gateway adds the credential. Nothing changes in the application except its proxy setting.
 - **CCP-compatible API**: a tool that already fetches credentials from a CCP-style endpoint. It only changes its base URL.
 
-25 integrations. Each page lists what the secret must contain, the connector, a test command, and exactly what the gateway sends.
+34 integrations. Each page lists what the secret must contain, the connector, a test command, and exactly what the gateway sends.
 
 ## AI & LLM
 
@@ -27,12 +27,20 @@ There are two kinds:
 | [Ansible (cyberark.pas.cyberark_credential)](docs/ansible-cyberark-pas.md) | Ansible | CCP-compatible API | `password` |
 | [Any application using a CCP-style API](docs/generic-ccp-client.md) | Generic | CCP-compatible API | `password` |
 | [Jenkins pipeline (fetch a credential at run time)](docs/jenkins-pipeline-ccp.md) | Jenkins | CCP-compatible API | `password` |
+| [Microsoft Power Automate Desktop](docs/power-automate-desktop.md) | Microsoft | CCP-compatible API | `password` |
+| [Rocket ASG-Zena](docs/rocket-asg-zena.md) | Rocket Software | CCP-compatible API | `password` |
 
 ## Collaboration
 
 | Integration | Vendor | How | Secret needs |
 |---|---|---|---|
 | [Slack Web API](docs/slack.md) | Slack | Injecting proxy | `password` |
+
+## Data
+
+| Integration | Vendor | How | Secret needs |
+|---|---|---|---|
+| [Delphix DataOps Platform](docs/delphix.md) | Delphix | CCP-compatible API | `password` |
 
 ## Developer tools
 
@@ -62,6 +70,24 @@ There are two kinds:
 | [Atlassian Cloud (Jira, Confluence)](docs/atlassian-cloud.md) | Atlassian | Injecting proxy | `username`, `password` |
 | [ServiceNow REST API](docs/servicenow.md) | ServiceNow | Injecting proxy | `username`, `password` |
 
+## Identity
+
+| Integration | Vendor | How | Secret needs |
+|---|---|---|---|
+| [SailPoint Identity Security Cloud](docs/sailpoint-isc.md) | SailPoint | CCP-compatible API | `password` |
+
+## Infrastructure
+
+| Integration | Vendor | How | Secret needs |
+|---|---|---|---|
+| [Dell OME iDRAC](docs/dell-ome-idrac.md) | Dell | CCP-compatible API | `password` |
+
+## Monitoring
+
+| Integration | Vendor | How | Secret needs |
+|---|---|---|---|
+| [SolarWinds DPA](docs/solarwinds-dpa.md) | SolarWinds | CCP-compatible API | `password` |
+
 ## Observability
 
 | Integration | Vendor | How | Secret needs |
@@ -77,6 +103,14 @@ There are two kinds:
 |---|---|---|---|
 | [Stripe API](docs/stripe.md) | Stripe | Injecting proxy | `password` |
 | [Twilio REST API](docs/twilio.md) | Twilio | Injecting proxy | `username`, `password` |
+
+## Security
+
+| Integration | Vendor | How | Secret needs |
+|---|---|---|---|
+| [Palo Alto Networks Cortex XSOAR](docs/cortex-xsoar.md) | Palo Alto Networks | CCP-compatible API | `password` |
+| [Tenable Vulnerability Management](docs/tenable-vm.md) | Tenable | CCP-compatible API | `password` |
+| [Venafi / Idira Certificate Manager](docs/certificate-manager.md) | Venafi (Idira) | CCP-compatible API | `password` |
 
 ## Not supported yet
 
