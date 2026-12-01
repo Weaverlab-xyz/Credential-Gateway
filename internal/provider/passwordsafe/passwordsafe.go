@@ -53,6 +53,9 @@ type account struct {
 	AccountName string `json:"AccountName"`
 	SystemName  string `json:"SystemName"`
 	DomainName  string `json:"DomainName"`
+	// LastChangeDate advances whenever the password is changed (rotated). It is the change
+	// marker that lets the broker confirm a cached password is still current without a checkout.
+	LastChangeDate string `json:"LastChangeDate"`
 }
 
 // Get ref keys: system (required), account (required).
@@ -131,7 +134,7 @@ func (p *Provider) Get(ctx context.Context, ref provider.Ref) (*provider.Secret,
 			"username": a.AccountName, "password": pw, "address": host,
 			"domain": a.DomainName, "name": a.AccountName,
 		},
-		ChangeMarker: strconv.Itoa(a.AccountID) + ":" + reqID,
+		ChangeMarker: marker(a),
 		Release:      release,
 	}, nil
 }
@@ -150,3 +153,35 @@ func decodeAccount(b []byte) (*account, error) {
 }
 
 func (p *Provider) Ping(ctx context.Context) error { return p.c.Ping(ctx) }
+
+// marker identifies the current password: the account plus when it was last changed.
+// It is empty when the server does not report LastChangeDate, which disables
+// conditional revalidation (the broker then re-reads after the TTL).
+func marker(a *account) string {
+	if a.LastChangeDate == "" {
+		return ""
+	}
+	return strconv.Itoa(a.AccountID) + ":" + a.LastChangeDate
+}
+
+// Revalidate reports whether the password is unchanged since marker, using only the
+// managed-account lookup: no request is created and nothing is checked out.
+func (p *Provider) Revalidate(ctx context.Context, ref provider.Ref, want string) (bool, error) {
+	sys, acct := ref["system"], ref["account"]
+	if want == "" || sys == "" || acct == "" {
+		return false, nil
+	}
+	q := "/ManagedAccounts?systemName=" + url.QueryEscape(sys) + "&accountName=" + url.QueryEscape(acct)
+	st, body, err := p.c.Do(ctx, "GET", q, nil)
+	if err != nil {
+		return false, err
+	}
+	if err := beyondinsight.MapStatus("managed account lookup", st); err != nil {
+		return false, err
+	}
+	a, err := decodeAccount(body)
+	if err != nil {
+		return false, nil // account gone or renamed: let a full fetch report it
+	}
+	return marker(a) == want, nil
+}

@@ -22,6 +22,10 @@ Back-ends (providers), selectable per connector/account, any number of instances
 Adding a downstream app is a connector YAML file in `connectors/`, with no code. Adding a safe is a
 package implementing `provider.Provider`.
 
+## Caching
+
+Off by default, and set per Safe with per-connector overrides: a TTL, background refresh-ahead, and a **conditional refresh** that asks the Safe whether a secret *changed* (Password Safe `LastChangeDate`, Secrets Safe `SecretValueModifiedOn`, Workload Credentials `version`) instead of reading it again. It keeps busy applications under the Safes' rate limits. Values are memory-only and never in the console listing; saving a config keeps the cache warm. See [docs/caching.md](docs/caching.md).
+
 ## Integrations
 
 A catalog of ready-made integrations, like a marketplace: GitHub, GitLab, Slack, Jira and Confluence, ServiceNow, Splunk, PagerDuty, Jenkins, OpenAI, Anthropic and more, plus generic templates for any Bearer, Basic, API-key or query-key API, and guides for tools that natively speak the CCP API (Ansible, Jenkins pipelines, your own scripts). In the console open **Integrations**, click **Use this integration**, and choose the Safe and the secret. Browse them in [integrations/](integrations/README.md); each one is a YAML file whose behavior is checked by tests.

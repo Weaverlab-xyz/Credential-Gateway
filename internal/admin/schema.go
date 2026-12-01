@@ -25,7 +25,8 @@ type TypeSchema struct {
 var common = []Field{
 	{Key: "ca_file", Label: "CA bundle file", Kind: "text", Help: "Path to a PEM file if the server uses a private CA."},
 	{Key: "insecure_skip_verify", Label: "Skip TLS verification", Kind: "bool", Help: "Lab use only."},
-	{Key: "cache_ttl", Label: "Cache TTL", Kind: "text", Help: "e.g. 60s. Leave empty to never cache (recommended for Password Safe)."},
+	{Key: "cache_ttl", Label: "Cache TTL (default for this Safe)", Kind: "text", Help: "e.g. 5m. Leave empty to never cache. Connectors and CCP accounts can override it. Max 24h. Do not cache accounts whose passwords rotate faster than this."},
+	{Key: "cache_refresh_ahead", Label: "Refresh ahead", Kind: "text", Help: "e.g. 30s. Refresh in the background when this much of the TTL is left, so callers rarely wait. Must be shorter than the TTL."},
 }
 
 func biFields() []Field {

@@ -34,6 +34,8 @@ type Handler struct {
 	Broker     *broker.Broker
 	Audit      *audit.Logger
 	CA         *mitm.CA // nil = CONNECT refused
+	// Policies holds each connector's effective cache policy; a connector with none uses the Safe default.
+	Policies map[string]broker.Policy
 	// Transport is used for upstream calls; nil gives a verifying default.
 	Transport http.RoundTripper
 
@@ -98,7 +100,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	ev.Caller = caller
 
-	fields, err := h.Broker.Get(r.Context(), c.Provider, provider.Ref(c.Ref))
+	fields, err := h.read(r.Context(), c)
 	if err != nil {
 		ev.Outcome, ev.Detail = "error", "credential fetch: "+kind(err)
 		h.Audit.Log(ev)
@@ -274,3 +276,11 @@ func (l *oneShot) Accept() (net.Conn, error) {
 }
 func (l *oneShot) Close() error   { return nil }
 func (l *oneShot) Addr() net.Addr { return l.addr }
+
+// read fetches the connector's secret under its effective cache policy.
+func (h *Handler) read(ctx context.Context, c *connector.Connector) (map[string]string, error) {
+	if pol, ok := h.Policies[c.Name]; ok {
+		return h.Broker.GetWith(ctx, c.Provider, provider.Ref(c.Ref), pol)
+	}
+	return h.Broker.Get(ctx, c.Provider, provider.Ref(c.Ref))
+}

@@ -174,8 +174,10 @@ function safesView() {
     root.replaceChildren(h('div', { class: 'card' },
       h('h2', {}, (i >= 0 ? 'Edit ' : 'Add ') + ts.title), h('p', { class: 'sub' }, ts.blurb),
       h('label', {}, 'Name *', h('div', { class: 'help' }, 'Used by connectors and CCP accounts.')), name,
-      fields(ts.fields.filter(f => f.key !== 'cache_ttl'), o),
-      field(ts.fields.find(f => f.key === 'cache_ttl'), o),
+      fields(ts.fields.filter(f => !f.key.startsWith('cache_')), o),
+      h('h2', { style: 'margin-top:16px' }, 'Caching'),
+      h('p', { class: 'help' }, 'Caching reduces load on the Safe and avoids its rate limits. Cached values live only in memory. Connectors and CCP accounts can override these defaults.'),
+      fields(ts.fields.filter(f => f.key.startsWith('cache_')), o),
       msg, h('p'), h('div', { class: 'row' }, h('div'), testBtn, save, h('button', { class: 'btn', onclick: draw }, 'Cancel'))));
   }
   function show(el) { el.scrollIntoView(); }
@@ -262,6 +264,7 @@ function connectorsView() {
       h('label', {}, 'Path prefix'), pref,
       h('label', {}, 'Safe *'), provSel, refBox, testRef,
       h('label', {}, 'How to inject'), injSel, injBox,
+      cacheBox(o, () => provByName(o.provider)),
       h('label', {}, 'Allowed callers *', h('div', { class: 'help' }, 'Default deny: only the callers ticked here can use this connector.')),
       (S.callers || []).length ? checks : h('p', { class: 'warn' }, 'Define callers first (Callers tab).'),
       h('label', {}, h('span', {}, plain, ' Send to the destination over plain HTTP (not recommended)')),
@@ -318,7 +321,7 @@ function acctCard(a, i, redraw) {
   }));
   return h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Safe'), safe), h('div', {}, h('label', {}, 'Object'), obj), h('div', {}, h('label', {}, 'Safe'), sel),
     h('div', { class: 'fit' }, h('button', { class: 'btn danger', onclick: () => { S.ccp_accounts.splice(i, 1); redraw(); } }, 'Remove'))),
-    refBox, h('label', {}, 'Allowed callers'), checks);
+    refBox, cacheBox(a, () => provByName(a.provider)), h('label', {}, 'Allowed callers'), checks);
 }
 
 // ---------- audit ----------
@@ -340,9 +343,10 @@ function auditView() {
 
 // ---------- shell ----------
 // startView and helpView live in guide.js.
-const TABS = { start: ['Get started', startView], safes: ['Safes', safesView], integrations: ['Integrations', integrationsView], connectors: ['Connectors', connectorsView], callers: ['Callers & CCP', callersView], audit: ['Audit', auditView], help: ['Help', helpView] };
+const TABS = { start: ['Get started', startView], safes: ['Safes', safesView], integrations: ['Integrations', integrationsView], cache: ['Cache', cacheView], connectors: ['Connectors', connectorsView], callers: ['Callers & CCP', callersView], audit: ['Audit', auditView], help: ['Help', helpView] };
 
 function render() {
+  if (typeof stopTimers === 'function') stopTimers(); // the Cache tab polls while it is open
   if (!S) return $app.replaceChildren(loginView());
   // New installs land on the checklist; once something is set up, on the Safes.
   if (!tab) tab = (S.providers || []).length && ((S.connectors || []).length || (S.ccp_accounts || []).length) ? 'safes' : 'start';

@@ -99,7 +99,7 @@ func setup(t *testing.T) *rig {
 		if err != nil {
 			t.Fatal(err)
 		}
-		br.Add(p, 0)
+		br.Add(p, broker.Policy{})
 	}
 	mk("passwordsafe", "ps", map[string]any{"base_url": v.URL, "api_key": "k", "runas": "gw"})
 	mk("secretssafe", "ss", map[string]any{"base_url": v.URL, "api_key": "k", "runas": "gw"})

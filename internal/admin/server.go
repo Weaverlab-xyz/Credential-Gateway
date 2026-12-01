@@ -26,6 +26,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/integrations"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/app"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/version"
@@ -67,6 +68,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/logout", s.auth(s.logout))
 	mux.HandleFunc("GET /api/state", s.auth(s.state))
 	mux.HandleFunc("GET /api/integrations", s.auth(s.integrationsList))
+	mux.HandleFunc("GET /api/cache", s.auth(s.cacheStats))
+	mux.HandleFunc("POST /api/cache/clear", s.auth(s.cacheClear))
 	mux.HandleFunc("PUT /api/config", s.auth(s.putConfig))
 	mux.HandleFunc("PUT /api/connectors/{name}", s.auth(s.putConnector))
 	mux.HandleFunc("DELETE /api/connectors/{name}", s.auth(s.deleteConnector))
@@ -601,4 +604,74 @@ func (s *Server) integrationsList(w http.ResponseWriter, _ *http.Request) {
 		out = append(out, m)
 	}
 	jsonOut(w, 200, out)
+}
+
+// ---------- cache ----------
+
+func policyView(p broker.Policy) map[string]any {
+	ttl := "off"
+	if p.TTL > 0 {
+		ttl = p.TTL.String()
+	}
+	ahead := "off"
+	if p.RefreshAhead > 0 {
+		ahead = p.RefreshAhead.String()
+	}
+	return map[string]any{"ttl": ttl, "refresh_ahead": ahead, "conditional": p.Conditional}
+}
+
+// cacheStats reports counters, a value-free listing of cached entries, and the effective
+// policy of every Safe, connector and CCP account.
+func (s *Server) cacheStats(w http.ResponseWriter, _ *http.Request) {
+	st := s.App.State()
+	safes := []any{}
+	for _, p := range st.Cfg.Providers {
+		v := policyView(st.Broker.Default(p.Name))
+		v["name"] = p.Name
+		safes = append(safes, v)
+	}
+	consumers := []any{}
+	add := func(kind, name, safe string, pol broker.Policy, override config.CachePolicy) {
+		v := policyView(pol)
+		v["kind"], v["name"], v["safe"] = kind, name, safe
+		v["overridden"] = override.TTL != "" || override.RefreshAhead != "" || override.Conditional != nil
+		consumers = append(consumers, v)
+	}
+	for _, c := range st.Conns.All() {
+		pol, _ := app.ResolvePolicy(st.Broker.Default(c.Provider), c.Cache)
+		add("connector", c.Name, c.Provider, pol, c.Cache)
+	}
+	for _, a := range st.Cfg.Accounts {
+		pol, _ := app.ResolvePolicy(st.Broker.Default(a.Provider), a.Cache)
+		add("ccp account", a.Safe+"/"+a.Object, a.Provider, pol, a.Cache)
+	}
+	jsonOut(w, 200, map[string]any{"stats": st.Broker.Stats(), "safes": safes, "consumers": consumers})
+}
+
+// cacheClear drops cached values (every Safe, or just the named one), revoking any leases.
+func (s *Server) cacheClear(w http.ResponseWriter, r *http.Request) {
+	raw := mustRead(w, r)
+	if raw == nil {
+		return
+	}
+	var in struct{ Safe string }
+	if len(strings.TrimSpace(string(raw))) > 0 {
+		if err := json.Unmarshal(raw, &in); err != nil {
+			jerr(w, 400, err.Error())
+			return
+		}
+	}
+	st := s.App.State()
+	if in.Safe != "" && !st.Broker.Has(in.Safe) {
+		jerr(w, 400, "unknown safe")
+		return
+	}
+	n := st.Broker.Clear(in.Safe)
+	target := in.Safe
+	if target == "" {
+		target = "all safes"
+	}
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Provider: in.Safe, Caller: s.who(r),
+		Detail: fmt.Sprintf("cache cleared: %s (%d entries)", target, n)})
+	jsonOut(w, 200, map[string]int{"cleared": n})
 }

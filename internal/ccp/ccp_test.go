@@ -38,7 +38,7 @@ func server(t *testing.T, prov fakeSafe) *httptest.Server {
 		t.Fatal(err)
 	}
 	br := broker.New()
-	br.Add(prov, 0)
+	br.Add(prov, broker.Policy{})
 	al, _ := audit.Open("")
 	srv := httptest.NewServer((&ccp.Handler{Cfg: cfg, Broker: br, Audit: al}).Routes())
 	t.Cleanup(srv.Close)

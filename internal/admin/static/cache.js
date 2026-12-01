@@ -1,0 +1,94 @@
+'use strict';
+// Cache tab and the caching fields shared by the Safe, connector and CCP-account forms.
+// Loaded before app.js; uses h(), api(), S, flash() from there at call time.
+
+let cacheTimers = [];
+function stopTimers() { cacheTimers.forEach(clearInterval); cacheTimers = []; }
+
+function provByName(name) { return (S.providers || []).find(p => p.name === name); }
+
+// Caching fields for a connector or CCP account. They override the Safe default; empty inherits.
+function cacheBox(obj, getSafe) {
+  const box = h('div');
+  const get = k => (obj.cache && obj.cache[k]) || '';
+  const set = (k, v) => {
+    obj.cache = obj.cache || {};
+    if (v.trim()) obj.cache[k] = v.trim(); else delete obj.cache[k];
+    if (!Object.keys(obj.cache).length) delete obj.cache;
+  };
+  const inherited = () => {
+    const sf = getSafe() || {};
+    return { ttl: sf.cache_ttl || 'off', ahead: sf.cache_refresh_ahead || 'off' };
+  };
+  const draw = () => {
+    const inh = inherited();
+    const ttl = h('input', { value: get('ttl'), placeholder: 'inherits the Safe: ' + inh.ttl });
+    const ahead = h('input', { value: get('refresh_ahead'), placeholder: 'inherits the Safe: ' + inh.ahead });
+    ttl.addEventListener('input', () => set('ttl', ttl.value));
+    ahead.addEventListener('input', () => set('refresh_ahead', ahead.value));
+    box.replaceChildren(h('details', { open: !!obj.cache },
+      h('summary', {}, 'Caching (optional)'),
+      h('div', {},
+        h('p', { class: 'help' }, 'How long this connector may reuse a value read from the Safe, like 30s, 5m or 1h (max 24h). Enter off to always read the Safe. Empty uses the Safe default. A rotating password should not be cached longer than its rotation interval.'),
+        h('label', {}, 'Cache TTL'), ttl,
+        h('label', {}, 'Refresh ahead', h('div', { class: 'help' }, 'Refresh in the background when this much life is left, so requests rarely wait. Must be shorter than the TTL.')), ahead)));
+  };
+  draw();
+  return box;
+}
+
+// ---------- Cache tab ----------
+function cacheView() {
+  const root = h('div');
+  const msg = h('div');
+  let data = null;
+
+  const clear = async (safe) => {
+    if (!confirm(safe ? 'Clear the cache for ' + safe + '? Requests will read the Safe again.' : 'Clear the whole cache? Requests will read the Safes again.')) return;
+    try {
+      const r = await api('POST', '/api/cache/clear', safe ? { safe } : {});
+      flash(msg, true, 'Cleared ' + r.cleared + ' cached ' + (r.cleared === 1 ? 'value' : 'values') + '.');
+      await refresh();
+    } catch (e) { flash(msg, false, e.message); }
+  };
+
+  const tile = (label, value, hint) => h('div', { class: 'card', style: 'flex:1 1 140px;margin:0' },
+    h('div', { class: 'help' }, label), h('div', { style: 'font-size:22px;font-weight:700' }, String(value)), h('div', { class: 'help' }, hint));
+
+  const refDesc = ref => Object.entries(ref || {}).filter(([k, v]) => v && k !== 'kind').map(([, v]) => v).join(' / ');
+  const age = s => s < 90 ? s + 's' : Math.round(s / 60) + 'm';
+
+  const draw = () => {
+    if (!data) return root.replaceChildren(h('p', { class: 'sub' }, 'Loading...'));
+    const st = data.stats, served = st.hits + st.revalidated, reads = st.misses;
+    root.replaceChildren(
+      h('p', { class: 'sub' }, 'Caching keeps a value in memory so applications are served without reading the Safe each time. That keeps you under the Safe\'s rate limits. Values are never written to disk and are wiped when cleared or removed.'),
+      msg,
+      h('div', { class: 'row2', style: 'margin-bottom:14px' },
+        tile('Served from cache', served, 'hits ' + st.hits + ', confirmed unchanged ' + st.revalidated),
+        tile('Read from the Safe', reads, 'full reads since start'),
+        tile('Refreshed ahead', st.refreshed_ahead, 'background refreshes'),
+        tile('Errors', st.errors, 'failed reads')),
+      h('div', { class: 'card' }, h('div', { class: 'row' },
+        h('h2', {}, 'Cached values (' + st.entries.length + ')'),
+        h('div', { class: 'fit' }, h('button', { class: 'btn danger', onclick: () => clear('') }, 'Clear all'))),
+        st.entries.length ? h('table', {}, h('tr', {}, ['Safe', 'Secret', 'Age', 'Hits', 'Unchanged checks', 'Re-reads', 'Can revalidate', ''].map(t => h('th', {}, t))),
+          ...st.entries.map(e => h('tr', {}, h('td', {}, e.safe), h('td', {}, refDesc(e.ref)), h('td', {}, age(e.age_seconds) + (e.lease_expires_in_seconds ? ' (lease ends in ' + age(e.lease_expires_in_seconds) + ')' : '')),
+            h('td', {}, e.hits), h('td', {}, e.revalidated), h('td', {}, e.refetched), h('td', {}, e.has_change_marker ? 'yes' : 'no'),
+            h('td', {}, h('button', { class: 'btn', onclick: () => clear(e.safe) }, 'Clear ' + e.safe)))))
+          : h('p', { class: 'help' }, 'Nothing is cached right now. Values appear here after the first request for a Safe or connector that has a cache TTL.')),
+      h('div', { class: 'card' }, h('h2', {}, 'Effective policies'),
+        h('p', { class: 'help' }, 'What each Safe, connector and CCP account will actually do. An override replaces the Safe default for that connector or account.'),
+        h('table', {}, h('tr', {}, ['', 'Name', 'Safe', 'TTL', 'Refresh ahead', 'Check marker first', 'Source'].map(t => h('th', {}, t))),
+          ...data.safes.map(s => h('tr', {}, h('td', {}, 'safe'), h('td', {}, s.name), h('td', {}, ''), h('td', {}, s.ttl), h('td', {}, s.refresh_ahead), h('td', {}, s.conditional ? 'yes' : 'no'), h('td', {}, 'default'))),
+          ...data.consumers.map(c => h('tr', {}, h('td', {}, c.kind), h('td', {}, c.name), h('td', {}, c.safe), h('td', {}, c.ttl), h('td', {}, c.refresh_ahead), h('td', {}, c.conditional ? 'yes' : 'no'), h('td', {}, c.overridden ? 'override' : 'Safe default')))),
+        h('p', { class: 'help' }, 'Set a default on the Safe form, and an override on a connector or CCP account. "Check marker first" means that after the TTL the gateway asks the Safe whether the secret changed (a cheap request) instead of reading it again.'))
+    );
+  };
+
+  const refresh = async () => { try { data = await api('GET', '/api/cache'); draw(); } catch (e) { flash(msg, false, e.message); } };
+  draw();
+  refresh();
+  cacheTimers.push(setInterval(refresh, 5000));
+  return root;
+}

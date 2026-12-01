@@ -210,6 +210,10 @@ issued for exactly that host (a client asking for another name is refused); leaf
 and every request inside the tunnel is checked against the connector's host, path prefix and callers like any other request.
 Applications that pin certificates will reject the gateway's certificate and must use plain-HTTP proxying instead.
 
+## 5b. Caching
+
+Caching is configured per Safe (a default) with optional overrides on a connector or CCP account, and is watched on the **Cache** tab. See [caching.md](caching.md) for the settings, how change-marker revalidation works for each Safe, TTL guidance (including Password Safe rotation), and clearing the cache.
+
 ## 5a. Integrations catalog
 
 **Integrations** lists ready-made setups. For an HTTP API (GitHub, GitLab, Slack, Atlassian Cloud, ServiceNow, Splunk HEC, PagerDuty, Jenkins, Artifactory, Terraform, Vault, Elasticsearch, Grafana, Stripe, Twilio, OpenAI, Anthropic, and generic Bearer / Basic / header / query templates), **Use this integration** opens the connector form with the destination host and the injection already filled in. Choose the Safe and the secret, tick the callers, and save. For tools that natively speak the CCP API (Ansible, Jenkins pipelines, your own scripts) the entry shows the setup steps and ready-to-copy snippets.
