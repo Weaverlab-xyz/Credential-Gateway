@@ -29,16 +29,27 @@ type Event struct {
 }
 
 type Logger struct {
+	// OnEvent, if set, is called for every event after it is recorded (used for metrics).
+	// It must not block and must not log.
+	OnEvent func(Event)
+
 	mu   sync.Mutex
 	f    *os.File
+	std  bool // f is stdout: never close or fsync it
 	prev string
 }
 
 // Open appends to path, resuming the chain from the last record. An empty path
-// returns a logger that discards (still usable).
+// returns a logger that discards (still usable). The path "stdout" (or "-") writes the
+// records, one JSON object per line, to standard output for a log collector: the right
+// choice in a container, whose disk is ephemeral. Each process keeps its own chain.
 func Open(path string) (*Logger, error) {
 	l := &Logger{prev: "genesis"}
 	if path == "" {
+		return l, nil
+	}
+	if path == "-" || path == "stdout" {
+		l.f, l.std = os.Stdout, true
 		return l, nil
 	}
 	if f, err := os.Open(path); err == nil { //nolint:gosec // operator-configured audit path
@@ -61,7 +72,7 @@ func Open(path string) (*Logger, error) {
 }
 
 func (l *Logger) Close() error {
-	if l.f != nil {
+	if l.f != nil && !l.std {
 		return l.f.Close()
 	}
 	return nil
@@ -82,6 +93,9 @@ func (l *Logger) Log(e Event) {
 	e.Prev = l.prev
 	e.Hash = digest(e)
 	l.prev = e.Hash
+	if l.OnEvent != nil {
+		defer l.OnEvent(e)
+	}
 	if l.f == nil {
 		return
 	}
@@ -90,6 +104,9 @@ func (l *Logger) Log(e Event) {
 	// operators can alert on it (the chain will then show the gap).
 	if _, err := l.f.Write(append(b, '\n')); err != nil {
 		log.Printf("AUDIT WRITE FAILED: %v", err)
+		return
+	}
+	if l.std { // stdout is a pipe or terminal: there is nothing to fsync
 		return
 	}
 	if err := l.f.Sync(); err != nil {
@@ -109,8 +126,10 @@ func Verify(path string) (int, error) {
 	prev, n := "genesis", 0
 	for sc.Scan() {
 		var e Event
-		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-			return n, fmt.Errorf("line %d: %w", n+1, err)
+		// Lines that are not audit records (JSON log lines, blanks) can share a collected stream.
+		// Tampering is still caught: removing or replacing a record breaks the next one's link.
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil || e.Hash == "" {
+			continue
 		}
 		if e.Prev != prev || digest(e) != e.Hash {
 			return n, fmt.Errorf("chain broken at record %d", n+1)

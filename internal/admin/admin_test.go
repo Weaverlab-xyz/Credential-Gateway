@@ -381,3 +381,133 @@ func TestCacheStatsAndClear(t *testing.T) {
 		t.Fatalf("the cache should be empty after Clear, has %d", n)
 	}
 }
+
+func readOnlyServer(t *testing.T) (*env, string, string) {
+	t.Helper()
+	t.Setenv("GW_ADMIN_TOKEN", "letmein")
+	t.Setenv("WLC_PAT", "pat-123")
+	safe := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/wlc/session") {
+			_, _ = w.Write([]byte(`{"valid":true}`))
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	t.Cleanup(safe.Close)
+	dir := t.TempDir()
+	conns := filepath.Join(dir, "connectors")
+	_ = os.Mkdir(conns, 0o700)
+	cfgPath := filepath.Join(dir, "config.yaml")
+	auditPath := filepath.Join(dir, "audit.jsonl")
+	y := "audit_file: " + filepath.ToSlash(auditPath) + "\nconnectors_dir: " + filepath.ToSlash(conns) + "\nadmin:\n  listen: 127.0.0.1:0\n  insecure_http: true\n  read_only: true\n  token_env: GW_ADMIN_TOKEN\n" +
+		"providers:\n  - {name: wlc, type: workloadcreds, site_id: s1, api_url: " + safe.URL + "/site, token_env: WLC_PAT}\ncallers: [{name: app, cidrs: [127.0.0.0/8]}]\n"
+	if err := os.WriteFile(cfgPath, []byte(y), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	al, err := audit.Open(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = al.Close() })
+	a := &app.App{Path: cfgPath, Audit: al}
+	if err := a.Load(); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer((&admin.Server{App: a}).Routes())
+	t.Cleanup(srv.Close)
+	jar, _ := cookiejar.New(nil)
+	e := &env{srv: srv, client: &http.Client{Jar: jar}, safe: safe, conns: conns, cfg: cfgPath}
+	e.login(t)
+	return e, cfgPath, auditPath
+}
+
+func TestReadOnlyConsoleRefusesWritesButStillTests(t *testing.T) {
+	e, cfgPath, auditPath := readOnlyServer(t)
+	before, _ := os.ReadFile(cfgPath)
+
+	_, st := e.do("GET", "/api/state", nil, false)
+	if st["read_only"] != true {
+		t.Fatalf("the console must tell the UI it is read-only: %v", st["read_only"])
+	}
+	cfg := map[string]any{"providers": []map[string]any{}, "callers": []map[string]any{{"name": "x", "cidrs": []string{"10.0.0.0/8"}}}}
+	conn := map[string]any{"match": map[string]any{"host": "api.example.com"}, "provider": "wlc", "ref": map[string]string{"path": "a/b"}, "inject": map[string]any{"type": "bearer"}, "callers": []string{"app"}}
+	for name, call := range map[string]func() int{
+		"save config":      func() int { c, _ := e.do("PUT", "/api/config", cfg, true); return c },
+		"save connector":   func() int { c, _ := e.do("PUT", "/api/connectors/new", conn, true); return c },
+		"delete connector": func() int { c, _ := e.do("DELETE", "/api/connectors/new", nil, true); return c },
+	} {
+		if c := call(); c != 403 {
+			t.Fatalf("%s must be refused in read-only mode, got %d", name, c)
+		}
+	}
+	if _, m := e.do("PUT", "/api/config", cfg, true); !strings.Contains(m["error"].(string), "read-only") {
+		t.Fatalf("the refusal should explain itself: %v", m)
+	}
+	after, _ := os.ReadFile(cfgPath)
+	if string(before) != string(after) {
+		t.Fatal("a refused write must not change the config file")
+	}
+	if entries, _ := os.ReadDir(e.conns); len(entries) != 0 {
+		t.Fatal("a refused write must not create a connector file")
+	}
+	if b, _ := os.ReadFile(auditPath); !strings.Contains(string(b), "write refused") {
+		t.Fatalf("a refused write should be audited:\n%s", b)
+	}
+
+	// Testing and clearing are operational, not configuration, so they keep working.
+	c, m := e.do("POST", "/api/test/provider", map[string]any{"type": "workloadcreds", "name": "wlc",
+		"options": map[string]any{"site_id": "s1", "api_url": e.safe.URL + "/site", "token_env": "WLC_PAT"}}, true)
+	if c != 200 || m["ok"] != true {
+		t.Fatalf("Test connection must work read-only: %d %v", c, m)
+	}
+	if c, _ := e.do("POST", "/api/cache/clear", map[string]any{}, true); c != 200 {
+		t.Fatalf("Clear cache must work read-only: %d", c)
+	}
+}
+
+func TestPreviewRendersValidYAMLAndWritesNothing(t *testing.T) {
+	e, cfgPath, _ := readOnlyServer(t)
+	before, _ := os.ReadFile(cfgPath)
+
+	// the same rules as a save: no literal secrets
+	bad := map[string]any{"providers": []map[string]any{{"name": "w", "type": "workloadcreds", "site_id": "s", "token": "literal-pat"}}}
+	if c, m := e.do("POST", "/api/preview", bad, true); c != 400 || !strings.Contains(m["error"].(string), "token_env") {
+		t.Fatalf("a literal secret must be refused in a preview too: %d %v", c, m)
+	}
+	good := map[string]any{
+		"providers":    []map[string]any{{"name": "wlc-prod", "type": "workloadcreds", "site_id": "s1", "token_file": "/run/secrets/wlc", "cache_ttl": "5m"}},
+		"callers":      []map[string]any{{"name": "ci", "cidrs": []string{"10.0.0.0/8"}}},
+		"ccp_accounts": []map[string]any{{"safe": "Prod", "object": "db", "provider": "wlc-prod", "callers": []string{"ci"}, "cache": map[string]any{"ttl": "1m"}}},
+	}
+	c, m := e.do("POST", "/api/preview", good, true)
+	if c != 200 {
+		t.Fatalf("preview: %d %v", c, m)
+	}
+	y := m["yaml"].(string)
+	for _, want := range []string{"providers:", "name: wlc-prod", "token_file: /run/secrets/wlc", "cache_ttl: 5m", "callers:", "ccp_accounts:", "ttl: 1m"} {
+		if !strings.Contains(y, want) {
+			t.Fatalf("preview is missing %q:\n%s", want, y)
+		}
+	}
+
+	conn := map[string]any{"name": "github", "match": map[string]any{"host": "api.github.com"}, "provider": "wlc", "ref": map[string]string{"path": "prod/gh"}, "inject": map[string]any{"type": "bearer"}, "callers": []string{"app"}}
+	c, m = e.do("POST", "/api/preview/connector", conn, true)
+	if c != 200 || m["file"] != "connectors/github.yaml" || !strings.Contains(m["yaml"].(string), "host: api.github.com") {
+		t.Fatalf("connector preview: %d %v", c, m)
+	}
+	badConn := map[string]any{"name": "x", "match": map[string]any{"host": "h"}, "provider": "wlc", "inject": map[string]any{"type": "nonsense"}}
+	if c, _ := e.do("POST", "/api/preview/connector", badConn, true); c != 400 {
+		t.Fatalf("a connector that would not load must not be previewed as valid, got %d", c)
+	}
+	if c, _ := e.do("POST", "/api/preview/connector", map[string]any{"name": "Bad Name"}, true); c != 400 {
+		t.Fatalf("an invalid name got %d", c)
+	}
+
+	after, _ := os.ReadFile(cfgPath)
+	if string(before) != string(after) {
+		t.Fatal("a preview must not write anything")
+	}
+	if entries, _ := os.ReadDir(e.conns); len(entries) != 0 {
+		t.Fatal("a preview must not create files")
+	}
+}

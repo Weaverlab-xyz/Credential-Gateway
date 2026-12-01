@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -102,6 +103,14 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 
 	fields, err := h.read(r.Context(), c)
 	if err != nil {
+		if d, throttled := provider.RetryAfterOf(err); throttled {
+			// The Safe (or the configured budget) says wait: 503 + Retry-After lets the client back off.
+			ev.Outcome, ev.Detail = "throttled", "credential fetch: rate limited"
+			h.Audit.Log(ev)
+			w.Header().Set("Retry-After", strconv.Itoa(int((d+time.Second-1)/time.Second)))
+			deny(w, http.StatusServiceUnavailable, "the safe is rate limiting this gateway; retry after the time in Retry-After")
+			return
+		}
 		ev.Outcome, ev.Detail = "error", "credential fetch: "+kind(err)
 		h.Audit.Log(ev)
 		deny(w, http.StatusBadGateway, "credential unavailable")

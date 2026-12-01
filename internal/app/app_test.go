@@ -13,6 +13,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 )
 
@@ -152,4 +153,96 @@ func TestAnInvalidCacheSettingKeepsTheRunningConfiguration(t *testing.T) {
 	if fetches.Load() != 1 {
 		t.Fatal("a rejected reload must leave the running configuration and its cache untouched")
 	}
+}
+
+// ---------- config watcher ----------
+
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for i := 0; i < 300; i++ {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func watch(t *testing.T, a *app.App) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	a.WatchConfig(ctx, 20*time.Millisecond)
+}
+
+func loads(result string) int64 {
+	return metrics.Default.Value("ccgateway_config_loads_total", "result", result)
+}
+
+func TestWatcherReloadsWhenTheConfigFileChanges(t *testing.T) {
+	a, path := setup(t, base)
+	watch(t, a)
+	before := a.State()
+	changed := "providers:\n  - {name: s, type: countingsafe, cache_ttl: 1m, token: x}\ncallers: [{name: app, cidrs: [10.0.0.0/8]}]\n"
+	if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the watcher to reload", func() bool { return a.State() != before && len(a.State().Cfg.Callers) == 1 })
+}
+
+func TestWatcherReportsABadConfigOnceAndKeepsRunning(t *testing.T) {
+	a, path := setup(t, base)
+	watch(t, a)
+	running := a.State()
+	errsBefore := loads("error")
+	if err := os.WriteFile(path, []byte("providers:\n  - {name: s, type: countingsafe, cache_ttl: 99h, token: x}\ncallers: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the bad config to be rejected", func() bool { return loads("error") > errsBefore })
+	time.Sleep(300 * time.Millisecond) // ~15 more ticks: it must not retry or re-report the same bad file
+	if got := loads("error") - errsBefore; got != 1 {
+		t.Fatalf("a rejected config must be reported once, not on every check: %d attempts", got)
+	}
+	if a.State() != running {
+		t.Fatal("a rejected config must leave the running configuration untouched")
+	}
+	// The next real change is picked up again.
+	good := "providers:\n  - {name: s, type: countingsafe, cache_ttl: 1m, token: x}\ncallers: [{name: later, cidrs: [10.0.0.0/8]}]\n"
+	if err := os.WriteFile(path, []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the fixed config to load", func() bool { return a.State() != running && len(a.State().Cfg.Callers) == 1 })
+}
+
+func TestWatcherDoesNotRepeatAReloadSomethingElseAlreadyDid(t *testing.T) {
+	a, path := setup(t, base)
+	changed := "providers:\n  - {name: s, type: countingsafe, cache_ttl: 1m, token: x}\ncallers: [{name: app, cidrs: [10.0.0.0/8]}]\n"
+	if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Load(); err != nil { // what the console does when it saves
+		t.Fatal(err)
+	}
+	okAfter := loads("ok")
+	st := a.State()
+	watch(t, a)
+	time.Sleep(300 * time.Millisecond)
+	if loads("ok") != okAfter || a.State() != st {
+		t.Fatalf("the watcher reloaded a change that had already been applied (loads %d -> %d)", okAfter, loads("ok"))
+	}
+}
+
+func TestWatcherNoticesConnectorFileChanges(t *testing.T) {
+	connDir := t.TempDir()
+	cfg := "connectors_dir: " + filepath.ToSlash(connDir) + "\nproviders:\n  - {name: s, type: countingsafe, token: x}\ncallers: [{name: app, cidrs: [10.0.0.0/8]}]\n"
+	a, _ := setup(t, cfg)
+	watch(t, a)
+	if len(a.State().Conns.All()) != 0 {
+		t.Fatal("setup should start with no connectors")
+	}
+	conn := "name: c\nmatch: {host: api.example.com}\nprovider: s\ninject: {type: bearer}\ncallers: [app]\n"
+	if err := os.WriteFile(filepath.Join(connDir, "c.yaml"), []byte(conn), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the new connector to load", func() bool { return len(a.State().Conns.All()) == 1 })
 }

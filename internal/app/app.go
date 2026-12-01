@@ -4,6 +4,7 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"reflect"
 	"sync/atomic"
@@ -13,28 +14,37 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/ccp"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/proxy"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/safelimit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/version"
 )
 
 type State struct {
-	Cfg    *config.Config
-	Broker *broker.Broker
-	Conns  *connector.Set
-	CCP    http.Handler
-	Proxy  http.Handler
+	// Limiters protects each Safe from the gateway (rate budget and 429 cooldown), by Safe name.
+	Limiters map[string]*safelimit.Provider
+	Cfg      *config.Config
+	Broker   *broker.Broker
+	Conns    *connector.Set
+	CCP      http.Handler
+	Proxy    http.Handler
 }
 
 type App struct {
 	Path  string
 	Audit *audit.Logger
 	state atomic.Pointer[State]
+	// lastFP is the fingerprint of the config as last loaded, so the file watcher can tell a
+	// change it has not applied yet from one that something else (the console, SIGHUP) did.
+	lastFP atomic.Value
 }
 
 // Build validates a config and constructs a full runtime without installing it.
 func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 	br := broker.New()
+	limiters := map[string]*safelimit.Provider{}
 	for _, pc := range cfg.Providers {
 		p, err := provider.New(pc.Type, pc.Name, pc.Options)
 		if err != nil {
@@ -46,7 +56,9 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 			br.Close()
 			return nil, fmt.Errorf("safe %s: %w", pc.Name, err)
 		}
-		br.Add(p, def)
+		lim := wrapSafe(p, pc, cfg.FleetSize)
+		limiters[pc.Name] = lim
+		br.Add(lim, def)
 	}
 	conns, err := connector.Load(cfg.Connectors)
 	if err != nil {
@@ -93,7 +105,8 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 		acctPol[ccp.AccountKey(a.Safe, a.Object)] = pol
 	}
 	return &State{
-		Cfg: cfg, Broker: br, Conns: conns,
+		Limiters: limiters,
+		Cfg:      cfg, Broker: br, Conns: conns,
 		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al, Policies: acctPol}).Routes(),
 		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca, Policies: connPol},
 	}, nil
@@ -102,6 +115,16 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 // Load reads the config file, builds, and installs the new state. On any error
 // the previous state keeps running.
 func (a *App) Load() error {
+	err := a.load()
+	result := "ok"
+	if err != nil {
+		result = "error"
+	}
+	metrics.Default.Inc("ccgateway_config_loads_total", "result", result)
+	return err
+}
+
+func (a *App) load() error {
 	cfg, err := config.Load(a.Path)
 	if err != nil {
 		return err
@@ -117,6 +140,9 @@ func (a *App) Load() error {
 	}
 	if old := a.state.Swap(st); old != nil {
 		old.Broker.Close()
+	}
+	if fp, err := a.fingerprint(); err == nil {
+		a.lastFP.Store(fp)
 	}
 	return nil
 }
@@ -176,4 +202,71 @@ func sameSafe(oldCfg, newCfg *config.Config, name string) bool {
 	}
 	o, n := find(oldCfg), find(newCfg)
 	return o != nil && n != nil && o.Type == n.Type && reflect.DeepEqual(o.Options, n.Options)
+}
+
+// callWeights is how many API calls one read and one revalidation make against each kind of
+// Safe. BeyondTrust counts calls, so the rate budget is spent in calls, not in reads.
+// Password Safe: lookup + request + credential + check-in. Secrets Safe: a lookup plus the
+// read (or download). Workload Credentials: one call.
+var callWeights = map[string]struct{ get, revalidate int }{
+	"passwordsafe":  {4, 1},
+	"secretssafe":   {2, 1},
+	"workloadcreds": {1, 1},
+}
+
+// wrapSafe puts the rate budget and the 429 cooldown around a Safe. The configured
+// rate_limit_rps is the whole fleet's budget; this instance gets its share of it.
+func wrapSafe(p provider.Provider, pc config.ProviderConfig, fleetSize int) *safelimit.Provider {
+	fleet := max(fleetSize, 1)
+	w, ok := callWeights[pc.Type]
+	if !ok {
+		w = struct{ get, revalidate int }{1, 1}
+	}
+	perInstance := pc.RateLimitRPS / float64(fleet)
+	burst := pc.RateLimitBurst
+	if burst == 0 {
+		burst = int(math.Ceil(perInstance))
+	}
+	name := pc.Name
+	return safelimit.Wrap(p, safelimit.Options{
+		RPS: perInstance, Burst: burst, GetWeight: w.get, RevalidateWeight: w.revalidate,
+		OnEvent: func(ev string) { metrics.Default.Inc("ccgateway_safe_limiter_events_total", "safe", name, "event", ev) },
+	})
+}
+
+// RegisterMetrics exposes the gateway's counters and gauges on r. They read the current state
+// at scrape time, so they stay correct across config reloads.
+func (a *App) RegisterMetrics(r *metrics.Registry) {
+	r.Describe("ccgateway_requests_total", "Requests handled by the proxy and CCP endpoint, by outcome.")
+	r.Describe("ccgateway_config_loads_total", "Configuration loads, by result.")
+	r.Describe("ccgateway_safe_limiter_events_total", "Rate-limit protection events per Safe: waited, throttled, upstream_429.")
+	r.Gauge("ccgateway_build_info", "Build information.", func() []metrics.Sample {
+		return []metrics.Sample{{Labels: map[string]string{"version": version.Version, "info": version.Info()}, Value: 1}}
+	})
+	r.CounterFunc("ccgateway_cache_events_total", "Cache outcomes: hit, miss, revalidated (confirmed unchanged), refetched, refreshed_ahead, error.", func() []metrics.Sample {
+		s := a.State().Broker.Stats()
+		ev := func(name string, v int64) metrics.Sample {
+			return metrics.Sample{Labels: map[string]string{"event": name}, Value: float64(v)}
+		}
+		return []metrics.Sample{ev("hit", s.Hits), ev("miss", s.Misses), ev("revalidated", s.Revalidated), ev("refetched", s.Refetched),
+			ev("refreshed_ahead", s.Ahead), ev("error", s.Errors)}
+	})
+	r.Gauge("ccgateway_cache_entries", "Values currently cached, by Safe.", func() []metrics.Sample {
+		count := map[string]float64{}
+		for _, e := range a.State().Broker.Stats().Entries {
+			count[e.Safe]++
+		}
+		out := []metrics.Sample{}
+		for _, p := range a.State().Cfg.Providers {
+			out = append(out, metrics.Sample{Labels: map[string]string{"safe": p.Name}, Value: count[p.Name]})
+		}
+		return out
+	})
+	r.Gauge("ccgateway_safe_cooldown_seconds", "Seconds left on a Safe-imposed cooldown (after a 429); 0 when none.", func() []metrics.Sample {
+		out := []metrics.Sample{}
+		for name, l := range a.State().Limiters {
+			out = append(out, metrics.Sample{Labels: map[string]string{"safe": name}, Value: l.Stats().Cooldown.Seconds()})
+		}
+		return out
+	})
 }

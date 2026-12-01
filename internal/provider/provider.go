@@ -7,7 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -120,3 +123,54 @@ func Bool(cfg map[string]any, key string) bool {
 }
 
 func NopRelease(context.Context) error { return nil }
+
+// RateLimitError means the safe asked the gateway to slow down. It matches ErrRateLimited
+// with errors.Is and carries how long the safe asked us to wait (zero if it did not say).
+type RateLimitError struct{ RetryAfter time.Duration }
+
+func (e *RateLimitError) Error() string {
+	if e.RetryAfter > 0 {
+		return fmt.Sprintf("%s (retry after %s)", ErrRateLimited.Error(), e.RetryAfter.Round(time.Second))
+	}
+	return ErrRateLimited.Error()
+}
+
+func (e *RateLimitError) Is(target error) bool { return target == ErrRateLimited }
+
+// maxRetryAfter bounds what a safe can make us wait: a hostile or buggy value must not
+// park requests for hours.
+const maxRetryAfter = time.Hour
+
+// ParseRetryAfter reads a Retry-After header value, either delay-seconds or an HTTP date.
+// It returns zero when the header is absent or unusable.
+func ParseRetryAfter(h string, now time.Time) time.Duration {
+	h = strings.TrimSpace(h)
+	if h == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(h); err == nil {
+		if secs < 0 {
+			return 0
+		}
+		return min(time.Duration(secs)*time.Second, maxRetryAfter)
+	}
+	if t, err := http.ParseTime(h); err == nil {
+		if d := t.Sub(now); d > 0 {
+			return min(d, maxRetryAfter)
+		}
+	}
+	return 0
+}
+
+// RetryAfterOf reports how long a caller should wait if err is a rate-limit condition. The
+// result is at least one second so it can be sent as a whole-second Retry-After header.
+func RetryAfterOf(err error) (time.Duration, bool) {
+	var rl *RateLimitError
+	if errors.As(err, &rl) {
+		return max(rl.RetryAfter, time.Second), true
+	}
+	if errors.Is(err, ErrRateLimited) {
+		return time.Second, true
+	}
+	return 0, false
+}

@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
@@ -168,14 +170,19 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		ev.Outcome, ev.Detail = "error", errKind(err)
-		h.Audit.Log(ev)
 		status := http.StatusBadGateway
 		switch {
 		case errors.Is(err, provider.ErrNotFound):
 			status = http.StatusNotFound
 		case errors.Is(err, provider.ErrRateLimited):
+			// The Safe (or the configured budget) says wait: tell the client exactly how long.
 			status = http.StatusServiceUnavailable
+			ev.Outcome = "throttled"
+			if d, ok := provider.RetryAfterOf(err); ok {
+				w.Header().Set("Retry-After", strconv.Itoa(int((d+time.Second-1)/time.Second)))
+			}
 		}
+		h.Audit.Log(ev)
 		fail(w, status, CodeUnavailable, "Credential unavailable: "+errKind(err))
 		return
 	}

@@ -376,6 +376,13 @@ func (b *Broker) Clear(name string) int {
 // away warm caches (and, for Password Safe, force new check-outs). Entries for other
 // safes stay with old and are dropped when old is closed.
 func (b *Broker) Adopt(old *Broker, keep func(safe string) bool) {
+	// Totals always carry over, so the exported counters stay monotonic across reloads.
+	b.t.hits.Add(old.t.hits.Load())
+	b.t.misses.Add(old.t.misses.Load())
+	b.t.revalidated.Add(old.t.revalidated.Load())
+	b.t.refetched.Add(old.t.refetched.Load())
+	b.t.ahead.Add(old.t.ahead.Load())
+	b.t.errors.Add(old.t.errors.Load())
 	old.mu.Lock()
 	moved := map[string]*entry{}
 	for k, e := range old.entries {

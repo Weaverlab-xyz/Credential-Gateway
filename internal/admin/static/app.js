@@ -109,10 +109,11 @@ function field(f, obj, onchange) {
     obj[f.key] = input.value;
     input.addEventListener('change', () => { obj[f.key] = input.value; onchange && onchange(true); });
   } else {
-    input = h('input', { type: f.kind === 'int' ? 'number' : 'text', value: obj[f.key] ?? f.default ?? '' });
-    if (obj[f.key] === undefined && f.default) obj[f.key] = f.kind === 'int' ? Number(f.default) : f.default;
+    const isNum = f.kind === 'int' || f.kind === 'float';
+    input = h('input', { type: isNum ? 'number' : 'text', step: f.kind === 'float' ? 'any' : null, min: isNum ? '0' : null, value: obj[f.key] ?? f.default ?? '' });
+    if (obj[f.key] === undefined && f.default) obj[f.key] = isNum ? Number(f.default) : f.default;
     input.addEventListener('input', () => {
-      if (input.value === '') delete obj[f.key]; else obj[f.key] = f.kind === 'int' ? Number(input.value) : input.value;
+      if (input.value === '') delete obj[f.key]; else obj[f.key] = isNum ? Number(input.value) : input.value;
       onchange && onchange();
     });
   }
@@ -138,7 +139,7 @@ function safesView() {
       ...(S.providers || []).map((p, i) => h('div', { class: 'card' },
         h('div', { class: 'row' }, h('div', {}, h('h2', {}, p.name), h('span', { class: 'tag' }, typeSchema(p.type)?.title || p.type)),
           h('div', { class: 'fit' }, h('button', { class: 'btn', onclick: () => edit(i) }, 'Edit'), ' ',
-            h('button', { class: 'btn danger', onclick: () => del(i) }, 'Delete'))))),
+            h('button', { class: 'btn danger', 'data-write': true, onclick: () => del(i) }, 'Delete'))))),
       h('div', { class: 'row' }, ...S.schema.map(t => h('button', { class: 'btn fit', onclick: () => edit(-1, t.type) }, '+ ' + t.title))));
   };
   async function del(i) {
@@ -164,7 +165,9 @@ function safesView() {
       } catch (e) { flash(msg, false, e.message); }
       testBtn.disabled = false;
     } }, 'Test connection');
-    const save = h('button', { class: 'btn pri', onclick: async () => {
+    const yamlOut = h('div');
+    const copyBtn = h('button', { class: 'btn', 'data-ro-only': true, onclick: () => { o.name = name.value.trim(); showYAML(yamlOut, '/api/preview', { providers: [o] }); } }, 'Copy YAML');
+    const save = h('button', { class: 'btn pri', 'data-write': true, onclick: async () => {
       o.name = name.value.trim();
       if (!/^[a-z0-9][a-z0-9_-]*$/.test(o.name)) return flash(msg, false, 'Name: lowercase letters, digits, - and _.');
       const next = [...(S.providers || [])]; if (i >= 0) next[i] = o; else next.push(o);
@@ -174,11 +177,14 @@ function safesView() {
     root.replaceChildren(h('div', { class: 'card' },
       h('h2', {}, (i >= 0 ? 'Edit ' : 'Add ') + ts.title), h('p', { class: 'sub' }, ts.blurb),
       h('label', {}, 'Name *', h('div', { class: 'help' }, 'Used by connectors and CCP accounts.')), name,
-      fields(ts.fields.filter(f => !f.key.startsWith('cache_')), o),
+      fields(ts.fields.filter(f => !f.key.startsWith('cache_') && !f.key.startsWith('rate_limit_')), o),
       h('h2', { style: 'margin-top:16px' }, 'Caching'),
       h('p', { class: 'help' }, 'Caching reduces load on the Safe and avoids its rate limits. Cached values live only in memory. Connectors and CCP accounts can override these defaults.'),
       fields(ts.fields.filter(f => f.key.startsWith('cache_')), o),
-      msg, h('p'), h('div', { class: 'row' }, h('div'), testBtn, save, h('button', { class: 'btn', onclick: draw }, 'Cancel'))));
+      h('h2', { style: 'margin-top:16px' }, 'Rate limit'),
+      h('p', { class: 'help' }, 'Keep the whole fleet under the Safe\'s API rate limit. The budget is split across gateway instances (fleet_size in the config). One Password Safe read is about 4 API calls.'),
+      fields(ts.fields.filter(f => f.key.startsWith('rate_limit_')), o),
+      msg, yamlOut, h('p'), h('div', { class: 'row' }, h('div'), copyBtn, testBtn, save, h('button', { class: 'btn', onclick: draw }, 'Cancel'))));
   }
   function show(el) { el.scrollIntoView(); }
   draw(); return root;
@@ -199,7 +205,7 @@ function connectorsView() {
         h('div', { class: 'row' }, h('div', {}, h('h2', {}, c.name),
           h('span', { class: 'tag' }, c.match.host + (c.match.path_prefix || '')), h('span', { class: 'tag' }, c.provider), h('span', { class: 'tag' }, INJECT[c.inject.type] || c.inject.type)),
           h('div', { class: 'fit' }, h('button', { class: 'btn', onclick: () => edit(c) }, 'Edit'), ' ',
-            h('button', { class: 'btn danger', onclick: async () => {
+            h('button', { class: 'btn danger', 'data-write': true, onclick: async () => {
               if (!confirm('Delete connector ' + c.name + '?')) return;
               try { await api('DELETE', '/api/connectors/' + c.name); await load(); draw(); } catch (e) { alert(e.message); }
             } }, 'Delete'))))),
@@ -248,7 +254,14 @@ function connectorsView() {
         flash(msg, r.ok, r.ok ? 'Found. Fields available: ' + r.fields.join(', ') + ' (values are never shown).' : r.error);
       } catch (e) { flash(msg, false, e.message); }
     } }, 'Test secret reference');
-    const save = h('button', { class: 'btn pri', onclick: async () => {
+    const yamlOut = h('div');
+    const gather = () => {
+      o.name = name.value.trim(); o.match.host = host.value.trim().toLowerCase();
+      if (pref.value) o.match.path_prefix = pref.value; else delete o.match.path_prefix;
+      if (plain.checked) { o.upstream_scheme = 'http'; o.allow_plaintext = true; } else { delete o.upstream_scheme; delete o.allow_plaintext; }
+    };
+    const copyBtn = h('button', { class: 'btn', 'data-ro-only': true, onclick: () => { gather(); showYAML(yamlOut, '/api/preview/connector', o); } }, 'Copy YAML');
+    const save = h('button', { class: 'btn pri', 'data-write': true, onclick: async () => {
       o.name = name.value.trim(); o.match.host = host.value.trim().toLowerCase();
       if (pref.value) o.match.path_prefix = pref.value; else delete o.match.path_prefix;
       if (plain.checked) { o.upstream_scheme = 'http'; o.allow_plaintext = true; } else { delete o.upstream_scheme; delete o.allow_plaintext; }
@@ -268,8 +281,8 @@ function connectorsView() {
       h('label', {}, 'Allowed callers *', h('div', { class: 'help' }, 'Default deny: only the callers ticked here can use this connector.')),
       (S.callers || []).length ? checks : h('p', { class: 'warn' }, 'Define callers first (Callers tab).'),
       h('label', {}, h('span', {}, plain, ' Send to the destination over plain HTTP (not recommended)')),
-      h('label', {}, 'How apps use it'), snip, msg, h('p'),
-      h('div', { class: 'row' }, h('div'), save, h('button', { class: 'btn', onclick: draw }, 'Cancel'))));
+      h('label', {}, 'How apps use it'), snip, msg, yamlOut, h('p'),
+      h('div', { class: 'row' }, h('div'), copyBtn, save, h('button', { class: 'btn', onclick: draw }, 'Cancel'))));
   }
   draw();
   if (pendingConnector) { const seed = pendingConnector; pendingConnector = null; edit(null, seed); }
@@ -289,17 +302,17 @@ function callersView() {
       const cn = h('input', { value: c.cert_cn || '' }); bind('cert_cn', cn);
       cidrs.addEventListener('input', () => { const v = cidrs.value.split(',').map(s => s.trim()).filter(Boolean); if (v.length) c.cidrs = v; else delete c.cidrs; });
       return h('tr', {}, h('td', {}, nm), h('td', {}, cidrs), h('td', {}, cn), h('td', {}, ai),
-        h('td', {}, h('button', { class: 'btn danger', onclick: () => { S.callers.splice(i, 1); draw(); } }, '✕')));
+        h('td', {}, h('button', { class: 'btn danger', 'data-write': true, onclick: () => { S.callers.splice(i, 1); draw(); } }, '✕')));
     });
     root.replaceChildren(
       h('p', { class: 'sub' }, 'A caller is an application. Every identifier you set must match (AND). An AppID is only a label, so pair it with a network range or client certificate. AppID applies to the CCP endpoint only.'),
       h('div', { class: 'card' }, h('table', {}, h('tr', {}, ['Name', 'Source CIDRs', 'Client cert CN', 'AppID (CCP only)', ''].map(t => h('th', {}, t))), ...rows),
-        h('p'), h('button', { class: 'btn', onclick: () => { S.callers.push({ name: '' }); draw(); } }, '+ Add caller')),
+        h('p'), h('button', { class: 'btn', 'data-write': true, onclick: () => { S.callers.push({ name: '' }); draw(); } }, '+ Add caller')),
       h('h2', {}, 'CCP accounts'),
       h('p', { class: 'sub' }, 'Maps a CCP request (AppID, Safe, Object) to a safe secret.'),
       ...(S.ccp_accounts = S.ccp_accounts || []).map((a, i) => acctCard(a, i, draw)),
-      h('button', { class: 'btn', onclick: () => { if (!provNames().length) return alert('Add a safe first.'); S.ccp_accounts.push({ safe: '', object: '', provider: provNames()[0], ref: {}, callers: [] }); draw(); } }, '+ Add CCP account'),
-      msg, h('p'), h('button', { class: 'btn pri', onclick: async () => {
+      h('button', { class: 'btn', 'data-write': true, onclick: () => { if (!provNames().length) return alert('Add a safe first.'); S.ccp_accounts.push({ safe: '', object: '', provider: provNames()[0], ref: {}, callers: [] }); draw(); } }, '+ Add CCP account'),
+      msg, h('p'), h('button', { class: 'btn', 'data-ro-only': true, onclick: () => showYAML(msg, '/api/preview', { callers: S.callers, ccp_accounts: S.ccp_accounts }) }, 'Copy YAML'), ' ', h('button', { class: 'btn pri', 'data-write': true, onclick: async () => {
         try { await saveConfig(); flash(msg, true, 'Saved and applied.'); draw(); } catch (e) { flash(msg, false, e.message); }
       } }, 'Save callers & accounts'));
   };
@@ -320,7 +333,7 @@ function acctCard(a, i, redraw) {
     return h('label', {}, cb, cl.name);
   }));
   return h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Safe'), safe), h('div', {}, h('label', {}, 'Object'), obj), h('div', {}, h('label', {}, 'Safe'), sel),
-    h('div', { class: 'fit' }, h('button', { class: 'btn danger', onclick: () => { S.ccp_accounts.splice(i, 1); redraw(); } }, 'Remove'))),
+    h('div', { class: 'fit' }, h('button', { class: 'btn danger', 'data-write': true, onclick: () => { S.ccp_accounts.splice(i, 1); redraw(); } }, 'Remove'))),
     refBox, cacheBox(a, () => provByName(a.provider)), h('label', {}, 'Allowed callers'), checks);
 }
 
@@ -351,6 +364,8 @@ function render() {
   // New installs land on the checklist; once something is set up, on the Safes.
   if (!tab) tab = (S.providers || []).length && ((S.connectors || []).length || (S.ccp_accounts || []).length) ? 'safes' : 'start';
   const body = h('main');
+  document.body.classList.toggle('ro', !!S.read_only);
+  if (S.read_only) body.append(h('div', { class: 'msg warn' }, 'Read-only: this gateway\'s configuration is managed outside the console (for example a Kubernetes ConfigMap or Helm values). You can browse, test connections and secret references, and clear the cache. To change something, use Copy YAML on a form and apply it where your configuration is kept.'));
   body.append(TABS[tab][1]());
   $app.replaceChildren(
     h('header', {}, h('h1', {}, 'Credential Gateway'),

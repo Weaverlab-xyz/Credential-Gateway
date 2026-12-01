@@ -179,6 +179,9 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) (int, []
 		}
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, MaxBody))
 		resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return 429, nil, &provider.RateLimitError{RetryAfter: provider.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
+		}
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
 			c.mu.Lock()
 			c.authed = false

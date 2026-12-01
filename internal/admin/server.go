@@ -5,6 +5,7 @@ package admin
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"embed"
@@ -28,6 +29,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/version"
 )
@@ -70,9 +72,11 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/integrations", s.auth(s.integrationsList))
 	mux.HandleFunc("GET /api/cache", s.auth(s.cacheStats))
 	mux.HandleFunc("POST /api/cache/clear", s.auth(s.cacheClear))
-	mux.HandleFunc("PUT /api/config", s.auth(s.putConfig))
-	mux.HandleFunc("PUT /api/connectors/{name}", s.auth(s.putConnector))
-	mux.HandleFunc("DELETE /api/connectors/{name}", s.auth(s.deleteConnector))
+	mux.HandleFunc("PUT /api/config", s.auth(s.writable(s.putConfig)))
+	mux.HandleFunc("PUT /api/connectors/{name}", s.auth(s.writable(s.putConnector)))
+	mux.HandleFunc("DELETE /api/connectors/{name}", s.auth(s.writable(s.deleteConnector)))
+	mux.HandleFunc("POST /api/preview", s.auth(s.previewSections))
+	mux.HandleFunc("POST /api/preview/connector", s.auth(s.previewConnector))
 	mux.HandleFunc("POST /api/test/provider", s.auth(s.testProvider))
 	mux.HandleFunc("POST /api/test/ref", s.auth(s.testRef))
 	mux.HandleFunc("GET /api/audit", s.auth(s.auditList))
@@ -270,7 +274,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOut(w, 200, map[string]any{
 		"providers": prov, "callers": callers, "ccp_accounts": accts, "connectors": conns,
-		"me": s.who(r), "version": version.Info(), "platform": runtime.GOOS, "listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "admin": cfg.Admin.Listen},
+		"me": s.who(r), "read_only": cfg.Admin.ReadOnly, "version": version.Info(), "platform": runtime.GOOS, "listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "admin": cfg.Admin.Listen},
 		"schema": Schema, "audit_enabled": cfg.AuditFile != "",
 	})
 }
@@ -674,4 +678,101 @@ func (s *Server) cacheClear(w http.ResponseWriter, r *http.Request) {
 	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Provider: in.Safe, Caller: s.who(r),
 		Detail: fmt.Sprintf("cache cleared: %s (%d entries)", target, n)})
 	jsonOut(w, 200, map[string]int{"cleared": n})
+}
+
+// ---------- read-only mode and YAML preview ----------
+
+const readOnlyMsg = "this gateway's configuration is managed outside the console (read-only mode): change it where it is kept, for example a Kubernetes ConfigMap or your Helm values. Use Copy YAML to get the text for what you tried here."
+
+// writable refuses configuration writes when the console is read-only. Testing a connection
+// or a secret reference, clearing the cache and previewing YAML still work.
+func (s *Server) writable(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.App.State().Cfg.Admin.ReadOnly {
+			s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "write refused: console is read-only", Caller: s.who(r)})
+			jerr(w, 403, readOnlyMsg)
+			return
+		}
+		h(w, r)
+	}
+}
+
+// previewSections renders safes, callers and CCP accounts as the YAML to put in config.yaml,
+// applying the same rules as a save (no literal secrets, valid structure) but writing nothing.
+func (s *Server) previewSections(w http.ResponseWriter, r *http.Request) {
+	raw := mustRead(w, r)
+	if raw == nil {
+		return
+	}
+	var in struct {
+		Providers []config.ProviderConfig `yaml:"providers,omitempty"`
+		Callers   []config.Caller         `yaml:"callers,omitempty"`
+		Accounts  []config.CCPAccount     `yaml:"ccp_accounts,omitempty"`
+	}
+	if err := fromJSON(raw, &in); err != nil {
+		jerr(w, 400, "invalid: "+err.Error())
+		return
+	}
+	for _, p := range in.Providers {
+		if err := checkNoInlineSecrets(p.Options); err != nil {
+			jerr(w, 400, fmt.Sprintf("safe %s: %v", p.Name, err))
+			return
+		}
+	}
+	b, err := marshal2(&in)
+	if err != nil {
+		jerr(w, 500, err.Error())
+		return
+	}
+	jsonOut(w, 200, map[string]string{"yaml": string(b)})
+}
+
+// previewConnector renders a connector as the contents of connectors/<name>.yaml, after
+// checking it loads, so what is copied is known to be valid.
+func (s *Server) previewConnector(w http.ResponseWriter, r *http.Request) {
+	raw := mustRead(w, r)
+	if raw == nil {
+		return
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		jerr(w, 400, err.Error())
+		return
+	}
+	name, _ := m["name"].(string)
+	if !nameRe.MatchString(name) {
+		jerr(w, 400, "invalid connector name (lowercase letters, digits, - and _)")
+		return
+	}
+	data, err := marshal2(m)
+	if err != nil {
+		jerr(w, 400, err.Error())
+		return
+	}
+	dir, err := os.MkdirTemp("", "ccgw-preview-")
+	if err != nil {
+		jerr(w, 500, err.Error())
+		return
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	if err := os.WriteFile(filepath.Join(dir, name+".yaml"), data, 0o600); err != nil {
+		jerr(w, 500, err.Error())
+		return
+	}
+	if _, err := connector.Load(dir); err != nil {
+		jerr(w, 400, err.Error())
+		return
+	}
+	jsonOut(w, 200, map[string]string{"yaml": string(data), "file": "connectors/" + name + ".yaml"})
+}
+
+// marshal2 renders YAML with two-space indentation, matching the shipped examples.
+func marshal2(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := yaml.NewEncoder(&b)
+	enc.SetIndent(2)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), enc.Close()
 }

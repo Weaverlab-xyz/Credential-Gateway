@@ -88,23 +88,8 @@ func (p *Provider) Get(ctx context.Context, ref provider.Ref) (*provider.Secret,
 		method, u = http.MethodPost, p.base+"/dynamic/"+url.PathEscape(name)+"/generate"+q
 	}
 
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		sec, retryAfter, err := p.fetch(ctx, method, u)
-		if err == nil {
-			return sec, nil
-		}
-		lastErr = err
-		if retryAfter <= 0 {
-			break
-		}
-		select {
-		case <-time.After(retryAfter):
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	return nil, lastErr
+	sec, _, err := p.fetch(ctx, method, u)
+	return sec, err
 }
 
 func (p *Provider) fetch(ctx context.Context, method, u string) (*provider.Secret, time.Duration, error) {
@@ -139,11 +124,8 @@ func (p *Provider) fetch(ctx context.Context, method, u string) (*provider.Secre
 		}
 		return nil, 0, fmt.Errorf("workloadcreds HTTP 400: %s", m)
 	case http.StatusTooManyRequests:
-		ra := time.Second
-		if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 && s <= 10 {
-			ra = time.Duration(s) * time.Second
-		}
-		return nil, ra, fmt.Errorf("%w", provider.ErrRateLimited)
+		// The safe-wide cooldown and any retry are handled once, by the limiter wrapper.
+		return nil, 0, &provider.RateLimitError{RetryAfter: provider.ParseRetryAfter(resp.Header.Get("Retry-After"), time.Now())}
 	default:
 		return nil, 0, fmt.Errorf("workloadcreds HTTP %d: %s", resp.StatusCode, apiMessage(body))
 	}

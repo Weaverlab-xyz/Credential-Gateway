@@ -210,6 +210,10 @@ issued for exactly that host (a client asking for another name is refused); leaf
 and every request inside the tunnel is checked against the connector's host, path prefix and callers like any other request.
 Applications that pin certificates will reject the gateway's certificate and must use plain-HTTP proxying instead.
 
+## 5c. Running several instances
+
+Rate-limit budgets, the 429 cooldown, probes and metrics, JSON logs, graceful shutdown, config reload and the read-only console are in [operations.md](operations.md).
+
 ## 5b. Caching
 
 Caching is configured per Safe (a default) with optional overrides on a connector or CCP account, and is watched on the **Cache** tab. See [caching.md](caching.md) for the settings, how change-marker revalidation works for each Safe, TTL guidance (including Password Safe rotation), and clearing the cache.

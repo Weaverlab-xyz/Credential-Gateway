@@ -7,16 +7,27 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/admin"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/app"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 )
+
+// listener is one bound port and how to serve it.
+type listener struct {
+	name  string
+	ln    net.Listener
+	srv   *http.Server
+	serve func() error
+}
 
 // run starts every configured listener and blocks until ctx is cancelled (a
 // signal, or the Windows service manager asking to stop) or a listener fails.
@@ -37,73 +48,53 @@ func run(ctx context.Context, cfgPath string) error {
 	if err != nil {
 		return err
 	}
+	setupLogging(cfg.LogFormat)
 	warnInsecureFiles(cfg)
 	al, err := audit.Open(cfg.AuditFile)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = al.Close() }()
+	al.OnEvent = recordRequest
 
 	a := &app.App{Path: cfgPath, Audit: al}
 	if err := a.Load(); err != nil {
 		return err
 	}
 	defer a.Close()
+	a.RegisterMetrics(metrics.Default)
 	st := a.State()
 	al.Log(audit.Event{Kind: "startup", Outcome: "ok", Detail: fmt.Sprintf("providers=%d connectors=%d", len(cfg.Providers), len(st.Conns.All()))})
 	defer al.Log(audit.Event{Kind: "shutdown", Outcome: "ok"})
 
-	var servers []*http.Server
-	errc := make(chan error, 3)
+	// ready is what /readyz reports: true once every listener is bound, false as soon as we are
+	// asked to stop, so a load balancer or Kubernetes Service drains us before we close.
+	var ready atomic.Bool
+	metrics.Default.Gauge("ccgateway_ready", "1 when the gateway is ready for traffic.", func() []metrics.Sample {
+		v := 0.0
+		if ready.Load() {
+			v = 1
+		}
+		return []metrics.Sample{{Value: v}}
+	})
 
-	if cfg.CCP.Listen != "" {
-		s := &http.Server{Addr: cfg.CCP.Listen, Handler: a.CCPHandler(), ReadHeaderTimeout: 10 * time.Second}
-		servers = append(servers, s)
-		go func() {
-			if cfg.CCP.Insecure {
-				log.Printf("WARNING: CCP endpoint on plain HTTP %s (lab use only)", s.Addr)
-				errc <- s.ListenAndServe()
-				return
-			}
-			tc := &tls.Config{MinVersion: tls.VersionTLS12}
-			if cfg.CCP.ClientCA != "" {
-				pem, err := os.ReadFile(cfg.CCP.ClientCA)
-				if err != nil {
-					errc <- err
-					return
-				}
-				pool := x509.NewCertPool()
-				pool.AppendCertsFromPEM(pem)
-				tc.ClientCAs, tc.ClientAuth = pool, tls.VerifyClientCertIfGiven
-			}
-			s.TLSConfig = tc
-			log.Printf("CCP endpoint listening on https://%s", s.Addr)
-			errc <- s.ListenAndServeTLS(cfg.CCP.CertFile, cfg.CCP.KeyFile)
-		}()
+	listeners, err := bindAll(cfg, a, &ready)
+	if err != nil {
+		return err
 	}
-	if cfg.Proxy.Listen != "" {
-		s := &http.Server{Addr: cfg.Proxy.Listen, Handler: a.ProxyHandler(), ReadHeaderTimeout: 10 * time.Second}
-		servers = append(servers, s)
-		go func() { log.Printf("injecting proxy listening on %s", s.Addr); errc <- s.ListenAndServe() }()
+	errc := make(chan error, len(listeners))
+	for _, l := range listeners {
+		go func() { errc <- l.serve() }()
 	}
-	if cfg.Admin.Listen != "" {
-		ad := &admin.Server{App: a}
-		s := &http.Server{Addr: cfg.Admin.Listen, Handler: ad.Routes(), ReadHeaderTimeout: 10 * time.Second}
-		servers = append(servers, s)
-		go func() {
-			if cfg.Admin.Insecure {
-				log.Printf("WARNING: admin console on plain HTTP %s (lab use only)", s.Addr)
-				errc <- s.ListenAndServe()
-				return
-			}
-			log.Printf("admin console listening on https://%s", s.Addr)
-			errc <- s.ListenAndServeTLS(cfg.Admin.CertFile, cfg.Admin.KeyFile)
-		}()
-	}
-	if len(servers) == 0 {
-		return fmt.Errorf("nothing to run: set ccp.listen, proxy.listen and/or admin.listen")
+	if len(listeners) == 0 {
+		return fmt.Errorf("nothing to run: set ccp.listen, proxy.listen, admin.listen and/or ops.listen")
 	}
 	watchReload(ctx, a) // SIGHUP reloads the config on Linux/macOS
+	if d, set, _ := config.ParseCacheDuration(cfg.WatchConfig); set && d > 0 {
+		a.WatchConfig(ctx, d) // picks up Kubernetes ConfigMap updates
+		log.Printf("watching the configuration for changes every %s", d)
+	}
+	ready.Store(true)
 
 	var runErr error
 	select {
@@ -113,10 +104,111 @@ func run(ctx context.Context, cfgPath string) error {
 		}
 	case <-ctx.Done():
 	}
+	ready.Store(false)
+	if d, set, _ := config.ParseCacheDuration(cfg.ShutdownDelay); set && d > 0 && runErr == nil {
+		log.Printf("stopping: reporting not ready and draining for %s before closing listeners", d)
+		time.Sleep(d)
+	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	for _, s := range servers {
-		_ = s.Shutdown(shutdown)
+	for _, l := range listeners { // the ops listener is last so probes keep answering while we drain
+		_ = l.srv.Shutdown(shutdown)
 	}
 	return runErr
+}
+
+// bindAll opens every configured port before serving anything, so a port conflict or bad
+// address is a clear startup error rather than a failure in a background goroutine.
+func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, error) {
+	var out []listener
+	closeAll := func() {
+		for _, l := range out {
+			_ = l.ln.Close()
+		}
+	}
+	add := func(name, addr string, h http.Handler, tlsCfg *tls.Config, cert, key string) error {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			closeAll()
+			return fmt.Errorf("cannot start the %s on %s: %w", name, addr, err)
+		}
+		srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, TLSConfig: tlsCfg}
+		l := listener{name: name, ln: ln, srv: srv}
+		if cert != "" {
+			l.serve = func() error { log.Printf("%s listening on https://%s", name, addr); return srv.ServeTLS(ln, cert, key) }
+		} else {
+			l.serve = func() error { log.Printf("%s listening on http://%s", name, addr); return srv.Serve(ln) }
+		}
+		out = append(out, l)
+		return nil
+	}
+
+	if cfg.CCP.Listen != "" {
+		var tc *tls.Config
+		cert, key := cfg.CCP.CertFile, cfg.CCP.KeyFile
+		if cfg.CCP.Insecure {
+			log.Printf("WARNING: CCP endpoint on plain HTTP %s (lab use only)", cfg.CCP.Listen)
+			cert, key = "", ""
+		} else {
+			tc = &tls.Config{MinVersion: tls.VersionTLS12}
+			if cfg.CCP.ClientCA != "" {
+				pem, err := os.ReadFile(cfg.CCP.ClientCA)
+				if err != nil {
+					return nil, err
+				}
+				pool := x509.NewCertPool()
+				pool.AppendCertsFromPEM(pem)
+				tc.ClientCAs, tc.ClientAuth = pool, tls.VerifyClientCertIfGiven
+			}
+		}
+		if err := add("CCP endpoint", cfg.CCP.Listen, a.CCPHandler(), tc, cert, key); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.Proxy.Listen != "" {
+		if err := add("injecting proxy", cfg.Proxy.Listen, a.ProxyHandler(), nil, "", ""); err != nil {
+			closeAll()
+			return nil, err
+		}
+	}
+	if cfg.Admin.Listen != "" {
+		cert, key := cfg.Admin.CertFile, cfg.Admin.KeyFile
+		if cfg.Admin.Insecure {
+			log.Printf("WARNING: admin console on plain HTTP %s (lab use only)", cfg.Admin.Listen)
+			cert, key = "", ""
+		}
+		if err := add("admin console", cfg.Admin.Listen, (&admin.Server{App: a}).Routes(), nil, cert, key); err != nil {
+			closeAll()
+			return nil, err
+		}
+	}
+	if cfg.Ops.Listen != "" {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+		mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+			if ready.Load() {
+				_, _ = w.Write([]byte("ready"))
+				return
+			}
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+		})
+		mux.Handle("/metrics", metrics.Default.Handler())
+		if err := add("operations endpoint", cfg.Ops.Listen, mux, nil, "", ""); err != nil {
+			closeAll()
+			return nil, err
+		}
+	}
+	// ops (when present) was added last, so it is shut down last.
+	return out, nil
+}
+
+// recordRequest turns audit events into request metrics. Labels are limited to bounded,
+// configured names; no caller identity or secret is ever a label.
+func recordRequest(e audit.Event) {
+	switch e.Kind {
+	case "proxy":
+		metrics.Default.Inc("ccgateway_requests_total", "kind", "proxy", "outcome", e.Outcome, "connector", e.Connector)
+	case "ccp":
+		metrics.Default.Inc("ccgateway_requests_total", "kind", "ccp", "outcome", e.Outcome)
+	}
 }

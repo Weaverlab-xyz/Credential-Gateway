@@ -1,7 +1,15 @@
 # Credential Gateway example configuration.
 # Secrets never go inline in real deployments: use *_env or *_file keys.
 
-audit_file: ./audit.jsonl          # hash-chained; verify with: ccgateway -verify-audit audit.jsonl
+# --- Running several instances (see docs/operations.md) ---
+# fleet_size: 6              # instances sharing the Safes' rate budget (use the MAXIMUM if you autoscale)
+# log_format: json           # one JSON object per line, for log collectors
+# shutdown_delay: 5s         # keep serving but report not-ready for this long before closing
+# watch_config: 10s          # re-read this file (and connectors/) when it changes
+# ops:
+#   listen: ":8081"          # /healthz /readyz /metrics: keep on a pod or admin network
+
+audit_file: ./audit.jsonl    # or: stdout (JSON lines, for a container)          # hash-chained; verify with: ccgateway -verify-audit audit.jsonl
 connectors_dir: ./connectors
 
 ccp:                               # CCP-compatible REST endpoint (omit listen to disable)
