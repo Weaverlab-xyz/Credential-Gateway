@@ -35,6 +35,10 @@ type tunnelRig struct {
 }
 
 func newTunnelRig(t *testing.T, withCA bool, callerCIDR string) *tunnelRig {
+	return newTunnelRigFor(t, withCA, config.Caller{Name: "app", CIDRs: []string{callerCIDR}})
+}
+
+func newTunnelRigFor(t *testing.T, withCA bool, caller config.Caller) *tunnelRig {
 	t.Helper()
 	v := mockSafe()
 	t.Cleanup(v.Close)
@@ -50,7 +54,7 @@ func newTunnelRig(t *testing.T, withCA bool, callerCIDR string) *tunnelRig {
 	os.WriteFile(filepath.Join(dir, "key.yaml"), []byte("name: key\nmatch: {host: "+r.host+", path_prefix: /key}\nprovider: wlc\nref: {path: prod/token}\ninject: {type: header, header: X-Api-Key}\ncallers: [app]\n"), 0o600)
 
 	cfg := &config.Config{
-		Callers:   []config.Caller{{Name: "app", CIDRs: []string{callerCIDR}}},
+		Callers:   []config.Caller{caller},
 		Providers: []config.ProviderConfig{{Name: "wlc", Type: "workloadcreds"}},
 	}
 	if err := cfg.Validate(); err != nil {

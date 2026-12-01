@@ -39,9 +39,31 @@ type Handler struct {
 	Policies map[string]broker.Policy
 	// Transport is used for upstream calls; nil gives a verifying default.
 	Transport http.RoundTripper
+	// Identity decides which callers a request belongs to. nil = built from Cfg.
+	Identity *identity.Matcher
 
 	once   sync.Once
 	shared *http.Transport
+
+	idOnce sync.Once
+	id     *identity.Matcher
+}
+
+func (h *Handler) matcher() *identity.Matcher {
+	if h.Identity != nil {
+		return h.Identity
+	}
+	h.idOnce.Do(func() { h.id = identity.NewMatcher(h.Cfg, nil) })
+	return h.id
+}
+
+// callersOf is who this request belongs to. Inside a CONNECT tunnel that is who the tunnel was
+// opened as: clients send their proxy credentials on the CONNECT, not again inside it.
+func (h *Handler) callersOf(r *http.Request) []string {
+	if matched, ok := identity.Remembered(r.Context()); ok {
+		return matched
+	}
+	return h.matcher().Match(r, "", identity.Proxy)
 }
 
 var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
@@ -92,7 +114,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Connector, ev.Provider = c.Name, c.Provider
-	caller, ok := identity.Allowed(identity.Match(h.Cfg.Callers, r, ""), c.Callers)
+	caller, ok := identity.Allowed(h.callersOf(r), c.Callers)
 	if !ok {
 		ev.Outcome, ev.Detail = "denied", "caller not permitted"
 		h.Audit.Log(ev)
@@ -195,7 +217,7 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 	// Only tunnel to a host that has a connector this caller may use. Unknown
 	// host and unauthorized caller get the same answer.
 	caller, ok := "", false
-	matched := identity.Match(h.Cfg.Callers, r, "")
+	matched := h.callersOf(r)
 	for _, c := range h.Connectors.All() {
 		if c.Match.Host != key {
 			continue
@@ -244,7 +266,7 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, ir *http.Request) {
 			// The tunnel's host is authoritative: ignore whatever Host the client sends.
 			ir.URL.Scheme, ir.URL.Host, ir.Host = "https", key, key
-			h.forward(w, ir)
+			h.forward(w, ir.WithContext(identity.WithMatched(ir.Context(), matched)))
 		}),
 	}
 	inner.Serve(newOneShot(tc)) // returns once the client closes the tunnel

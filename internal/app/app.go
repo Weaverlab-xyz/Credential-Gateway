@@ -4,6 +4,7 @@ package app
 
 import (
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/ccp"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/identity"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
@@ -104,11 +106,12 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 		}
 		acctPol[ccp.AccountKey(a.Safe, a.Object)] = pol
 	}
+	ident := identity.NewMatcher(cfg, log.Printf)
 	return &State{
 		Limiters: limiters,
 		Cfg:      cfg, Broker: br, Conns: conns,
-		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al, Policies: acctPol}).Routes(),
-		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca, Policies: connPol},
+		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al, Policies: acctPol, Identity: ident}).Routes(),
+		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca, Policies: connPol, Identity: ident},
 	}, nil
 }
 

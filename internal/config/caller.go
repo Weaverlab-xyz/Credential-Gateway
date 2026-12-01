@@ -1,0 +1,127 @@
+package config
+
+import (
+	"fmt"
+	"net"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+
+// Caller identifies an application. A request matches only when EVERY identifier set on the
+// caller matches (AND), so a weak identifier such as an AppID (a label) can be hardened by adding
+// a network range, a client certificate, or a token.
+type Caller struct {
+	Name   string   `yaml:"name"`
+	CertCN string   `yaml:"cert_cn,omitempty"`
+	AppID  string   `yaml:"app_id,omitempty"`
+	CIDRs  []string `yaml:"cidrs,omitempty"`
+
+	// Client certificate identity (needs mutual TLS on the CCP endpoint). Any entry of a list
+	// may match; separate fields all have to.
+	CertDNS       []string `yaml:"cert_dns,omitempty"`        // a DNS name in the certificate's SAN
+	CertURI       []string `yaml:"cert_uri,omitempty"`        // a URI in the SAN, e.g. a SPIFFE ID
+	CertURIPrefix []string `yaml:"cert_uri_prefix,omitempty"` // a URI prefix ending in "/", e.g. spiffe://example.org/ns/billing/
+
+	// A shared secret the application sends as a Bearer token (CCP: Authorization header; proxy:
+	// Proxy-Authorization, Bearer or Basic password). Referenced by env var or file, never stored
+	// here. A file may hold several tokens, one per line, so a secret can be rotated without downtime.
+	TokenEnv  string `yaml:"token_env,omitempty"`
+	TokenFile string `yaml:"token_file,omitempty"`
+
+	// JWT accepts a signed identity token from an OIDC issuer: a Kubernetes service-account token,
+	// a cloud VM or container identity token, a CI job token, a SPIFFE JWT-SVID.
+	JWT *JWTMatch `yaml:"jwt,omitempty"`
+
+	nets []*net.IPNet
+}
+
+func (c *Caller) Nets() []*net.IPNet { return c.nets }
+
+// JWTMatch describes the identity tokens a caller may present.
+type JWTMatch struct {
+	Issuer   string `yaml:"issuer"`   // must equal the token's iss
+	Audience string `yaml:"audience"` // must be in the token's aud: the value the workload asked for
+	// Where the issuer's signing keys come from. Default: the issuer's OIDC discovery document.
+	JWKSURL  string `yaml:"jwks_url,omitempty"`  // fetch the key set from here instead
+	JWKSFile string `yaml:"jwks_file,omitempty"` // or read it from a file (private clusters)
+	CAFile   string `yaml:"ca_file,omitempty"`   // CA that signed the issuer's TLS certificate
+
+	// At least one of these is required, otherwise every token the issuer signs would match.
+	Subject       []string          `yaml:"subject,omitempty"`        // exact sub
+	SubjectPrefix []string          `yaml:"subject_prefix,omitempty"` // sub prefix
+	Claims        map[string]string `yaml:"claims,omitempty"`         // other string claims that must equal
+}
+
+// parseNetOrIP accepts "10.0.0.0/8" or a single address.
+func parseNetOrIP(s string) (*net.IPNet, error) {
+	if _, n, err := net.ParseCIDR(s); err == nil {
+		return n, nil
+	}
+	ip := net.ParseIP(s)
+	if ip == nil {
+		return nil, fmt.Errorf("%q is not an address or CIDR", s)
+	}
+	bits := 128
+	if ip4 := ip.To4(); ip4 != nil {
+		ip, bits = ip4, 32
+	}
+	return &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)}, nil
+}
+
+func (c *Caller) validate() error {
+	hasCert := c.CertCN != "" || len(c.CertDNS) > 0 || len(c.CertURI) > 0 || len(c.CertURIPrefix) > 0
+	if !hasCert && c.AppID == "" && len(c.CIDRs) == 0 && c.TokenEnv == "" && c.TokenFile == "" && c.JWT == nil {
+		return fmt.Errorf("caller %q needs at least one identifier: cidrs, cert_cn / cert_dns / cert_uri / cert_uri_prefix, token_env / token_file, jwt, or app_id", c.Name)
+	}
+	for _, p := range c.CertURIPrefix {
+		if !strings.HasSuffix(p, "/") || !strings.Contains(p, "://") {
+			return fmt.Errorf("caller %q: cert_uri_prefix %q must be a URI ending in a slash (so spiffe://x/ns/a/ cannot match spiffe://x/ns/ab)", c.Name, p)
+		}
+	}
+	if c.TokenEnv != "" && !envName.MatchString(c.TokenEnv) {
+		return fmt.Errorf("caller %q: token_env must be the NAME of an environment variable (like BILLING_TOKEN), never the token itself. Generate a token with: ccgateway gen-token", c.Name)
+	}
+	if c.TokenEnv != "" && c.TokenFile != "" {
+		return fmt.Errorf("caller %q: use token_env or token_file, not both", c.Name)
+	}
+	if c.JWT != nil {
+		return c.JWT.validate(c.Name)
+	}
+	return nil
+}
+
+func isLoopbackHost(h string) bool { return h == "localhost" || h == "127.0.0.1" || h == "::1" }
+
+// httpsOrLoopback reports whether u is https, or http to the local machine (for tests and labs).
+func httpsOrLoopback(u *url.URL) bool {
+	return u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname()))
+}
+
+func (j *JWTMatch) validate(caller string) error {
+	if j.Issuer == "" || j.Audience == "" {
+		return fmt.Errorf("caller %q: jwt needs issuer and audience", caller)
+	}
+	u, err := url.Parse(j.Issuer)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("caller %q: jwt.issuer is not a valid URL", caller)
+	}
+	if !httpsOrLoopback(u) {
+		return fmt.Errorf("caller %q: jwt.issuer must be https", caller)
+	}
+	if j.JWKSURL != "" && j.JWKSFile != "" {
+		return fmt.Errorf("caller %q: use jwt.jwks_url or jwt.jwks_file, not both", caller)
+	}
+	if j.JWKSURL != "" {
+		ju, err := url.Parse(j.JWKSURL)
+		if err != nil || ju.Host == "" || !httpsOrLoopback(ju) {
+			return fmt.Errorf("caller %q: jwt.jwks_url must be https", caller)
+		}
+	}
+	if len(j.Subject) == 0 && len(j.SubjectPrefix) == 0 && len(j.Claims) == 0 {
+		return fmt.Errorf("caller %q: jwt needs subject, subject_prefix or claims: otherwise every token from this issuer would be accepted", caller)
+	}
+	return nil
+}

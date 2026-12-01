@@ -1,0 +1,61 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+func validate(c Config) error { return c.Validate() }
+
+func TestCallerIdentifierRules(t *testing.T) {
+	jwt := func(m JWTMatch) *JWTMatch { return &m }
+	cases := []struct {
+		name    string
+		caller  Caller
+		wantErr string
+	}{
+		{"cidr", Caller{Name: "a", CIDRs: []string{"10.0.0.0/8"}}, ""},
+		{"san dns", Caller{Name: "a", CertDNS: []string{"x.example.com"}}, ""},
+		{"token env", Caller{Name: "a", TokenEnv: "BILLING_TOKEN"}, ""},
+		{"token file", Caller{Name: "a", TokenFile: "/run/secrets/t"}, ""},
+		{"nothing", Caller{Name: "a"}, "at least one identifier"},
+		{"token value pasted as the env name", Caller{Name: "a", TokenEnv: "s3cr3t-value-0123456789abcdef"}, "NAME of an environment variable"},
+		{"both token sources", Caller{Name: "a", TokenEnv: "T", TokenFile: "/f"}, "not both"},
+		{"uri prefix without slash", Caller{Name: "a", CertURIPrefix: []string{"spiffe://x/ns/a"}}, "ending in a slash"},
+		{"uri prefix", Caller{Name: "a", CertURIPrefix: []string{"spiffe://x/ns/a/"}}, ""},
+		{"jwt ok", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Audience: "gw", SubjectPrefix: []string{"system:serviceaccount:a:"}})}, ""},
+		{"jwt accepts everyone", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Audience: "gw"})}, "otherwise every token"},
+		{"jwt no audience", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Subject: []string{"x"}})}, "issuer and audience"},
+		{"jwt http issuer", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "http://oidc.example", Audience: "gw", Subject: []string{"x"}})}, "must be https"},
+		{"jwt loopback http issuer (tests)", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "http://127.0.0.1:9", Audience: "gw", Subject: []string{"x"}})}, ""},
+		{"jwt both key sources", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://o.example", Audience: "gw", Subject: []string{"x"}, JWKSURL: "https://o.example/k", JWKSFile: "/k"})}, "not both"},
+		{"jwt http key url", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://o.example", Audience: "gw", Subject: []string{"x"}, JWKSURL: "http://o.example/k"})}, "jwks_url must be https"},
+	}
+	for _, tc := range cases {
+		err := validate(Config{Callers: []Caller{tc.caller}})
+		switch {
+		case tc.wantErr == "" && err != nil:
+			t.Fatalf("%s: unexpected error %v", tc.name, err)
+		case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+			t.Fatalf("%s: error %v, want it to mention %q", tc.name, err, tc.wantErr)
+		}
+	}
+}
+
+func TestTrustedProxiesAndProxyProtocol(t *testing.T) {
+	ok := Config{TrustedProxies: []string{"10.0.0.0/8", "203.0.113.7", "2001:db8::1"}}
+	if err := ok.Validate(); err != nil || len(ok.TrustedNets()) != 3 {
+		t.Fatalf("valid trusted proxies: %v (%d nets)", err, len(ok.TrustedNets()))
+	}
+	if err := (&Config{TrustedProxies: []string{"not-an-ip"}}).Validate(); err == nil {
+		t.Fatal("a bad trusted proxy must be rejected")
+	}
+	c := Config{CCP: CCPConfig{ProxyProtocol: true}}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "trusted_proxies") {
+		t.Fatalf("proxy_protocol without trusted_proxies must be refused, got %v", err)
+	}
+	c = Config{Proxy: ProxyConfig{ProxyProtocol: true}, TrustedProxies: []string{"10.0.0.0/8"}}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("proxy_protocol with trusted_proxies: %v", err)
+	}
+}
