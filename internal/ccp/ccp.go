@@ -32,6 +32,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/limits"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/reqid"
 )
 
 // Gateway error codes returned in ErrorCode.
@@ -142,7 +143,16 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	appID := q.Get("AppID")
-	ev := audit.Event{Kind: "ccp", Ref: map[string]string{"app_id": appID}}
+	start := time.Now()
+	rid := reqid.ID(r)
+	_, traceID := reqid.Trace(r.Header.Get("Traceparent"))
+	w.Header().Set(reqid.Header, rid)
+	ev := audit.Event{Kind: "ccp", RequestID: rid, TraceID: traceID, Ref: map[string]string{"app_id": appID}}
+	metrics.Default.AddGauge("ccgateway_inflight_requests", 1, "endpoint", "ccp")
+	defer func() {
+		metrics.Default.AddGauge("ccgateway_inflight_requests", -1, "endpoint", "ccp")
+		metrics.Default.Observe("ccgateway_request_duration_seconds", time.Since(start).Seconds(), "endpoint", "ccp")
+	}()
 
 	lk, err := parseLookup(q)
 	if err != nil {

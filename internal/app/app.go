@@ -263,7 +263,10 @@ func wrapSafe(p provider.Provider, pc config.ProviderConfig, fleetSize int) *saf
 // RegisterMetrics exposes the gateway's counters and gauges on r. They read the current state
 // at scrape time, so they stay correct across config reloads.
 func (a *App) RegisterMetrics(r *metrics.Registry) {
-	r.Describe("ccgateway_requests_total", "Requests handled by the proxy and CCP endpoint, by outcome.")
+	r.Describe("ccgateway_requests_total", "Requests handled by the proxy and CCP endpoint, by outcome, connector and caller name.")
+	r.Describe("ccgateway_upstream_responses_total", "Responses from destinations, by connector and status class (2xx, 4xx, 5xx).")
+	r.DescribeHistogram("ccgateway_request_duration_seconds", "Time to serve a request, from arrival to the last byte, by endpoint and connector.")
+	r.DescribeGauge("ccgateway_inflight_requests", "Requests being served right now, by endpoint.")
 	r.Describe("ccgateway_limited_total", "Requests refused by a gateway limit (not the Safe's), by endpoint, connector and reason: rate, caller_rate, concurrency, body_size.")
 	r.Describe("ccgateway_config_loads_total", "Configuration loads, by result.")
 	r.Describe("ccgateway_safe_limiter_events_total", "Rate-limit protection events per Safe: waited, throttled, upstream_429.")

@@ -24,8 +24,13 @@ type Event struct {
 	Ref       map[string]string `json:"ref,omitempty"`
 	Connector string            `json:"connector,omitempty"`
 	Detail    string            `json:"detail,omitempty"`
-	Prev      string            `json:"prev"`
-	Hash      string            `json:"hash"`
+	// RequestID is the X-Request-Id of the request (the caller's, or one the gateway made) and
+	// TraceID the W3C trace id, so an entry can be matched to the application's and the
+	// destination's own logs.
+	RequestID string `json:"request_id,omitempty"`
+	TraceID   string `json:"trace_id,omitempty"`
+	Prev      string `json:"prev"`
+	Hash      string `json:"hash"`
 }
 
 type Logger struct {
