@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
@@ -41,10 +42,33 @@ type Caller struct {
 	// (for example azp, an agent id, a run id). Only claims listed here are logged.
 	AuditClaims []string `yaml:"audit_claims,omitempty"`
 
-	nets []*net.IPNet
+	// Disabled suspends the caller: it stops matching at once (the kill switch). NotBefore and
+	// Expires (RFC 3339, e.g. 2026-12-31T17:00:00Z) time-box the caller: access starts and ends by
+	// itself, so a grant given to an agent for a job cannot outlive the job.
+	Disabled  bool   `yaml:"disabled,omitempty"`
+	NotBefore string `yaml:"not_before,omitempty"`
+	Expires   string `yaml:"expires,omitempty"`
+
+	nets      []*net.IPNet
+	notBefore time.Time
+	expires   time.Time
 }
 
 func (c *Caller) Nets() []*net.IPNet { return c.nets }
+
+// Inactive says why the caller cannot be used right now ("", when it can): disabled, not yet
+// valid, or expired.
+func (c *Caller) Inactive(now time.Time) string {
+	switch {
+	case c.Disabled:
+		return "disabled"
+	case !c.notBefore.IsZero() && now.Before(c.notBefore):
+		return "not valid yet"
+	case !c.expires.IsZero() && !now.Before(c.expires):
+		return "expired"
+	}
+	return ""
+}
 
 // JWTMatch describes the identity tokens a caller may present.
 type JWTMatch struct {
@@ -92,6 +116,23 @@ func (c *Caller) validate() error {
 	}
 	if c.TokenEnv != "" && c.TokenFile != "" {
 		return fmt.Errorf("caller %q: use token_env or token_file, not both", c.Name)
+	}
+	for _, t := range []struct {
+		name, val string
+		dst       *time.Time
+	}{{"not_before", c.NotBefore, &c.notBefore}, {"expires", c.Expires, &c.expires}} {
+		*t.dst = time.Time{}
+		if t.val == "" {
+			continue
+		}
+		v, err := time.Parse(time.RFC3339, t.val)
+		if err != nil {
+			return fmt.Errorf("caller %q: %s must be an RFC 3339 time like 2026-12-31T17:00:00Z", c.Name, t.name)
+		}
+		*t.dst = v
+	}
+	if !c.notBefore.IsZero() && !c.expires.IsZero() && !c.expires.After(c.notBefore) {
+		return fmt.Errorf("caller %q: expires must be after not_before", c.Name)
 	}
 	if len(c.AuditClaims) > 0 && c.JWT == nil {
 		return fmt.Errorf("caller %q: audit_claims needs jwt: claims come from a verified identity token", c.Name)

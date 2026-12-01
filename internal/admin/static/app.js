@@ -323,6 +323,11 @@ function callersView() {
       return h('div', { class: 'card' },
         h('div', { class: 'row' }, field('Name', nm), h('button', { class: 'btn danger fit', 'data-write': true, onclick: () => { S.callers.splice(i, 1); draw(); } }, 'Remove')),
         h('p', { class: 'sub' }, 'Every identifier you fill in must match. Leave the sections you do not need empty.'),
+        h('h3', {}, 'Access window and kill switch'),
+        (() => { const cb = h('input', { type: 'checkbox', style: 'width:auto' }); cb.checked = !!c.disabled; cb.addEventListener('change', () => { if (cb.checked) c.disabled = true; else delete c.disabled; });
+          return h('label', {}, h('span', {}, cb, ' Suspended: this caller is refused at once (save to apply)')); })(),
+        field('Valid from (optional)', text('not_before', '2026-12-01T09:00:00Z'), 'RFC 3339 time. Before it, the caller is refused.'),
+        field('Expires (optional)', text('expires', '2026-12-01T17:00:00Z'), 'RFC 3339 time. From it on, the caller is refused: a grant given to an agent for a job ends with the job.'),
         h('h3', {}, 'Network'),
         field('Source CIDRs', list('cidrs', '10.0.0.0/24\n10.1.0.5/32'), 'The client address. Behind a load balancer this is the balancer unless it is listed in trusted_proxies in config.yaml (see the caller identity guide).'),
         h('h3', {}, 'Client certificate (mutual TLS, CCP endpoint)'),

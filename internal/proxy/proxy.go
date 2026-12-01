@@ -184,9 +184,13 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Connector, ev.Provider = c.Name, c.Provider
-	picked, ok := identity.Pick(h.callersOf(r), c.Callers)
+	matchedHere := h.callersOf(r)
+	picked, ok := identity.Pick(matchedHere, c.Callers)
 	if !ok {
 		ev.Outcome, ev.Detail = "denied", "caller not permitted"
+		if n, why, blocked := identity.Blocked(matchedHere, c.Callers); blocked {
+			ev.Detail = "caller " + n + " is " + why // for the audit log only: the client gets the same 403
+		}
 		h.Audit.Log(ev)
 		deny(w, http.StatusForbidden, "no connector permits this destination")
 		return
@@ -348,6 +352,15 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		ev.Outcome, ev.Detail = "denied", "no connector for host or caller not permitted"
+		for _, c := range h.Connectors.All() {
+			if c.Match.Host != key {
+				continue
+			}
+			if n, why, blocked := identity.Blocked(matched, c.Callers); blocked {
+				ev.Detail = "caller " + n + " is " + why
+				break
+			}
+		}
 		h.Audit.Log(ev)
 		deny(w, http.StatusForbidden, "no connector permits this destination")
 		return

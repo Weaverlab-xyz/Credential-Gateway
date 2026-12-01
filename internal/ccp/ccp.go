@@ -207,6 +207,11 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	}
 	if !allowed {
 		ev.Outcome, ev.Detail = "denied", "unknown account or caller not permitted"
+		if acct != nil {
+			if n, why, ok := identity.Blocked(matched, acct.Callers); ok {
+				ev.Detail = "caller " + n + " is " + why // for the audit log only: the client gets the same 403
+			}
+		}
 		h.Audit.Log(ev)
 		fail(w, http.StatusForbidden, CodeDenied, "Account not found or access denied")
 		return

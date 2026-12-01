@@ -97,6 +97,27 @@ volumes:
 
 If the issuer is not public (a private or on-premises cluster), export its keys with `kubectl get --raw /openid/v1/jwks`, mount the result, and set `jwks_file`.
 
+## Time-boxed access and the kill switch
+
+Give an agent or a job access for as long as it needs and no longer, and be able to cut it off at once.
+
+```yaml
+callers:
+  - name: nightly-reconcile-agent
+    jwt: {issuer: https://oidc.eks.example.com/id/ABC123, audience: ccgateway, subject: [system:serviceaccount:agents:reconcile]}
+    not_before: "2026-12-01T22:00:00Z"
+    expires: "2026-12-02T02:00:00Z"      # access ends by itself at this time
+  - name: partner-sync
+    cidrs: ["10.4.0.0/16"]
+    disabled: true                        # suspended: refused at once
+```
+
+- `not_before` and `expires` are RFC 3339 times (with `Z` or an offset). Outside the window the caller does not match: the client gets the same `403` as for any refusal, and the audit log says `caller <name> is not valid yet`, `expired` or `disabled`.
+- `disabled: true` is the kill switch. It applies on the next request after the configuration reloads.
+- **How to apply it:** in the console, tick **Suspended** and save (immediate on that instance). With a file, edit it (it reloads with `watch_config`, or send `SIGHUP`). In Kubernetes, change the chart values or the ConfigMap; the pods pick it up within about a minute (`watch_config`) and each instance applies it independently. For a fleet, GitOps or the ConfigMap is the one place to do it.
+- **What it does not do:** it stops *new* requests. It does not take back a credential already handed to the caller, and it does not end a lease that was already issued; short-lived credentials (a token with a short expiry, a dynamic secret with a short lease) are the way to limit that, and a rotated Safe secret ends the rest.
+- Clocks matter: keep instances on NTP, since each one compares the times against its own clock.
+
 ## Who is the agent? Attribution in the audit log
 
 A caller name such as `billing-pods` says which group of workloads called. For agents and other non-human identities you usually need more: *which* agent, in *which* run. Every audit entry therefore carries two clearly separated things.

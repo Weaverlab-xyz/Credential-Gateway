@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 )
@@ -43,6 +44,15 @@ type Matcher struct {
 	trusted  []*net.IPNet
 	verifier map[string]*jwtVerifier
 	log      func(format string, args ...any)
+	// Now is the clock for time-boxed callers; nil means time.Now (tests set it).
+	Now func() time.Time
+}
+
+func (m *Matcher) now() time.Time {
+	if m.Now != nil {
+		return m.Now()
+	}
+	return time.Now()
 }
 
 // NewMatcher builds the matcher for a validated config.
@@ -74,25 +84,33 @@ type Actor struct {
 	Claims  map[string]string `json:"claims,omitempty"`  // only the claims the caller lists in audit_claims
 }
 
-// Result is a caller that matched a request, with the actor behind it.
+// Result is a caller that matched a request, with the actor behind it. Inactive is set when the
+// caller matched but is suspended, not yet valid or expired: it is kept so the audit log can say
+// why a request was refused, but it never grants access.
 type Result struct {
-	Name  string
-	Actor Actor
+	Name     string
+	Actor    Actor
+	Inactive string
 }
 
-// Names lists the matched callers' names.
+// Names lists the names of the matched callers that are active.
 func Names(rs []Result) []string {
-	out := make([]string, len(rs))
-	for i, r := range rs {
-		out[i] = r.Name
+	out := make([]string, 0, len(rs))
+	for _, r := range rs {
+		if r.Inactive == "" {
+			out = append(out, r.Name)
+		}
 	}
 	return out
 }
 
-// Pick returns the first matched caller that is in the allowed list. An empty allowed list means
-// nobody (default deny).
+// Pick returns the first active matched caller that is in the allowed list. An empty allowed list
+// means nobody (default deny).
 func Pick(matched []Result, allowed []string) (Result, bool) {
 	for _, m := range matched {
+		if m.Inactive != "" {
+			continue
+		}
 		for _, a := range allowed {
 			if m.Name == a {
 				return m, true
@@ -100,6 +118,22 @@ func Pick(matched []Result, allowed []string) (Result, bool) {
 		}
 	}
 	return Result{}, false
+}
+
+// Blocked finds a caller that matched and is allowed here but is suspended or out of its time box.
+// The gateway answers the client exactly as for any other refusal; this is for the audit log.
+func Blocked(matched []Result, allowed []string) (name, why string, ok bool) {
+	for _, m := range matched {
+		if m.Inactive == "" {
+			continue
+		}
+		for _, a := range allowed {
+			if m.Name == a {
+				return m.Name, m.Inactive, true
+			}
+		}
+	}
+	return "", "", false
 }
 
 // WithMatched remembers who a connection was identified as, so requests carried inside a CONNECT
@@ -138,7 +172,7 @@ func (m *Matcher) Identify(r *http.Request, appID string, kind Kind) []Result {
 	var out []Result
 	for i := range m.callers {
 		if actor, ok := m.matches(&m.callers[i], p, appID); ok {
-			out = append(out, Result{Name: m.callers[i].Name, Actor: actor})
+			out = append(out, Result{Name: m.callers[i].Name, Actor: actor, Inactive: m.callers[i].Inactive(m.now())})
 		}
 	}
 	return out
