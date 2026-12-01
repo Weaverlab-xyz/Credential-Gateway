@@ -74,53 +74,51 @@ const defaultTTL = 5 * time.Minute
 // Token returns a valid access token, exchanging credentials if there is none cached.
 func (e *Exchanger) Token(ctx context.Context, hc *http.Client, p Params) (string, error) {
 	key := cacheKey(p)
-	for {
-		e.mu.Lock()
-		if en, ok := e.cache[key]; ok && e.now().Before(en.expires) {
-			e.mu.Unlock()
-			return en.token, nil
-		}
-		if c, ok := e.flight[key]; ok { // someone is already exchanging: wait for them
-			e.mu.Unlock()
-			select {
-			case <-c.done:
-				if c.err != nil {
-					return "", c.err
-				}
-				return c.token, nil
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
-		}
-		c := &call{done: make(chan struct{})}
-		if e.flight == nil {
-			e.flight = map[string]*call{}
-		}
-		e.flight[key] = c
+	e.mu.Lock()
+	if en, ok := e.cache[key]; ok && e.now().Before(en.expires) {
 		e.mu.Unlock()
-
-		// The exchange is not tied to this one request's context: a caller that gives up must not
-		// fail the others waiting on the same exchange.
-		xctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		tok, ttl, err := exchange(xctx, hc, p)
-		cancel()
-
-		e.mu.Lock()
-		delete(e.flight, key)
-		if err == nil {
-			if e.cache == nil {
-				e.cache = map[string]entry{}
-			}
-			if len(e.cache) > 256 { // bounded: one entry per connector in practice
-				e.cache = map[string]entry{}
-			}
-			e.cache[key] = entry{token: tok, expires: e.now().Add(ttl - skew)}
-		}
-		c.token, c.err = tok, err
-		close(c.done)
-		e.mu.Unlock()
-		return tok, err
+		return en.token, nil
 	}
+	if c, ok := e.flight[key]; ok { // someone is already exchanging: wait for them
+		e.mu.Unlock()
+		select {
+		case <-c.done:
+			if c.err != nil {
+				return "", c.err
+			}
+			return c.token, nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	c := &call{done: make(chan struct{})}
+	if e.flight == nil {
+		e.flight = map[string]*call{}
+	}
+	e.flight[key] = c
+	e.mu.Unlock()
+
+	// The exchange is not tied to this one request's context: a caller that gives up must not
+	// fail the others waiting on the same exchange.
+	xctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	tok, ttl, err := exchange(xctx, hc, p)
+	cancel()
+
+	e.mu.Lock()
+	delete(e.flight, key)
+	if err == nil {
+		if e.cache == nil {
+			e.cache = map[string]entry{}
+		}
+		if len(e.cache) > 256 { // bounded: one entry per connector in practice
+			e.cache = map[string]entry{}
+		}
+		e.cache[key] = entry{token: tok, expires: e.now().Add(ttl - skew)}
+	}
+	c.token, c.err = tok, err
+	close(c.done)
+	e.mu.Unlock()
+	return tok, err
 }
 
 // Forget drops every cached token (for example after the Safe's secret changed).

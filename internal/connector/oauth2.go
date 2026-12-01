@@ -24,7 +24,7 @@ func (c *Connector) validateOAuth2() error {
 		return fmt.Errorf("connector %s: token_url is not a valid URL", c.Name)
 	}
 	loopback := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"
-	if u.Scheme != "https" && !(u.Scheme == "http" && loopback) {
+	if secure := u.Scheme == "https" || (u.Scheme == "http" && loopback); !secure {
 		return fmt.Errorf("connector %s: token_url must be https (the client secret is sent to it)", c.Name)
 	}
 	if u.User != nil {

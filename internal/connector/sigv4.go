@@ -42,9 +42,9 @@ func (c *Connector) signAWS(r *http.Request, fields map[string]string, now time.
 		}
 		return ""
 	}
-	accessKey := get(in.AccessKeyField, "access_key_id", "username")
-	secretKey := get(in.SecretKeyField, "secret_access_key", "password")
-	session := get(in.SessionTokenField, "session_token")
+	accessKey := get(in.AccessKeyField, "access_key_id", "accessKeyId", "AccessKeyId", "username")
+	secretKey := get(in.SecretKeyField, "secret_access_key", "secretAccessKey", "SecretAccessKey", "password")
+	session := get(in.SessionTokenField, "session_token", "sessionToken", "SessionToken")
 	if accessKey == "" || secretKey == "" {
 		return fmt.Errorf("secret has no access key id / secret access key fields")
 	}

@@ -162,7 +162,7 @@ Text and file values are only decrypted for the one exact secret you reference; 
 
 1. **Destination host** (and optional path prefix): the service the app calls, e.g. `api.example.com`, `/v1`.
 2. **Safe** and the **secret reference** (path, or system + account, or folder + title). Use **Test secret reference**; it confirms the secret exists and lists its *field names* (values are never shown).
-3. **How to inject**: Basic, Bearer, custom header, query parameter, or a header template (e.g. `Token {{.password}}`).
+3. **How to inject**: Basic, Bearer, custom header, query parameter, a header template (e.g. `Token {{.password}}`), an OAuth 2.0 client-credentials exchange, or AWS Signature Version 4 signing ([upstream-auth.md](upstream-auth.md)).
 4. **Allowed callers**: tick who may use it. Nobody is allowed by default.
    Optional per connector: HTTP methods, header rules and an egress guard ([routing-and-safety.md](routing-and-safety.md)), and request limits ([limits.md](limits.md)).
 5. Save. The page shows the exact `curl` an application would use.
@@ -177,8 +177,9 @@ a new one, and revokes outstanding leases on shutdown or config reload. Some lea
 revoked and simply expire.
 
 The credential's fields keep the names the safe returns (for example `accessKeyId`, `secretAccessKey`, `sessionToken`, `client_id`, `client_secret`),
-so inject them with a **header template**, e.g. `{{.client_secret}}`. The proxy cannot sign AWS (SigV4) requests, so AWS dynamic credentials are
-not useful for proxy injection yet.
+so inject them with a **header template**, e.g. `{{.client_secret}}`. For AWS dynamic credentials (`accessKeyId`, `secretAccessKey`,
+`sessionToken`) use the `aws_sigv4` inject type, which signs each request; for OAuth client credentials use `oauth2_client_credentials`
+(see [upstream-auth.md](upstream-auth.md)).
 
 ### HTTPS proxy settings (CONNECT interception)
 
