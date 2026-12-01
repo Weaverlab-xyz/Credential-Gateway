@@ -58,8 +58,8 @@ jobs:
           cluster_name: kind
       - name: Load images
         run: |
-          docker pull curlimages/curl:8.11.1
-          kind load docker-image ccgw:e2e ccgw-mocksafe:e2e curlimages/curl:8.11.1
+          # curlimages/curl is pulled by the cluster itself: importing a multi-arch image fails in kind
+          kind load docker-image ccgw:e2e ccgw-mocksafe:e2e
       - name: End-to-end
         run: deploy/helm/e2e/run.sh
       - name: Diagnostics
