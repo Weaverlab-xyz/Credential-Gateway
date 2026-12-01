@@ -346,7 +346,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(resp.StatusCode) // redirects are passed through, never followed
 	if c.ScrubResponseBody {
-		_, _ = w.Write(body)
+		_, _ = w.Write(body) //nolint:gosec // a forwarded response with the credential removed: the gateway relays bytes, it does not render them
 	} else {
 		_, _ = io.Copy(w, resp.Body)
 	}
