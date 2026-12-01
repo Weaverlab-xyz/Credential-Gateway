@@ -30,10 +30,12 @@ func verifierKey(j *config.JWTMatch) string {
 	return strings.Join([]string{j.Issuer, j.Audience, j.JWKSURL, j.JWKSFile, j.CAFile}, "\x00")
 }
 
-func (m *Matcher) jwtMatches(j *config.JWTMatch, p *presented) bool {
+// jwtResultFor verifies the presented token for j (once per request per issuer), returning its
+// claims or nil.
+func (m *Matcher) jwtResultFor(j *config.JWTMatch, p *presented) *jwtResult {
 	// A static shared secret is not a JWT: do not trigger key fetches for it.
 	if strings.Count(p.token, ".") != 2 {
-		return false
+		return nil
 	}
 	k := verifierKey(j)
 	res, done := p.jwtDone[k]
@@ -43,10 +45,7 @@ func (m *Matcher) jwtMatches(j *config.JWTMatch, p *presented) bool {
 		}
 		p.jwtDone[k] = res
 	}
-	if res == nil {
-		return false
-	}
-	return subjectAndClaimsMatch(j, res)
+	return res
 }
 
 func subjectAndClaimsMatch(j *config.JWTMatch, res *jwtResult) bool {

@@ -59,3 +59,21 @@ func TestTrustedProxiesAndProxyProtocol(t *testing.T) {
 		t.Fatalf("proxy_protocol with trusted_proxies: %v", err)
 	}
 }
+
+func TestAuditSettingsAreValidated(t *testing.T) {
+	if err := validate(Config{Callers: []Caller{{Name: "a", CIDRs: []string{"10.0.0.0/8"}, AuditClaims: []string{"run_id"}}}}); err == nil || !strings.Contains(err.Error(), "needs jwt") {
+		t.Fatalf("audit_claims without a jwt must be refused: %v", err)
+	}
+	j := &JWTMatch{Issuer: "https://o.example", Audience: "gw", Subject: []string{"x"}}
+	if err := validate(Config{Callers: []Caller{{Name: "a", JWT: j, AuditClaims: []string{"run_id"}}}}); err != nil {
+		t.Fatalf("audit_claims with a jwt: %v", err)
+	}
+	for _, bad := range [][]string{{"bad name"}, {"Authorization"}, {"cookie"}, {"Proxy-Authorization"}} {
+		if err := validate(Config{AuditHeaders: bad}); err == nil {
+			t.Fatalf("audit_headers %v must be refused", bad)
+		}
+	}
+	if err := validate(Config{AuditHeaders: []string{"X-Agent-Id", "X-Task-Id"}}); err != nil {
+		t.Fatal(err)
+	}
+}

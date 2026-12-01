@@ -95,6 +95,13 @@ func (h *Handler) exchangeToken(ctx context.Context, c *connector.Connector, fie
 	return nil
 }
 
+func actorOf(a identity.Actor) *audit.Actor {
+	if a.Subject == "" && a.Issuer == "" && len(a.Via) == 0 && len(a.Claims) == 0 {
+		return nil
+	}
+	return &audit.Actor{Subject: a.Subject, Issuer: a.Issuer, Via: a.Via, Claims: a.Claims}
+}
+
 func (h *Handler) matcher() *identity.Matcher {
 	if h.Identity != nil {
 		return h.Identity
@@ -105,11 +112,11 @@ func (h *Handler) matcher() *identity.Matcher {
 
 // callersOf is who this request belongs to. Inside a CONNECT tunnel that is who the tunnel was
 // opened as: clients send their proxy credentials on the CONNECT, not again inside it.
-func (h *Handler) callersOf(r *http.Request) []string {
+func (h *Handler) callersOf(r *http.Request) []identity.Result {
 	if matched, ok := identity.Remembered(r.Context()); ok {
 		return matched
 	}
-	return h.matcher().Match(r, "", identity.Proxy)
+	return h.matcher().Identify(r, "", identity.Proxy)
 }
 
 var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
@@ -162,7 +169,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	rid := reqid.ID(r)
 	traceparent, traceID := reqid.Trace(r.Header.Get("Traceparent"))
 	w.Header().Set(reqid.Header, rid)
-	ev := audit.Event{Kind: "proxy", RequestID: rid, TraceID: traceID, Ref: map[string]string{"host": r.URL.Host, "path": r.URL.Path, "method": r.Method}}
+	ev := audit.Event{Kind: "proxy", RequestID: rid, TraceID: traceID, Ref: map[string]string{"host": r.URL.Host, "path": r.URL.Path, "method": r.Method}, Asserted: identity.Asserted(r, h.Cfg.AuditHeaders)}
 	metrics.Default.AddGauge("ccgateway_inflight_requests", 1, "endpoint", "proxy")
 	defer func() {
 		metrics.Default.AddGauge("ccgateway_inflight_requests", -1, "endpoint", "proxy")
@@ -177,14 +184,15 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Connector, ev.Provider = c.Name, c.Provider
-	caller, ok := identity.Allowed(h.callersOf(r), c.Callers)
+	picked, ok := identity.Pick(h.callersOf(r), c.Callers)
 	if !ok {
 		ev.Outcome, ev.Detail = "denied", "caller not permitted"
 		h.Audit.Log(ev)
 		deny(w, http.StatusForbidden, "no connector permits this destination")
 		return
 	}
-	ev.Caller = caller
+	caller := picked.Name
+	ev.Caller, ev.Actor = caller, actorOf(picked.Actor)
 
 	// Limits come after the caller is authorized (so a stranger cannot spend or probe them) and
 	// before the credential is fetched (so a refused request costs the Safe nothing).
@@ -307,7 +315,7 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 	hostport := r.Host
 	rid := reqid.ID(r)
 	w.Header().Set(reqid.Header, rid)
-	ev := audit.Event{Kind: "proxy", RequestID: rid, Ref: map[string]string{"host": hostport, "method": "CONNECT"}}
+	ev := audit.Event{Kind: "proxy", RequestID: rid, Ref: map[string]string{"host": hostport, "method": "CONNECT"}, Asserted: identity.Asserted(r, h.Cfg.AuditHeaders)}
 	if h.CA == nil {
 		ev.Outcome, ev.Detail = "denied", "CONNECT without proxy.mitm"
 		h.Audit.Log(ev)
@@ -327,13 +335,14 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 	// Only tunnel to a host that has a connector this caller may use. Unknown
 	// host and unauthorized caller get the same answer.
 	caller, ok := "", false
+	var actor identity.Actor
 	matched := h.callersOf(r)
 	for _, c := range h.Connectors.All() {
 		if c.Match.Host != key {
 			continue
 		}
-		if who, allowed := identity.Allowed(matched, c.Callers); allowed {
-			caller, ok = who, true
+		if who, allowed := identity.Pick(matched, c.Callers); allowed {
+			caller, actor, ok = who.Name, who.Actor, true
 			break
 		}
 	}
@@ -343,7 +352,7 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 		deny(w, http.StatusForbidden, "no connector permits this destination")
 		return
 	}
-	ev.Caller = caller
+	ev.Caller, ev.Actor = caller, actorOf(actor)
 
 	hj, canHijack := w.(http.Hijacker)
 	if !canHijack {

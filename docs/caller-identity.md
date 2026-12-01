@@ -97,6 +97,40 @@ volumes:
 
 If the issuer is not public (a private or on-premises cluster), export its keys with `kubectl get --raw /openid/v1/jwks`, mount the result, and set `jwks_file`.
 
+## Who is the agent? Attribution in the audit log
+
+A caller name such as `billing-pods` says which group of workloads called. For agents and other non-human identities you usually need more: *which* agent, in *which* run. Every audit entry therefore carries two clearly separated things.
+
+**`actor`: what the gateway verified.**
+
+```json
+"actor": {"subject": "system:serviceaccount:agents:planner", "issuer": "https://oidc.eks.example.com/id/ABC123",
+          "via": ["jwt"], "claims": {"run_id": "run-77"}}
+```
+
+- `subject` is a verified identity token's `sub`, or a client certificate's URI (a SPIFFE ID) or common name.
+- `via` lists what was checked: `cidr`, `cert`, `token`, `jwt`, `app_id`.
+- `claims` holds only the token claims you list in the caller's `audit_claims`, for example an agent id or a run id the token carries. Nothing else from the token is logged.
+
+**`asserted`: what the client said about itself, unchecked.**
+
+```json
+"asserted": {"X-Agent-Id": "planner-3", "Reason": "nightly reconcile"}
+```
+
+Headers you list in the top-level `audit_headers`, and a CCP request's `Reason` parameter, are copied here, cleaned and shortened. They help an operator read the log; they can be wrong or forged, so the gateway **never** uses them to decide anything. Do not put credentials in them: `Authorization`, `Proxy-Authorization` and `Cookie` cannot be listed.
+
+```yaml
+audit_headers: [X-Agent-Id, X-Task-Id]
+callers:
+  - name: agents
+    jwt:
+      issuer: https://oidc.eks.example.com/id/ABC123
+      audience: ccgateway
+      subject_prefix: ["system:serviceaccount:agents:"]
+    audit_claims: [run_id]
+```
+
 ## What has been tested
 
 Tested in this repository: network ranges, trusted proxies and X-Forwarded-For (including forged and malformed headers), the PROXY protocol listener, certificate name matching, shared tokens (rotation, short secrets, the proxy forms, the header never reaching the upstream), tokens carried through CONNECT tunnels, and identity tokens against a local OIDC issuer (discovery, key URL, key file, wrong audience, issuer, signer, subject, claim and expiry).
