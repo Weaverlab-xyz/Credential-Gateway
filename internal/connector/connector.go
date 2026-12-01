@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"text/template"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -35,7 +36,7 @@ type HeaderOps struct {
 }
 
 type Inject struct {
-	// Type: basic | bearer | header | query | template
+	// Type: basic | bearer | header | query | template | oauth2_client_credentials | aws_sigv4
 	Type          string `yaml:"type"`
 	Header        string `yaml:"header"`         // header (default Authorization/…)
 	Param         string `yaml:"param"`          // query: parameter name
@@ -44,6 +45,25 @@ type Inject struct {
 	PasswordField string `yaml:"password_field"` // basic (default password)
 	Template      string `yaml:"template"`       // template: text/template with .Fields; e.g. "Token {{.password}}"
 	Prefix        string `yaml:"prefix"`         // header: value prefix, e.g. "ApiKey "
+
+	// oauth2_client_credentials: the secret holds the client id and client secret; the gateway
+	// exchanges them at TokenURL for a short-lived access token (cached until it expires) and sends
+	// that as a Bearer token. The application never sees the client secret or the exchange.
+	TokenURL          string `yaml:"token_url,omitempty"`           // the authorization server's token endpoint
+	Scope             string `yaml:"scope,omitempty"`               // optional, space-separated
+	Audience          string `yaml:"audience,omitempty"`            // optional extra "audience" parameter
+	AuthStyle         string `yaml:"auth_style,omitempty"`          // basic (default): HTTP Basic; body: client_id/client_secret in the form
+	ClientIDField     string `yaml:"client_id_field,omitempty"`     // default client_id, then username
+	ClientSecretField string `yaml:"client_secret_field,omitempty"` // default client_secret, then password
+
+	// aws_sigv4: the secret holds an access key id, secret access key and optional session token;
+	// each request is signed with AWS Signature Version 4.
+	Region            string `yaml:"region,omitempty"`              // e.g. us-east-1
+	Service           string `yaml:"service,omitempty"`             // e.g. execute-api, s3, sts
+	AccessKeyField    string `yaml:"access_key_field,omitempty"`    // default access_key_id, then username
+	SecretKeyField    string `yaml:"secret_key_field,omitempty"`    // default secret_access_key, then password
+	SessionTokenField string `yaml:"session_token_field,omitempty"` // default session_token (optional)
+	UnsignedPayload   bool   `yaml:"unsigned_payload,omitempty"`    // sign UNSIGNED-PAYLOAD instead of hashing the body (S3 over https)
 
 	tmpl *template.Template
 }
@@ -128,6 +148,17 @@ func (c *Connector) validate() error {
 			return fmt.Errorf("connector %s: %w", c.Name, err)
 		}
 		c.Inject.tmpl = t
+	case InjectOAuth2:
+		if err := c.validateOAuth2(); err != nil {
+			return err
+		}
+	case InjectAWSSigV4:
+		if c.Inject.Region == "" || c.Inject.Service == "" {
+			return fmt.Errorf("connector %s: aws_sigv4 inject needs region and service", c.Name)
+		}
+		if c.Inject.UnsignedPayload && c.UpstreamScheme != "https" {
+			return fmt.Errorf("connector %s: unsigned_payload is only allowed over https", c.Name)
+		}
 	default:
 		return fmt.Errorf("connector %s: unknown inject type %q", c.Name, c.Inject.Type)
 	}
@@ -160,6 +191,15 @@ func (c *Connector) Apply(r *http.Request, fields map[string]string) error {
 	r.Header.Del("Authorization")
 	r.Header.Del("Proxy-Authorization")
 	switch in.Type {
+	case InjectOAuth2:
+		// the proxy has already exchanged the client credentials for this token
+		tok := fields[AccessTokenField]
+		if tok == "" {
+			return fmt.Errorf("no access token was obtained")
+		}
+		r.Header.Set("Authorization", "Bearer "+tok)
+	case InjectAWSSigV4:
+		return c.signAWS(r, fields, time.Now())
 	case "basic":
 		u, err := get(in.UsernameField, "username")
 		if err != nil {
