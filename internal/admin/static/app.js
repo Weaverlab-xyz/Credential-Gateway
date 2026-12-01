@@ -223,6 +223,7 @@ function connectorsView() {
     const pref = h('input', { value: o.match.path_prefix || '', placeholder: '/v1 (optional)' });
     const meth = h('input', { value: (o.match.methods || []).join(', '), placeholder: 'any (or e.g. GET, HEAD)' });
     const intl = h('input', { type: 'checkbox', style: 'width:auto' }); intl.checked = !!o.allow_internal_upstream;
+    const scrub = h('input', { type: 'checkbox', style: 'width:auto' }); scrub.checked = !!o.scrub_response_body;
     const provSel = h('select', {}, provNames().map(n => h('option', { value: n }, n))); provSel.value = o.provider;
     const drawRef = () => {
       const ts = typeSchema(provType(o.provider));
@@ -268,6 +269,7 @@ function connectorsView() {
       if (pref.value) o.match.path_prefix = pref.value; else delete o.match.path_prefix;
       { const m = meth.value.split(',').map(x => x.trim().toUpperCase()).filter(Boolean); if (m.length) o.match.methods = m; else delete o.match.methods; }
       if (intl.checked) o.allow_internal_upstream = true; else delete o.allow_internal_upstream;
+      if (scrub.checked) o.scrub_response_body = true; else { delete o.scrub_response_body; delete o.scrub_max_bytes; }
       if (plain.checked) { o.upstream_scheme = 'http'; o.allow_plaintext = true; } else { delete o.upstream_scheme; delete o.allow_plaintext; }
     };
     const copyBtn = h('button', { class: 'btn', 'data-ro-only': true, onclick: () => { gather(); showYAML(yamlOut, '/api/preview/connector', o); } }, 'Copy YAML');
@@ -296,6 +298,7 @@ function connectorsView() {
       h('label', {}, 'Allowed callers *', h('div', { class: 'help' }, 'Default deny: only the callers ticked here can use this connector.')),
       (S.callers || []).length ? checks : h('p', { class: 'warn' }, 'Define callers first (Callers tab).'),
       h('label', {}, h('span', {}, plain, ' Send to the destination over plain HTTP (not recommended)')),
+      h('label', {}, h('span', {}, scrub, ' Remove the credential from response bodies too (buffers responses up to 2 MiB; a larger response is refused, not passed on unscanned; not for streaming)')),
       h('label', {}, h('span', {}, intl, ' Allow this destination to be a loopback, link-local or cloud-metadata address (off unless you are sure)')),
       h('label', {}, 'How apps use it'), snip, msg, yamlOut, h('p'),
       h('div', { class: 'row' }, h('div'), copyBtn, save, h('button', { class: 'btn', onclick: draw }, 'Cancel'))));

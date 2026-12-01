@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/url"
 	"os"
@@ -131,5 +132,37 @@ func TestRequestHeadersAreShapedBeforeInjection(t *testing.T) {
 	c.ShapeRequest(r)
 	if r.Header.Get("Cookie") != "" || r.Header.Get("X-Team") != "billing" {
 		t.Fatalf("headers: %v", r.Header)
+	}
+}
+
+func TestScrubBodyRemovesTheCredentialInItsCommonForms(t *testing.T) {
+	secret := "s3cret/value+1234"
+	enc := base64.StdEncoding.EncodeToString([]byte(secret))
+	body := []byte("plain " + secret + " | url " + url.QueryEscape(secret) + " | b64 " + enc + " | harmless text")
+	out, n := ScrubBody(body, []string{secret, "abc"}) // the short one is ignored
+	if n != 3 || strings.Contains(string(out), secret) || strings.Contains(string(out), enc) || strings.Contains(string(out), url.QueryEscape(secret)) {
+		t.Fatalf("scrub: n=%d %q", n, out)
+	}
+	if !strings.Contains(string(out), "harmless text") || strings.Count(string(out), Redacted) != 3 {
+		t.Fatalf("only the credential may change: %q", out)
+	}
+	if out2, n2 := ScrubBody([]byte("nothing here"), []string{secret}); n2 != 0 || string(out2) != "nothing here" {
+		t.Fatal("a clean body is untouched")
+	}
+}
+
+func TestScrubSettingsAreValidated(t *testing.T) {
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"ok":               {"scrub_response_body: true\nscrub_max_bytes: 4096\n", ""},
+		"max without flag": {"scrub_max_bytes: 4096\n", "only applies"},
+		"negative":         {"scrub_response_body: true\nscrub_max_bytes: -1\n", "positive"},
+	} {
+		_, err := load(t, map[string]string{"c.yaml": "name: c\nmatch: {host: h}\n" + tc.yaml + head})
+		switch {
+		case tc.want == "" && err != nil:
+			t.Fatalf("%s: %v", name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Fatalf("%s: %v should mention %q", name, err, tc.want)
+		}
 	}
 }

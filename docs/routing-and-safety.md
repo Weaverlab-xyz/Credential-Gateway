@@ -51,6 +51,22 @@ strip_response_headers: [Server, X-Powered-By]
 
 Removes those headers from the destination's response. Independently of that list, **a response header whose value contains the credential the gateway just injected is always removed**. Some APIs echo the key back in a debug or error header; the gateway never passes that on to the caller. Credentials shorter than six characters are not scanned for (a short substring would remove harmless headers). The removal is noted in the audit log's detail for that request. Response bodies are not scanned.
 
+### Scrub the response body too
+
+```yaml
+scrub_response_body: true     # off by default
+scrub_max_bytes: 2097152      # default 2 MiB
+```
+
+For destinations (or agents) where an echoed credential would be a real exposure, such as an agent that would put an error message into a model's context, the gateway also removes the credential from the response **body**: as is, URL-encoded, and base64 (standard and URL-safe). The replacement is `[REDACTED]`. To do this the whole response is held in memory and scanned, so:
+
+- it is **not streamed** (do not use it for server-sent events or large downloads);
+- a response larger than `scrub_max_bytes` is **refused with `502`** instead of being passed on unscanned;
+- `Content-Length` is corrected and validators such as `ETag` that described the original body are dropped;
+- the audit log notes how many times the credential was found.
+
+It catches a credential echoed as sent. It cannot catch one the destination transforms in some other way (hashed, split across fields, truncated).
+
 ## Egress safety: where a connector may connect
 
 By default the gateway refuses to connect to **loopback, link-local, multicast and unspecified addresses, and the well-known cloud metadata addresses** (including `169.254.169.254`). The check is made on the address the connection is actually going to, after DNS, so a hostname that points (or is later re-pointed) at one of these is refused too. This stops a connector from being turned against the gateway's own console and ops port, or the instance metadata service that hands out cloud credentials. Ordinary private ranges (10/8, 172.16/12, 192.168/16, fc00::/7) are **allowed**, because internal APIs are what many connectors front.

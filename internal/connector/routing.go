@@ -1,9 +1,13 @@
 package connector
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -49,6 +53,9 @@ func (c *Connector) validateRouting() error {
 		case strings.ContainsAny(v, "\r\n"):
 			return fmt.Errorf("connector %s: request_headers.set %s has a line break in its value", c.Name, ck)
 		}
+	}
+	if c.ScrubMaxBytes < 0 || (c.ScrubMaxBytes > 0 && !c.ScrubResponseBody) {
+		return fmt.Errorf("connector %s: scrub_max_bytes must be positive and only applies with scrub_response_body: true", c.Name)
 	}
 	for _, list := range [][]string{c.RequestHeaders.Remove, c.StripResponseHeaders} {
 		for _, k := range list {
@@ -150,6 +157,54 @@ func carries(vals, secrets []string) bool {
 }
 
 const minScrubLen = 6
+
+// DefaultScrubMax is the largest response body scanned when the connector sets no scrub_max_bytes.
+const DefaultScrubMax = 2 << 20
+
+// Redacted replaces a credential found in a response body.
+const Redacted = "[REDACTED]"
+
+// scrubVariants returns the forms a credential may take when an API echoes it: as is, URL-encoded,
+// and base64 (standard and URL-safe, with and without padding), most specific first.
+func scrubVariants(secrets []string) [][]byte {
+	seen := map[string]bool{}
+	var out [][]byte
+	add := func(v string) {
+		if len(v) >= minScrubLen && !seen[v] {
+			seen[v] = true
+			out = append(out, []byte(v))
+		}
+	}
+	for _, s := range secrets {
+		if len(s) < minScrubLen {
+			continue
+		}
+		add(s)
+		add(url.QueryEscape(s))
+		add(url.PathEscape(s))
+		b := []byte(s)
+		add(base64.StdEncoding.EncodeToString(b))
+		add(base64.RawStdEncoding.EncodeToString(b))
+		add(base64.URLEncoding.EncodeToString(b))
+		add(base64.RawURLEncoding.EncodeToString(b))
+	}
+	// longer first, so a secret that contains another is replaced whole
+	sort.Slice(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	return out
+}
+
+// ScrubBody replaces every occurrence of the credentials (and their URL-encoded and base64 forms)
+// in body, returning the new body and how many replacements it made.
+func ScrubBody(body []byte, secrets []string) ([]byte, int) {
+	n := 0
+	for _, v := range scrubVariants(secrets) {
+		if c := bytes.Count(body, v); c > 0 {
+			body = bytes.ReplaceAll(body, v, []byte(Redacted))
+			n += c
+		}
+	}
+	return body, n
+}
 
 // Secrets returns the values of the secret fields worth scrubbing from a response.
 func Secrets(fields map[string]string) []string {
