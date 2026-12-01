@@ -30,7 +30,7 @@ Off by default, and set per Safe with per-connector overrides: a TTL, background
 
 For Kubernetes or a load-balanced pair: a per-Safe **rate-limit budget** split across the fleet (weighted by real API calls), a **429 cooldown** that honors `Retry-After` with jitter and answers clients `503` + `Retry-After`, probes and Prometheus **metrics** on an ops listener, JSON logs, audit to stdout, **automatic config reload** when the file changes, a graceful drain on shutdown, and a **read-only console** for declaratively managed config. See [docs/operations.md](docs/operations.md).
 
-On Kubernetes, use the Helm chart in [deploy/helm/credential-gateway](deploy/helm/credential-gateway): independent replicas, rolling restarts with no dropped requests, autoscaling, a PodDisruptionBudget, NetworkPolicy and config from a ConfigMap. See [docs/kubernetes.md](docs/kubernetes.md).
+On Kubernetes, use the Helm chart in [deploy/helm/credential-gateway](deploy/helm/credential-gateway): independent replicas, rolling restarts with no dropped requests, autoscaling, a PodDisruptionBudget, NetworkPolicy and config from a ConfigMap. See [docs/kubernetes.md](docs/kubernetes.md). Releases (signed binaries, image and chart) are described in [docs/releasing.md](docs/releasing.md).
 
 ## Integrations
 
