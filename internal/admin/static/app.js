@@ -3,7 +3,7 @@
 // from the server or safes cannot inject markup.
 const $app = document.getElementById('app');
 let S = null;          // server state
-let tab = 'safes';
+let tab = null; // chosen on first render
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -333,22 +333,14 @@ function auditView() {
   return root;
 }
 
-function helpView() {
-  const pre = t => h('pre', {}, t);
-  return h('div', {},
-    h('div', { class: 'card' }, h('h2', {}, 'Using the gateway'),
-      h('p', {}, 'Proxy: set the application\'s HTTP proxy to the gateway; it injects the credential and forwards to the destination.'), pre('curl -x http://<gateway>:3128 http://api.example.com/v1/things'),
-      h('p', {}, 'CCP API: existing CCP integrations call the gateway instead.'), pre('GET https://<gateway>:8443/AIMWebService/api/Accounts?AppID=billing&Safe=Prod&Object=db-reader')),
-    h('div', { class: 'card' }, h('h2', {}, 'Where do safe credentials come from?'),
-      h('p', {}, 'Workload Credentials can use workload identity: your platform issues a short-lived token (audience = your site ID) into a file, and you enter only that file path. No secret is provisioned.'),
-      h('p', {}, 'Password Safe and Secrets Safe need one credential per safe (API key + RunAs user, or OAuth client). Secrets are never typed into this console: supply them as an environment variable or file (Docker/Kubernetes secret, systemd credential, Windows service environment) and enter only the name or path.')));
-}
-
 // ---------- shell ----------
-const TABS = { safes: ['Safes', safesView], connectors: ['Connectors', connectorsView], callers: ['Callers & CCP', callersView], audit: ['Audit', auditView], help: ['Help', helpView] };
+// startView and helpView live in guide.js.
+const TABS = { start: ['Get started', startView], safes: ['Safes', safesView], connectors: ['Connectors', connectorsView], callers: ['Callers & CCP', callersView], audit: ['Audit', auditView], help: ['Help', helpView] };
 
 function render() {
   if (!S) return $app.replaceChildren(loginView());
+  // New installs land on the checklist; once something is set up, on the Safes.
+  if (!tab) tab = (S.providers || []).length && ((S.connectors || []).length || (S.ccp_accounts || []).length) ? 'safes' : 'start';
   const body = h('main');
   body.append(TABS[tab][1]());
   $app.replaceChildren(

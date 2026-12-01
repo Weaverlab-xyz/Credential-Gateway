@@ -28,6 +28,7 @@ sudo useradd --system --home-dir /var/lib/ccgateway --shell /usr/sbin/nologin cc
 sudo install -m 0755 ccgateway /usr/local/bin/ccgateway
 sudo install -d -o ccgateway -g ccgateway -m 0750 /etc/ccgateway /etc/ccgateway/connectors
 # 2. a first config and an admin token for the console
+#    (shortcut: `sudo -u ccgateway ccgateway init -dir /etc/ccgateway` creates config, token and a self-signed certificate)
 sudo -u ccgateway cp config.example.yaml /etc/ccgateway/config.yaml
 head -c 24 /dev/urandom | base64 | sudo -u ccgateway tee /etc/ccgateway/admin.token >/dev/null
 sudo chmod 0600 /etc/ccgateway/admin.token

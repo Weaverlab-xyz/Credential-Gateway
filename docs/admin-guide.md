@@ -16,6 +16,9 @@ The gateway **never stores secrets**. For Workload Credentials it can authentica
 
 ## 2. Install and first start
 
+> **Fastest path:** run `ccgateway init`. It creates a ready-to-run folder (config, admin token, self-signed certificate) and tells you
+> the exact commands to start it. See [getting-started.md](getting-started.md). The steps below are the manual equivalent.
+
 1. Build or obtain `ccgateway` (single binary) or the container image (`deploy/Dockerfile`).
 2. Copy `config.example.yaml` to `config.yaml` and set only the listeners and the `admin:` block:
 
