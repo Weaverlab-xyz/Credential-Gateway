@@ -67,7 +67,7 @@ function buildStart(state, redraw) {
       body: () => [
         h('p', {}, 'Every identifier you set on a caller must match. An AppID is only a label, so pair it with a network range or a client certificate.'),
         h('div', { class: 'tip' }, 'Want to try it from this computer first? Add a test caller that only matches this machine:',
-          h('div', { style: 'margin-top:8px' }, h('button', { class: 'btn', onclick: async () => {
+          h('div', { style: 'margin-top:8px' }, h('button', { class: 'btn', 'data-write': true, onclick: async () => {
             if ((S.callers || []).some(c => c.name === 'local-test')) return flash(msg, false, 'A caller named local-test already exists.');
             S.callers = [...(S.callers || []), { name: 'local-test', cidrs: ['127.0.0.1/32', '::1/128'] }];
             try { await saveConfig(); redraw(); } catch (e) { S.callers = S.callers.filter(c => c.name !== 'local-test'); flash(msg, false, e.message); }
@@ -282,4 +282,15 @@ function integrationCard(e) {
         ? h('button', { class: 'btn pri', onclick: () => useIntegration(e) }, 'Use this integration')
         : h('button', { class: 'btn', onclick: () => goto('callers') }, 'Add a CCP account'))),
     h('details', {}, h('summary', {}, 'Details'), h('div', {}, ...details)));
+}
+
+// Read-only mode: render the YAML for what is in a form, so it can be committed where the
+// configuration is managed (a ConfigMap, Helm values). Nothing is written to the gateway.
+async function showYAML(host, path, body) {
+  try {
+    const r = await api('POST', path, body);
+    host.replaceChildren(
+      h('div', { class: 'tip' }, r.file ? 'Save this as ' + r.file + ' in your configuration.' : 'Add this to config.yaml (or your Helm values) and apply it where your configuration is managed.'),
+      cmd(r.yaml));
+  } catch (e) { flash(host, false, e.message); }
 }

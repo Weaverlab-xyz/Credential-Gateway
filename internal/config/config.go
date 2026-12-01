@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -19,6 +20,26 @@ type Config struct {
 	Providers  []ProviderConfig `yaml:"providers"`
 	Callers    []Caller         `yaml:"callers"`
 	Accounts   []CCPAccount     `yaml:"ccp_accounts"`
+	Ops        OpsConfig        `yaml:"ops"`
+
+	// FleetSize is how many gateway instances share the Safes' rate-limit budget (Kubernetes
+	// replicas). Each Safe's rate_limit_rps is divided by it. Use the MAXIMUM replica count if autoscaling.
+	FleetSize int `yaml:"fleet_size,omitempty"`
+	// ShutdownDelay keeps serving (but reports not-ready) for this long after a stop signal so a
+	// load balancer or Kubernetes Service stops sending traffic first, e.g. "5s". Max 60s.
+	ShutdownDelay string `yaml:"shutdown_delay,omitempty"`
+	// LogFormat is "text" (default) or "json" (one JSON object per line, for log collectors).
+	LogFormat string `yaml:"log_format,omitempty"`
+	// WatchConfig re-reads the config when the file (or the connectors folder) changes, checked
+	// at this interval, e.g. "10s". Needed for Kubernetes ConfigMaps. Empty = off.
+	WatchConfig string `yaml:"watch_config,omitempty"`
+}
+
+// OpsConfig is the operations listener for probes and metrics. It serves /healthz, /readyz and
+// /metrics with no authentication and never returns a secret; bind it to a pod or admin
+// network only. Empty Listen = disabled.
+type OpsConfig struct {
+	Listen string `yaml:"listen"`
 }
 
 type CCPConfig struct {
@@ -32,10 +53,13 @@ type CCPConfig struct {
 // AdminConfig configures the web console. Until OIDC/SSO lands, admins sign
 // in with a bootstrap token supplied by reference (never stored in config).
 type AdminConfig struct {
-	Listen    string `yaml:"listen"` // empty = disabled; default to loopback
-	CertFile  string `yaml:"tls_cert"`
-	KeyFile   string `yaml:"tls_key"`
-	Insecure  bool   `yaml:"insecure_http"` // lab only
+	Listen   string `yaml:"listen"` // empty = disabled; default to loopback
+	CertFile string `yaml:"tls_cert"`
+	KeyFile  string `yaml:"tls_key"`
+	Insecure bool   `yaml:"insecure_http"` // lab only
+	// ReadOnly makes the console a viewer: saves and deletes are refused (configuration is managed
+	// declaratively, e.g. a Kubernetes ConfigMap) while Test and Clear cache still work.
+	ReadOnly  bool   `yaml:"read_only,omitempty"`
 	TokenEnv  string `yaml:"token_env"`
 	TokenFile string `yaml:"token_file"`
 	// OIDC enables SSO (authorization code + PKCE, public client: no client secret).
@@ -79,9 +103,13 @@ type ProviderConfig struct {
 	Type     string `yaml:"type"`
 	CacheTTL string `yaml:"cache_ttl,omitempty"`
 	// Optional extras for the Safe default: background refresh and conditional revalidation.
-	CacheRefreshAhead string         `yaml:"cache_refresh_ahead,omitempty"`
-	CacheConditional  *bool          `yaml:"cache_conditional,omitempty"`
-	Options           map[string]any `yaml:",inline"`
+	CacheRefreshAhead string `yaml:"cache_refresh_ahead,omitempty"`
+	CacheConditional  *bool  `yaml:"cache_conditional,omitempty"`
+	// RateLimitRPS is the whole fleet's budget for this Safe in API calls per second (0 = no
+	// budget); each instance gets RateLimitRPS / fleet_size. RateLimitBurst is the bucket size.
+	RateLimitRPS   float64        `yaml:"rate_limit_rps,omitempty"`
+	RateLimitBurst int            `yaml:"rate_limit_burst,omitempty"`
+	Options        map[string]any `yaml:",inline"`
 }
 
 // Caller identifies an application. A request matches when ANY configured
@@ -121,6 +149,24 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) Validate() error {
+	if c.FleetSize < 0 {
+		return fmt.Errorf("fleet_size must not be negative")
+	}
+	switch c.LogFormat {
+	case "", "text", "json":
+	default:
+		return fmt.Errorf("log_format must be text or json, got %q", c.LogFormat)
+	}
+	if d, set, err := ParseCacheDuration(c.ShutdownDelay); err != nil {
+		return fmt.Errorf("shutdown_delay: %w", err)
+	} else if set && d > 60*time.Second {
+		return fmt.Errorf("shutdown_delay %s is over the 60s limit (Kubernetes' default grace period is 30s)", d)
+	}
+	if d, set, err := ParseCacheDuration(c.WatchConfig); err != nil {
+		return fmt.Errorf("watch_config: %w", err)
+	} else if set && d > 0 && d < time.Second {
+		return fmt.Errorf("watch_config %s is too frequent; use at least 1s", d)
+	}
 	names := map[string]bool{}
 	for _, p := range c.Providers {
 		if p.Name == "" || p.Type == "" {
@@ -131,6 +177,9 @@ func (c *Config) Validate() error {
 		}
 		if err := p.CachePolicy().Validate("safe " + p.Name); err != nil {
 			return err
+		}
+		if p.RateLimitRPS < 0 || p.RateLimitBurst < 0 {
+			return fmt.Errorf("safe %s: rate_limit_rps and rate_limit_burst must not be negative", p.Name)
 		}
 		names[p.Name] = true
 	}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -32,9 +33,16 @@ func freePort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-// buildBinary returns a ccgateway binary: $CCGATEWAY_BIN if set (lets a test
-// binary cross-compiled for another OS run where the Go toolchain is absent),
-// otherwise a fresh build.
+var (
+	buildOnce sync.Once
+	builtPath string
+	builtErr  error
+	builtDir  string
+)
+
+// buildBinary returns a ccgateway binary: $CCGATEWAY_BIN if set (lets a test binary
+// cross-compiled for another OS run where the Go toolchain is absent), otherwise one
+// build shared by every test in the package (removed by TestMain).
 func buildBinary(t *testing.T) string {
 	t.Helper()
 	if p := os.Getenv("CCGATEWAY_BIN"); p != "" {
@@ -43,15 +51,23 @@ func buildBinary(t *testing.T) string {
 	if testing.Short() {
 		t.Skip("builds and runs the real binary")
 	}
-	bin := filepath.Join(t.TempDir(), "ccgateway")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
+	buildOnce.Do(func() {
+		builtDir, builtErr = os.MkdirTemp("", "ccgateway-e2e-")
+		if builtErr != nil {
+			return
+		}
+		builtPath = filepath.Join(builtDir, "ccgateway")
+		if runtime.GOOS == "windows" {
+			builtPath += ".exe"
+		}
+		if out, err := exec.Command("go", "build", "-o", builtPath, "github.com/Weaverlab-xyz/Credential-Gateway/cmd/ccgateway").CombinedOutput(); err != nil {
+			builtErr = fmt.Errorf("build: %w: %s", err, out)
+		}
+	})
+	if builtErr != nil {
+		t.Fatal(builtErr)
 	}
-	out, err := exec.Command("go", "build", "-o", bin, "github.com/Weaverlab-xyz/Credential-Gateway/cmd/ccgateway").CombinedOutput()
-	if err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
-	return bin
+	return builtPath
 }
 
 // startGateway runs the binary with a config that uses RELATIVE paths, from a

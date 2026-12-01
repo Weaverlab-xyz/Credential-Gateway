@@ -1,0 +1,135 @@
+# Operating the gateway at scale
+
+This guide covers what you need to run several gateway instances (Kubernetes replicas, or a pair behind a load balancer) without
+overloading the Safes, and to see what they are doing. Everything here is optional and off by default, and it works the same on a single
+host. For caching see [caching.md](caching.md); for installing as a service see [deployment.md](deployment.md).
+
+## Staying under the Safes' rate limits
+
+BeyondTrust rate-limits API calls. Each gateway instance has its **own** cache, so without a budget the Safes see roughly one read per
+secret per TTL **per instance**. Three things keep that bounded:
+
+1. **Caching with change-marker checks** ([caching.md](caching.md)): after a TTL the gateway usually spends one cheap metadata call to confirm a secret is unchanged, not a full read.
+2. **A budget per Safe**, split across the fleet.
+3. **A cooldown** when a Safe says 429.
+
+### The budget
+
+```yaml
+fleet_size: 6                 # how many gateway instances share the budget (use the MAXIMUM if you autoscale)
+
+providers:
+  - name: ps-prod
+    type: passwordsafe
+    # ...
+    rate_limit_rps: 30        # the WHOLE fleet's budget for this Safe, in API calls per second
+    rate_limit_burst: 10      # optional: how many calls can go at once (default: this instance's per-second share)
+```
+
+Each instance gets `rate_limit_rps / fleet_size` (here 5 calls/s). The budget is counted in **API calls**, the unit BeyondTrust limits, so a
+read is weighted by how many calls it makes:
+
+| Safe | Calls per read | Per revalidation (marker check) |
+|---|---|---|
+| Password Safe | about 4 (lookup, request, credential, check-in) | 1 |
+| Secrets Safe | about 2 | 1 |
+| Workload Credentials | 1 | 1 |
+
+So 5 calls/s for an instance is about one Password Safe read per second, or five marker checks per second.
+
+If a request would have to wait more than about two seconds for budget, it is **refused immediately** (it is never queued for long) with
+`503 Service Unavailable` and a `Retry-After` header, so the client can back off. The refused request does not use up budget.
+Leave `rate_limit_rps` empty for no budget; the cooldown below still applies.
+
+**Sizing:** `fleet_size` is for the budget arithmetic, not a count the gateway verifies. If you autoscale from 2 to 10 replicas, set `fleet_size: 10`,
+so the fleet can never exceed the budget at full scale (it will under-use it when smaller). Start from your Safe's documented limit and leave headroom for
+other API users of the same registration.
+
+### The cooldown (HTTP 429)
+
+When a Safe answers `429`, the gateway pauses **that Safe** for the time in its `Retry-After` header (5 seconds if it gives none), plus up to 20% random
+jitter so replicas do not all return at the same instant. During the pause:
+
+- a request that can wait it out in a few seconds does, and is retried once;
+- anything else gets `503` with `Retry-After` immediately, and **the Safe is not contacted at all**.
+
+Both the proxy and the CCP endpoint answer this way, and the request is recorded in the audit log with outcome `throttled`.
+
+## Probes, metrics and logs
+
+Add an operations listener:
+
+```yaml
+ops:
+  listen: ":8081"       # plain HTTP, no authentication, never returns a secret: keep it on a pod or admin network
+```
+
+| Path | Meaning | Use for |
+|---|---|---|
+| `/healthz` | the process is up (always `200 ok`) | Kubernetes **liveness** probe |
+| `/readyz` | `200` when every listener is bound; `503` as soon as a stop signal arrives | Kubernetes **readiness** probe |
+| `/metrics` | Prometheus text format | scraping |
+
+### Metrics
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `ccgateway_requests_total` | `kind` (proxy, ccp), `outcome` (ok, denied, error, throttled), `connector` (proxy only) | requests handled |
+| `ccgateway_cache_events_total` | `event`: hit, miss, revalidated, refetched, refreshed_ahead, error | cache behavior (monotonic across config reloads) |
+| `ccgateway_cache_entries` | `safe` | values currently cached |
+| `ccgateway_safe_limiter_events_total` | `safe`, `event`: waited, throttled, upstream_429 | rate-limit protection |
+| `ccgateway_safe_cooldown_seconds` | `safe` | seconds left on a Safe-imposed pause |
+| `ccgateway_config_loads_total` | `result` (ok, error) | configuration loads, including automatic reloads |
+| `ccgateway_ready` | | 1 when ready for traffic |
+| `ccgateway_build_info` | `version`, `info` | build identity |
+
+Labels are limited to names you configured. They never contain a secret, a credential or a caller's identity.
+
+Useful alerts: sustained `ccgateway_safe_limiter_events_total{event="upstream_429"}` (the budget is too high or something else is using the
+registration), a rising `throttled` outcome (clients are being refused: raise the budget or the cache TTL), `ccgateway_config_loads_total{result="error"}`
+increasing (a bad config change was rejected), and a low hit ratio in `ccgateway_cache_events_total`.
+
+### Logs
+
+```yaml
+log_format: json         # one JSON object per line: {"time":"...","level":"info|warn|error","msg":"..."}
+audit_file: stdout       # audit records as JSON lines on standard output (default: a file)
+```
+
+Logs go to **standard error** and audit records to **standard output**, so a collector can keep them apart. With `audit_file: stdout` each
+process keeps its own hash chain; `ccgateway -verify-audit` accepts a file collected from the stream (it skips non-audit lines) and checks the chain. In a
+container, where the disk is ephemeral, this is the recommended setting.
+
+## Shutdown without dropping requests
+
+```yaml
+shutdown_delay: 5s       # keep serving, but report not-ready, for this long before closing (max 60s)
+```
+
+On a stop signal the gateway first turns `/readyz` to `503`, keeps serving everything that arrives for `shutdown_delay`, and only then closes
+its listeners and finishes in-flight requests. That gives a load balancer or Kubernetes Service time to stop sending traffic, so a rolling restart does not
+drop requests. Keep `shutdown_delay` plus the 15-second drain shorter than your platform's termination grace period (30 seconds by default in Kubernetes).
+`/healthz` stays `200` while draining, so a liveness probe does not kill the pod early.
+
+A port that cannot be opened (already in use, bad address) is now a clear error at startup, naming the listener and address, instead of a failure later.
+
+## Configuration managed outside the console
+
+```yaml
+watch_config: 10s        # re-read the config file and connectors folder when they change
+admin:
+  read_only: true        # the console becomes a viewer
+```
+
+- `watch_config` applies a changed config **without a restart or a signal**, which is how a Kubernetes ConfigMap update reaches the pods (the kubelet
+  swaps the mounted file in place). A change that fails validation is rejected **once** (logged, audited, counted in `ccgateway_config_loads_total{result="error"}`)
+  and the running configuration keeps serving. Fix the file and the next change is applied. Listener addresses, certificates and the proxy CA still need a restart.
+- `admin.read_only` makes the console refuse saves and deletes (HTTP 403), because an edit made on one pod's disk cannot reach the others. You can still
+  browse, **Test connection**, **Test secret reference** and **Clear** the cache. Each form has a **Copy YAML** button that renders what you tried as the YAML
+  to put in your ConfigMap, Helm values or Git repository.
+
+## What each instance does on its own
+
+Each instance keeps its own cache, rate budget and cooldown. They do not talk to each other, so one instance failing never affects the others, and there is
+no shared state to run. The trade-off is that BeyondTrust sees the load of every instance; that is what the per-instance budget, the marker checks and the
+cooldown are for. If you outgrow that, the next step would be a shared cache, which this gateway does not have.
