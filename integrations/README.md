@@ -11,12 +11,13 @@ There are two kinds:
 - **Injecting proxy**: an HTTP API. The application calls it through the gateway's proxy and the gateway adds the credential. Nothing changes in the application except its proxy setting.
 - **CCP-compatible API**: a tool that already fetches credentials from a CCP-style endpoint. It only changes its base URL.
 
-34 integrations. Each page lists what the secret must contain, the connector, a test command, and exactly what the gateway sends.
+38 integrations. Each page lists what the secret must contain, the connector, a test command, and exactly what the gateway sends.
 
 ## AI & LLM
 
 | Integration | Vendor | How | Secret needs |
 |---|---|---|---|
+| [AI agent tool (Python or TypeScript): fetch a credential just in time](docs/agent-framework-tool.md) | Generic | CCP-compatible API | `password` |
 | [Anthropic API](docs/anthropic.md) | Anthropic | Injecting proxy | `password` |
 | [OpenAI API](docs/openai.md) | OpenAI | Injecting proxy | `password` |
 
@@ -26,7 +27,10 @@ There are two kinds:
 |---|---|---|---|
 | [Ansible (cyberark.pas.cyberark_credential)](docs/ansible-cyberark-pas.md) | Ansible | CCP-compatible API | `password` |
 | [Any application using a CCP-style API](docs/generic-ccp-client.md) | Generic | CCP-compatible API | `password` |
+| [Cloud VM or container (platform identity token)](docs/cloud-vm-identity-token.md) | Generic | CCP-compatible API | `password` |
+| [GitHub Actions (OIDC identity token)](docs/github-actions-oidc.md) | GitHub | CCP-compatible API | `password` |
 | [Jenkins pipeline (fetch a credential at run time)](docs/jenkins-pipeline-ccp.md) | Jenkins | CCP-compatible API | `password` |
+| [Kubernetes pod (service-account token)](docs/kubernetes-service-account.md) | Kubernetes | CCP-compatible API | `password` |
 | [Microsoft Power Automate Desktop](docs/power-automate-desktop.md) | Microsoft | CCP-compatible API | `password` |
 | [Rocket ASG-Zena](docs/rocket-asg-zena.md) | Rocket Software | CCP-compatible API | `password` |
 
