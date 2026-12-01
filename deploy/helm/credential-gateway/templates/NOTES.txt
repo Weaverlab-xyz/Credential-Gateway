@@ -1,0 +1,26 @@
+Credential Gateway {{ .Chart.AppVersion }} installed as "{{ include "cg.fullname" . }}" ({{ .Values.replicaCount }} replicas{{ if .Values.autoscaling.enabled }}, autoscaling {{ .Values.autoscaling.minReplicas }}-{{ .Values.autoscaling.maxReplicas }}{{ end }}).
+
+Applications reach it inside the cluster at:
+{{- if .Values.gateway.listeners.proxy.enabled }}
+  proxy        http://{{ include "cg.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.gateway.listeners.proxy.port }}
+{{- end }}
+{{- if .Values.gateway.listeners.ccp.enabled }}
+  CCP API      https://{{ include "cg.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.gateway.listeners.ccp.port }}/AIMWebService/api/Accounts
+{{- end }}
+
+Check it:
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "cg.fullname" . }}
+  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+
+Rate budgets: each Safe's rate_limit_rps is split across {{ include "cg.fleetSize" . }} instance(s).
+{{- if not .Values.safes }}
+
+NOTE: no Safes are configured yet (values: safes, connectors, callers). The gateway is running but serves nothing.
+{{- end }}
+{{- if .Values.gateway.admin.enabled }}
+
+The (read-only) console: kubectl -n {{ .Release.Namespace }} port-forward deploy/{{ include "cg.fullname" . }} {{ .Values.gateway.admin.port }}:{{ .Values.gateway.admin.port }}
+{{- end }}
+
+Safes, connectors, callers and accounts reload from the ConfigMap on their own (within about a minute of a helm upgrade).
+Changes to listeners, TLS or logging restart the pods automatically.

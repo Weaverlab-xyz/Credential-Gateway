@@ -1,0 +1,171 @@
+# Credential Gateway: Helm values. Every value is optional except the Safes/connectors you
+# want to serve. See docs/kubernetes.md for a worked example.
+
+replicaCount: 2
+
+image:
+  repository: ghcr.io/weaverlab-xyz/credential-gateway
+  tag: ""                 # defaults to the chart's appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+gateway:
+  logFormat: json         # json | text. Logs go to stderr.
+  shutdownDelay: 5s       # keep serving but report not-ready this long before closing (must be < terminationGracePeriodSeconds - 15s)
+  watchConfig: 10s        # apply ConfigMap changes without restarting pods (checked at this interval)
+  # How many gateway instances share each Safe's rate budget (safes[].rate_limit_rps is the
+  # WHOLE fleet's budget). 0 = derive: autoscaling.maxReplicas when autoscaling is on, else replicaCount.
+  fleetSize: 0
+  listeners:
+    proxy:
+      enabled: true
+      port: 3128
+    ccp:
+      enabled: true
+      port: 8443
+    ops:
+      port: 8081          # /healthz /readyz /metrics (never exposed by the Service; see networkPolicy)
+  tls:
+    # Secret with tls.crt and tls.key for the CCP endpoint (and the console, if enabled).
+    # Required while the CCP endpoint is enabled, unless insecureHTTP is true.
+    existingSecret: ""
+    # Optional Secret with the CA that signs client certificates, so callers can be matched by certificate name.
+    clientCA:
+      existingSecret: ""
+      key: ca.crt
+  insecureHTTP: false     # lab only: serve the CCP endpoint and console over plain HTTP
+  # Optional HTTPS interception for clients that use CONNECT. The Secret holds ca.crt and ca.key
+  # (make them with: ccgateway gen-ca -permit <domains>). Clients must trust ca.crt.
+  mitm:
+    existingSecret: ""
+  # The web console. In Kubernetes it is ALWAYS read-only: configuration lives in these values
+  # (or GitOps). You can still test connections and secret references, and clear the cache.
+  admin:
+    enabled: false
+    port: 9443
+    tokenSecret:
+      name: ""            # Secret holding the console token
+      key: token
+
+# --- What the gateway serves (the same objects as config.yaml). Credentials are never put here:
+# --- reference a file (api_key_file, token_file, ...) from secretMounts / workloadIdentity below.
+safes: []
+#  - name: wlc-prod
+#    type: workloadcreds
+#    site_id: 00000000-0000-0000-0000-000000000000
+#    token_file: /var/run/secrets/workload-identity/token
+#    cache_ttl: 5m
+#    rate_limit_rps: 20
+callers: []
+#  - name: ci
+#    cidrs: ["10.0.0.0/8"]
+ccpAccounts: []
+#  - safe: Prod
+#    object: db-reader
+#    provider: wlc-prod
+#    ref: {path: prod/db/reader}
+#    callers: [ci]
+connectors: {}            # name -> connector definition (one file per connector)
+#  github:
+#    match: {host: api.github.com}
+#    provider: wlc-prod
+#    ref: {path: prod/github/token}
+#    inject: {type: bearer}
+#    callers: [ci]
+
+# Workload identity for Workload Credentials: the platform issues a short-lived token (audience = your
+# site ID) into a file, so no secret is provisioned. Point the Safe's token_file at <mountPath>/token.
+workloadIdentity:
+  enabled: false
+  audience: ""
+  expirationSeconds: 3600
+  mountPath: /var/run/secrets/workload-identity
+
+# Mount existing Secrets as files (for api_key_file, client_secret_file, ...).
+secretMounts: []
+#  - name: ps-credentials
+#    secretName: ps-credentials
+#    mountPath: /var/run/secrets/ps
+extraEnv: []              # for *_env references, e.g. valueFrom.secretKeyRef
+extraVolumes: []
+extraVolumeMounts: []
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}         # e.g. cloud workload-identity annotations
+
+podAnnotations: {}
+podLabels: {}
+priorityClassName: ""
+# Must exceed gateway.shutdownDelay + 15s (the gateway's drain) so a stop is never cut short.
+terminationGracePeriodSeconds: 45
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi         # no CPU limit: throttling adds latency for no benefit here
+
+service:
+  type: ClusterIP
+  annotations: {}
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: null
+
+# Keep at least this many pods through voluntary disruptions (node drains, upgrades).
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Spread pods across nodes and zones so one failure never takes the service down.
+topologySpread:
+  enabled: true
+  whenUnsatisfiable: ScheduleAnyway
+affinity: {}
+nodeSelector: {}
+tolerations: []
+
+networkPolicy:
+  enabled: false
+  # Who may use the proxy / CCP endpoint (NetworkPolicyPeer entries). With the policy on and this
+  # empty, nothing can reach them.
+  allowFrom: []
+  # Who may scrape the ops port, e.g. your monitoring namespace.
+  allowMetricsFrom: []
+  egress:
+    enabled: true
+    ports: [443]          # outbound to the Safes and your upstream destinations (DNS is always allowed)
+    extra: []             # extra egress rules (NetworkPolicyEgressRule)
+
+monitoring:
+  prometheusAnnotations: true
+  podMonitor:
+    enabled: false        # needs the Prometheus Operator CRDs
+    interval: 30s
+    labels: {}
+
+# Restart pods when settings that cannot be reloaded change (listeners, TLS, logging, mounts).
+# Safes, connectors, callers and accounts reload on their own.
+rollOnRestartOnlyChanges: true

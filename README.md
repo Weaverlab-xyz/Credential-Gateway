@@ -30,6 +30,8 @@ Off by default, and set per Safe with per-connector overrides: a TTL, background
 
 For Kubernetes or a load-balanced pair: a per-Safe **rate-limit budget** split across the fleet (weighted by real API calls), a **429 cooldown** that honors `Retry-After` with jitter and answers clients `503` + `Retry-After`, probes and Prometheus **metrics** on an ops listener, JSON logs, audit to stdout, **automatic config reload** when the file changes, a graceful drain on shutdown, and a **read-only console** for declaratively managed config. See [docs/operations.md](docs/operations.md).
 
+On Kubernetes, use the Helm chart in [deploy/helm/credential-gateway](deploy/helm/credential-gateway): independent replicas, rolling restarts with no dropped requests, autoscaling, a PodDisruptionBudget, NetworkPolicy and config from a ConfigMap. See [docs/kubernetes.md](docs/kubernetes.md).
+
 ## Integrations
 
 A catalog of ready-made integrations, like a marketplace: GitHub, GitLab, Slack, Jira and Confluence, ServiceNow, Splunk, PagerDuty, Jenkins, OpenAI, Anthropic and more, plus generic templates for any Bearer, Basic, API-key or query-key API, and guides for tools that natively speak the CCP API (Ansible, Jenkins pipelines, your own scripts). In the console open **Integrations**, click **Use this integration**, and choose the Safe and the secret. Browse them in [integrations/](integrations/README.md); each one is a YAML file whose behavior is checked by tests.

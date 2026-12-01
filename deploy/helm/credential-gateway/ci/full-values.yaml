@@ -1,0 +1,99 @@
+# Everything switched on, to exercise every template.
+replicaCount: 3
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 9
+  targetCPUUtilizationPercentage: 65
+  targetMemoryUtilizationPercentage: 80
+
+gateway:
+  logFormat: json
+  shutdownDelay: 10s
+  watchConfig: 15s
+  tls:
+    existingSecret: gateway-tls
+    clientCA:
+      existingSecret: gateway-client-ca
+  mitm:
+    existingSecret: gateway-mitm-ca
+  admin:
+    enabled: true
+    tokenSecret: {name: gateway-admin-token, key: token}
+
+terminationGracePeriodSeconds: 60
+
+safes:
+  - name: wlc
+    type: workloadcreds
+    site_id: 00000000-0000-0000-0000-000000000000
+    token_file: /var/run/secrets/workload-identity/token
+    cache_ttl: 5m
+    cache_refresh_ahead: 30s
+    rate_limit_rps: 20
+  - name: ps
+    type: passwordsafe
+    base_url: https://passwordsafe.example.com
+    auth: apikey
+    api_key_file: /var/run/secrets/ps/api-key
+    runas: svc-gateway
+    rate_limit_rps: 12
+    rate_limit_burst: 8
+workloadIdentity:
+  enabled: true
+  audience: 00000000-0000-0000-0000-000000000000
+secretMounts:
+  - name: ps
+    secretName: ps-credentials
+    mountPath: /var/run/secrets/ps
+
+callers:
+  - name: apps
+    cidrs: ["10.0.0.0/8"]
+  - name: billing
+    app_id: billing
+    cidrs: ["10.1.0.0/16"]
+ccpAccounts:
+  - safe: Prod
+    object: db-reader
+    provider: ps
+    ref: {system: db01, account: svc-reader}
+    callers: [billing]
+    cache: {ttl: 1m}
+connectors:
+  github:
+    match: {host: api.github.com}
+    provider: wlc
+    ref: {path: prod/github/token}
+    inject: {type: bearer}
+    callers: [apps]
+    cache: {ttl: 10m}
+
+serviceAccount:
+  annotations:
+    example.com/identity: gateway
+podAnnotations:
+  example.com/team: platform
+podLabels:
+  team: platform
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: kubernetes.io/os, operator: In, values: [linux]}
+tolerations:
+  - {key: dedicated, operator: Equal, value: platform, effect: NoSchedule}
+
+networkPolicy:
+  enabled: true
+  allowFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: apps}}
+  allowMetricsFrom:
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+  egress:
+    ports: [443, 8443]
+monitoring:
+  podMonitor:
+    enabled: true
+    labels: {release: prometheus}
