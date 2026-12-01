@@ -20,7 +20,7 @@ type gateway struct {
 	dir     string // config directory
 	cfgPath string
 	port    int
-	out     *strings.Builder
+	out     *lockedBuf // written by the process while the test reads it
 }
 
 func freePort(t *testing.T) int {
@@ -95,7 +95,7 @@ func startGateway(t *testing.T) *gateway {
 
 func launchGateway(t *testing.T, bin string) *gateway {
 	t.Helper()
-	g := &gateway{dir: t.TempDir(), port: freePort(t), out: &strings.Builder{}}
+	g := &gateway{dir: t.TempDir(), port: freePort(t), out: &lockedBuf{}}
 	g.cfgPath = filepath.Join(g.dir, "config.yaml")
 	if err := os.Mkdir(filepath.Join(g.dir, "connectors"), 0o700); err != nil {
 		t.Fatal(err)
