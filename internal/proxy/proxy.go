@@ -29,6 +29,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/reqid"
 )
 
 type Handler struct {
@@ -117,7 +118,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // forward applies connector, caller and injection rules to an absolute-URI
 // request (from a plain proxy request or decrypted inside a CONNECT tunnel).
 func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
-	ev := audit.Event{Kind: "proxy", Ref: map[string]string{"host": r.URL.Host, "path": r.URL.Path, "method": r.Method}}
+	start := time.Now()
+	rid := reqid.ID(r)
+	traceparent, traceID := reqid.Trace(r.Header.Get("Traceparent"))
+	w.Header().Set(reqid.Header, rid)
+	ev := audit.Event{Kind: "proxy", RequestID: rid, TraceID: traceID, Ref: map[string]string{"host": r.URL.Host, "path": r.URL.Path, "method": r.Method}}
+	metrics.Default.AddGauge("ccgateway_inflight_requests", 1, "endpoint", "proxy")
+	defer func() {
+		metrics.Default.AddGauge("ccgateway_inflight_requests", -1, "endpoint", "proxy")
+		metrics.Default.Observe("ccgateway_request_duration_seconds", time.Since(start).Seconds(), "endpoint", "proxy", "connector", ev.Connector)
+	}()
 
 	c := h.Connectors.Find(r.URL.Host, r.Method, r.URL)
 	if c == nil {
@@ -184,6 +194,8 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	for _, hh := range hopHeaders {
 		out.Header.Del(hh)
 	}
+	out.Header.Set(reqid.Header, rid) // the destination's logs can be matched to ours
+	out.Header.Set("Traceparent", traceparent)
 	c.ShapeRequest(out) // header rules first: nothing configured there can override the credential
 	if err := c.Apply(out, fields); err != nil {
 		ev.Outcome, ev.Detail = "error", "inject: "+err.Error() // error names a field, never a value
@@ -213,6 +225,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	for _, hh := range hopHeaders {
 		resp.Header.Del(hh)
 	}
+	metrics.Default.Inc("ccgateway_upstream_responses_total", "connector", c.Name, "class", strconv.Itoa(resp.StatusCode/100)+"xx")
 	echoed := c.ShapeResponse(resp.Header, secrets)
 	for k, vs := range resp.Header {
 		for _, v := range vs {
@@ -244,7 +257,9 @@ func kind(err error) string {
 
 func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 	hostport := r.Host
-	ev := audit.Event{Kind: "proxy", Ref: map[string]string{"host": hostport, "method": "CONNECT"}}
+	rid := reqid.ID(r)
+	w.Header().Set(reqid.Header, rid)
+	ev := audit.Event{Kind: "proxy", RequestID: rid, Ref: map[string]string{"host": hostport, "method": "CONNECT"}}
 	if h.CA == nil {
 		ev.Outcome, ev.Detail = "denied", "CONNECT without proxy.mitm"
 		h.Audit.Log(ev)

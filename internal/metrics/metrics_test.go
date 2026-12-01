@@ -108,3 +108,43 @@ func TestContentType(t *testing.T) {
 		t.Fatalf("Prometheus expects its text format content type, got %q", ct)
 	}
 }
+
+func TestHistogramIsCumulativeAndHasSumAndCount(t *testing.T) {
+	r := metrics.New()
+	r.DescribeHistogram("req_seconds", "Latency.")
+	r.Observe("req_seconds", 0.02, "connector", "a")
+	r.Observe("req_seconds", 0.3, "connector", "a")
+	r.Observe("req_seconds", 100, "connector", "a") // beyond every bucket: only +Inf
+	var b strings.Builder
+	r.Expose(&b)
+	out := b.String()
+	for _, want := range []string{
+		"# TYPE req_seconds histogram",
+		`req_seconds_bucket{connector="a",le="0.025"} 1`,
+		`req_seconds_bucket{connector="a",le="0.5"} 2`,
+		`req_seconds_bucket{connector="a",le="30"} 2`,
+		`req_seconds_bucket{connector="a",le="+Inf"} 3`,
+		`req_seconds_count{connector="a"} 3`,
+		`req_seconds_sum{connector="a"} 100.32`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in:\n%s", want, out)
+		}
+	}
+	if r.HistogramCount("req_seconds", "connector", "a") != 3 {
+		t.Fatal("HistogramCount")
+	}
+}
+
+func TestInFlightGaugeGoesUpAndDown(t *testing.T) {
+	r := metrics.New()
+	r.DescribeGauge("inflight", "In flight.")
+	r.AddGauge("inflight", 1, "endpoint", "proxy")
+	r.AddGauge("inflight", 1, "endpoint", "proxy")
+	r.AddGauge("inflight", -1, "endpoint", "proxy")
+	var b strings.Builder
+	r.Expose(&b)
+	if !strings.Contains(b.String(), "# TYPE inflight gauge") || !strings.Contains(b.String(), `inflight{endpoint="proxy"} 1`) {
+		t.Fatalf("%s", b.String())
+	}
+}

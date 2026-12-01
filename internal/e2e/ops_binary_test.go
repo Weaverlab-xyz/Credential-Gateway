@@ -118,7 +118,7 @@ func TestOpsEndpointServesProbesAndMetrics(t *testing.T) {
 		"ccgateway_ready 1",
 		"ccgateway_build_info{",
 		`ccgateway_config_loads_total{result="ok"} 1`,
-		`ccgateway_requests_total{kind="ccp",outcome="denied"} 1`,
+		`ccgateway_requests_total{caller="",kind="ccp",outcome="denied"} 1`,
 		`ccgateway_cache_events_total{event="hit"} 0`,
 	} {
 		if !strings.Contains(metrics, want) {

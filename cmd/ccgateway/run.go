@@ -207,12 +207,13 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 }
 
 // recordRequest turns audit events into request metrics. Labels are limited to bounded,
-// configured names; no caller identity or secret is ever a label.
+// configured names (a connector, a caller's configured name); a network address, certificate,
+// token or secret is never a label.
 func recordRequest(e audit.Event) {
 	switch e.Kind {
 	case "proxy":
-		metrics.Default.Inc("ccgateway_requests_total", "kind", "proxy", "outcome", e.Outcome, "connector", e.Connector)
+		metrics.Default.Inc("ccgateway_requests_total", "kind", "proxy", "outcome", e.Outcome, "connector", e.Connector, "caller", e.Caller)
 	case "ccp":
-		metrics.Default.Inc("ccgateway_requests_total", "kind", "ccp", "outcome", e.Outcome)
+		metrics.Default.Inc("ccgateway_requests_total", "kind", "ccp", "outcome", e.Outcome, "caller", e.Caller)
 	}
 }
