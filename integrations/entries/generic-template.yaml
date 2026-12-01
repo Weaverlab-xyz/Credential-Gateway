@@ -1,0 +1,29 @@
+id: generic-template
+name: "Any API: custom header from a template"
+vendor: "Generic"
+category: "Generic templates"
+pattern: proxy
+summary: "Template for APIs with an unusual credential format, built from the secret's fields."
+description: |
+  Use this when the service is not in the catalog and needs a custom header value, for example `Token {{.password}}`.
+tags: ["template"]
+docs_url: "https://github.com/Weaverlab-xyz/Credential-Gateway/blob/main/docs/admin-guide.md"
+secret:
+  describe: "Any secret; the template can use any of its fields (for example password, username)."
+  fields: ["password"]
+connector:
+  match:
+    host: "api.example.com"
+  inject:
+    type: "template"
+    header: "Authorization"
+    template: "Token {{.password}}"
+host_editable: true
+host_hint: "api.example.com"
+verify:
+  header: "Authorization"
+  value: "Token SECRET"
+test:
+  - "curl -x http://localhost:3128 http://api.example.com/"
+notes:
+  - "Fields available to the template depend on the Safe: Password Safe gives username/password/address; Workload Credentials gives the keys stored in the secret."

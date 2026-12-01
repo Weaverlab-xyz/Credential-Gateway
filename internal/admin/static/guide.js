@@ -76,10 +76,11 @@ function buildStart(state, redraw) {
     },
     {
       title: 'Connect an application', done: nApps > 0,
-      why: 'A connector tells the proxy which destination gets which secret injected, and for whom. A CCP account does the same for apps that already call a CCP-style API.',
-      action: ['Create a connector', 'connectors'],
+      why: 'Start from a ready-made integration (GitHub, Slack, Jira, OpenAI and more) or build a connector from scratch. A CCP account does the same for apps that already call a CCP-style API.',
+      action: ['Browse integrations', 'integrations'],
       body: () => [
-        h('p', {}, 'Pick the destination host, the Safe and the secret, and how to inject it (Basic, Bearer, a header, a query parameter, or a template). Use Test secret reference to confirm the secret exists. It lists field names only, never values.'),
+        h('p', {}, h('strong', {}, 'Easiest: '), 'open Integrations, find your tool and click Use this integration. The connector form opens pre-filled; you only choose the Safe and the secret.'),
+        h('p', {}, 'Or create one yourself: pick the destination host, the Safe and the secret, and how to inject it (Basic, Bearer, a header, a query parameter, or a template). Use Test secret reference to confirm the secret exists. It lists field names only, never values.'),
         h('p', { class: 'help' }, 'Then tick which callers may use it. If no caller is ticked, nobody can.'),
       ],
     },
@@ -207,4 +208,78 @@ function helpView() {
           h('li', {}, 'Credentials an application supplies are removed before injection; redirects are never followed.'),
           h('li', {}, 'Every request and every console change is in a tamper-evident audit log with no secret values.'),
           h('li', {}, 'Password Safe requests are always checked back in; dynamic leases are revoked on shutdown.')))));
+}
+
+// ---------- Integrations ----------
+const INTEGRATION_DOCS = 'https://github.com/Weaverlab-xyz/Credential-Gateway/blob/main/integrations/docs/';
+
+// "Use this integration" opens the connector form prefilled; the admin chooses the Safe, the secret and the callers.
+function useIntegration(e) {
+  if (!(S.providers || []).length) { alert('Connect a Safe first (Safes tab), then come back and use this integration.'); goto('safes'); return; }
+  const inject = {};
+  for (const [k, v] of Object.entries(e.connector.inject || {})) if (v) inject[k] = v;
+  const match = { host: e.connector.match.host };
+  if (e.connector.match.path_prefix) match.path_prefix = e.connector.match.path_prefix;
+  const taken = (S.connectors || []).map(c => c.name);
+  let name = e.id, n = 2;
+  while (taken.includes(name)) name = e.id + '-' + (n++);
+  pendingConnector = { __from: e.name, name, match, provider: S.providers[0].name, ref: {}, inject, callers: [] };
+  goto('connectors');
+}
+
+function integrationsView() {
+  const root = h('div');
+  const st = { list: null, q: '', cat: '', kind: '' };
+  const draw = () => {
+    if (!st.list) return root.replaceChildren(h('p', { class: 'sub' }, 'Loading the catalog...'));
+    const q = st.q.trim().toLowerCase();
+    const shown = st.list.filter(e =>
+      (!st.cat || e.category === st.cat) && (!st.kind || e.pattern === st.kind) &&
+      (!q || [e.name, e.vendor, e.summary, ...(e.tags || [])].join(' ').toLowerCase().includes(q)));
+    const cats = [...new Set(st.list.map(e => e.category))].sort();
+    const search = h('input', { type: 'search', placeholder: 'Search integrations', value: st.q });
+    search.addEventListener('input', () => { st.q = search.value; const pos = search.selectionStart; draw(); const i = root.querySelector('input[type=search]'); i.focus(); i.setSelectionRange(pos, pos); });
+    const catSel = h('select', {}, h('option', { value: '' }, 'All categories'), ...cats.map(c => h('option', { value: c }, c)));
+    catSel.value = st.cat; catSel.addEventListener('change', () => { st.cat = catSel.value; draw(); });
+    const kindSel = h('select', {}, h('option', { value: '' }, 'All types'), h('option', { value: 'proxy' }, 'Injecting proxy'), h('option', { value: 'ccp' }, 'CCP-compatible API'));
+    kindSel.value = st.kind; kindSel.addEventListener('change', () => { st.kind = kindSel.value; draw(); });
+    root.replaceChildren(
+      h('p', { class: 'sub' }, 'Ready-made setups for popular tools and APIs. Pick one and the connector form opens pre-filled; you choose the Safe and the secret.'),
+      h('div', { class: 'row', style: 'margin-bottom:12px' }, search, catSel, kindSel),
+      h('p', { class: 'help' }, shown.length + ' of ' + st.list.length + ' integrations'),
+      ...shown.map(e => integrationCard(e)),
+      shown.length ? null : h('div', { class: 'card' }, 'Nothing matches. The Generic templates cover any API that takes a Bearer token, Basic auth, an API-key header or a query key.'));
+  };
+  draw();
+  api('GET', '/api/integrations').then(l => { st.list = l; draw(); }).catch(err => root.replaceChildren(h('div', { class: 'msg bad' }, err.message)));
+  return root;
+}
+
+function integrationCard(e) {
+  const isProxy = e.pattern === 'proxy';
+  const details = [h('p', {}, (e.description || '').trim())];
+  details.push(h('p', {}, h('strong', {}, 'The secret must contain: '), (e.secret && e.secret.describe) || '',
+    h('span', { class: 'help' }, ' (fields: ' + ((e.secret && e.secret.fields) || []).join(', ') + ')')));
+  if (isProxy && e.host_editable) details.push(h('div', { class: 'tip' }, 'Change the destination host to yours (for example ' + e.host_hint + ').'));
+  if (isProxy) {
+    details.push(h('p', {}, h('strong', {}, 'Try it'), ' from an allowed caller:'));
+    (e.test || []).forEach(t => details.push(cmd(t)));
+  } else {
+    details.push(h('p', {}, h('strong', {}, 'Set it up')), h('pre', { style: 'white-space:pre-wrap' }, (e.setup || '').trim()));
+    (e.snippets || []).forEach(s => { details.push(h('p', {}, h('strong', {}, s.title))); details.push(cmd(s.code)); });
+    if (e.status === 'from-docs') details.push(h('div', { class: 'tip' }, 'Written from the tool\'s public documentation; not yet run against the gateway.'));
+  }
+  if ((e.notes || []).length) details.push(h('ul', {}, ...e.notes.map(n => h('li', {}, n))));
+  details.push(h('p', { class: 'help' }, h('a', { href: INTEGRATION_DOCS + e.id + '.md', target: '_blank', rel: 'noopener' }, 'Full page'), ' | ',
+    h('a', { href: e.docs_url, target: '_blank', rel: 'noopener' }, 'Vendor documentation')));
+  return h('div', { class: 'card' },
+    h('div', { class: 'row' },
+      h('div', {}, h('h2', {}, e.name),
+        h('span', { class: 'tag' }, e.category), h('span', { class: 'tag' }, isProxy ? 'Injecting proxy' : 'CCP-compatible API'),
+        h('span', { class: 'help' }, e.vendor),
+        h('p', { class: 'sub', style: 'margin:6px 0 0' }, e.summary)),
+      h('div', { class: 'fit' }, isProxy
+        ? h('button', { class: 'btn pri', onclick: () => useIntegration(e) }, 'Use this integration')
+        : h('button', { class: 'btn', onclick: () => goto('callers') }, 'Add a CCP account'))),
+    h('details', {}, h('summary', {}, 'Details'), h('div', {}, ...details)));
 }

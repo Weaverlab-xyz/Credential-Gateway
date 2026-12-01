@@ -1,0 +1,29 @@
+id: elasticsearch
+name: "Elasticsearch API"
+vendor: "Elastic"
+category: "Observability"
+pattern: proxy
+summary: "Inject an Elasticsearch API key for scripts and services."
+description: |
+  Calls get `Authorization: ApiKey <key>`. Store the **encoded** API key value (the base64 of id:api_key) in the secret.
+tags: ["search", "logging", "api"]
+docs_url: "https://www.elastic.co/guide/en/elasticsearch/reference/current/security-api-create-api-key.html"
+secret:
+  describe: "The encoded Elasticsearch API key."
+  fields: ["password"]
+connector:
+  match:
+    host: "elasticsearch.example.com:9200"
+  inject:
+    type: "header"
+    header: "Authorization"
+    prefix: "ApiKey "
+host_editable: true
+host_hint: "elasticsearch.example.com:9200"
+verify:
+  header: "Authorization"
+  value: "ApiKey SECRET"
+test:
+  - "curl -x http://localhost:3128 http://elasticsearch.example.com:9200/_cluster/health"
+notes:
+  - "Use host:port exactly as clients call it."

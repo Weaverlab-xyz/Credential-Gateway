@@ -1,0 +1,29 @@
+id: anthropic
+name: "Anthropic API"
+vendor: "Anthropic"
+category: "AI & LLM"
+pattern: proxy
+summary: "Let applications and agents call the Anthropic API without holding the API key."
+description: |
+  Calls to api.anthropic.com/v1 get the key in the x-api-key header.
+tags: ["llm", "ai-agents", "api"]
+docs_url: "https://docs.anthropic.com/en/api/getting-started"
+secret:
+  describe: "An Anthropic API key."
+  fields: ["password"]
+connector:
+  match:
+    host: "api.anthropic.com"
+    path_prefix: "/v1"
+  inject:
+    type: "header"
+    header: "x-api-key"
+host_editable: false
+verify:
+  header: "X-Api-Key"
+  value: "SECRET"
+test:
+  - "curl -x http://localhost:3128 http://api.anthropic.com/v1/models -H \"anthropic-version: 2023-06-01\""
+notes:
+  - "The calling client still sends the anthropic-version header. SDKs insist on an API key: give them any placeholder; the gateway replaces the x-api-key header."
+  - "Point the SDK at http://api.anthropic.com and set its HTTP proxy to the gateway (the gateway connects to Anthropic over HTTPS)."

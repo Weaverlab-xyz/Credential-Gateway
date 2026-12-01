@@ -199,7 +199,7 @@ func TestCCPEndpoint(t *testing.T) {
 		return resp.StatusCode, m
 	}
 	code, m := get("AppID=billing&Safe=Prod&Object=db")
-	if code != 200 || m["Content"] != "wlc-key" || m["Folder"] != "Prod" {
+	if code != 200 || m["Content"] != "wlc-key" || m["Safe"] != "Prod" || m["Folder"] != "Root" {
 		t.Fatalf("ccp: %d %v", code, m)
 	}
 	if code, _ := get("AppID=wrong&Safe=Prod&Object=db"); code != 403 {

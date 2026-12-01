@@ -1,0 +1,52 @@
+id: generic-ccp-client
+name: "Any application using a CCP-style API"
+vendor: "Generic"
+category: "Automation"
+pattern: ccp
+status: tested
+summary: "Call the gateway's CCP-compatible endpoint from your own scripts and applications."
+description: |
+  Applications built for a CCP-style credential API only need a new base URL. The request is
+  `GET /AIMWebService/api/Accounts` with an `AppID` and either `Safe` + `Object` or a `Query` string.
+  The response is JSON with `Content` (the password), `UserName`, `Address`, `Name`, `Safe` and `Folder`.
+tags: ["ccp", "api", "scripts"]
+docs_url: "https://github.com/Weaverlab-xyz/Credential-Gateway/blob/main/docs/admin-guide.md"
+secret:
+  describe: "Whatever the CCP account maps to. Text and file secrets from Secrets Safe are returned in Content."
+  fields: ["password"]
+setup: |
+  1. In the gateway console open *Callers & CCP*.
+  2. Add a **caller** for the application: its network range (and an AppID, which is only a label, so never use it alone).
+  3. Add a **CCP account**: choose the Safe name and Object name the application will ask for, map them to a Safe and secret, and tick the caller.
+  4. Call the endpoint (below). A request that does not match gets `403` with the same body whether the account does not exist or the caller is not allowed.
+  5. Supported lookups: `Safe`, `Folder` (accepted, defaults to `Root`) and `Object`, as separate parameters or as `Query=Safe=X;Folder=Y;Object=Z`. Other query fields and a `QueryFormat` other than `Exact` get `400` (error code `CCGW003`).
+snippets:
+  - title: "curl"
+    lang: bash
+    code: |
+      curl --cacert gateway-ca.pem \
+        "https://gateway.example.com:8443/AIMWebService/api/Accounts?AppID=billing&Safe=Prod&Object=db-reader"
+  - title: "PowerShell"
+    lang: powershell
+    code: |
+      $r = Invoke-RestMethod "https://gateway.example.com:8443/AIMWebService/api/Accounts?AppID=billing&Safe=Prod&Object=db-reader"
+      $password = $r.Content
+  - title: "Python"
+    lang: python
+    code: |
+      import requests
+      r = requests.get(
+          "https://gateway.example.com:8443/AIMWebService/api/Accounts",
+          params={"AppID": "billing", "Safe": "Prod", "Object": "db-reader"},
+          verify="gateway-ca.pem", timeout=10,
+      )
+      r.raise_for_status()
+      password = r.json()["Content"]
+  - title: "Query form"
+    lang: bash
+    code: |
+      curl --cacert gateway-ca.pem -G "https://gateway.example.com:8443/AIMWebService/api/Accounts" \
+        --data-urlencode "AppID=billing" --data-urlencode "Query=Safe=Prod;Folder=Root;Object=db-reader"
+notes:
+  - "Never log the response. Responses carry `Cache-Control: no-store`; do not cache them yourself longer than you must."
+  - "Error bodies are `{\"ErrorCode\": \"CCGW00x\", \"ErrorMsg\": \"...\"}` with the gateway's own codes: CCGW001 denied or not found, CCGW002 the Safe could not provide the credential, CCGW003 malformed or unsupported query, CCGW004 not a GET."

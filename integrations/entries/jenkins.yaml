@@ -1,0 +1,27 @@
+id: jenkins
+name: "Jenkins API"
+vendor: "Jenkins"
+category: "Developer tools"
+pattern: proxy
+summary: "Call the Jenkins remote API with a user and API token the caller never sees."
+description: |
+  Calls get HTTP Basic credentials: the user name and the user's API token.
+tags: ["ci-cd", "automation", "api"]
+docs_url: "https://www.jenkins.io/doc/book/system-administration/authenticating-scripted-clients/"
+secret:
+  describe: "A Jenkins user name and that user's API token (not the password)."
+  fields: ["username", "password"]
+connector:
+  match:
+    host: "jenkins.example.com"
+  inject:
+    type: "basic"
+host_editable: true
+host_hint: "jenkins.example.com"
+verify:
+  header: "Authorization"
+  value: "Basic c3ZjLXVzZXI6U0VDUkVU"
+test:
+  - "curl -x http://localhost:3128 http://jenkins.example.com/api/json"
+notes:
+  - "Replace the host with your Jenkins server (add :port if it is not 443)."

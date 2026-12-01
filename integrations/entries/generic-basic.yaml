@@ -1,0 +1,25 @@
+id: generic-basic
+name: "Any API: HTTP Basic"
+vendor: "Generic"
+category: "Generic templates"
+pattern: proxy
+summary: "Template for any API that takes HTTP Basic credentials."
+description: |
+  Use this when the service is not in the catalog. The secret needs a username and a password.
+tags: ["template"]
+docs_url: "https://github.com/Weaverlab-xyz/Credential-Gateway/blob/main/docs/admin-guide.md"
+secret:
+  describe: "A username and password."
+  fields: ["username", "password"]
+connector:
+  match:
+    host: "api.example.com"
+  inject:
+    type: "basic"
+host_editable: true
+host_hint: "api.example.com"
+verify:
+  header: "Authorization"
+  value: "Basic c3ZjLXVzZXI6U0VDUkVU"
+test:
+  - "curl -x http://localhost:3128 http://api.example.com/"

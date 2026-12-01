@@ -1,0 +1,25 @@
+id: generic-bearer
+name: "Any API: Bearer token"
+vendor: "Generic"
+category: "Generic templates"
+pattern: proxy
+summary: "Template for any API that takes `Authorization: Bearer <token>`."
+description: |
+  Use this when the service is not in the catalog. Set the destination host and choose the Safe secret.
+tags: ["template"]
+docs_url: "https://github.com/Weaverlab-xyz/Credential-Gateway/blob/main/docs/admin-guide.md"
+secret:
+  describe: "A token or API key stored in the password field."
+  fields: ["password"]
+connector:
+  match:
+    host: "api.example.com"
+  inject:
+    type: "bearer"
+host_editable: true
+host_hint: "api.example.com"
+verify:
+  header: "Authorization"
+  value: "Bearer SECRET"
+test:
+  - "curl -x http://localhost:3128 http://api.example.com/"

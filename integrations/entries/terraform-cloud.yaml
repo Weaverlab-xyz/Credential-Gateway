@@ -1,0 +1,27 @@
+id: terraform-cloud
+name: "HCP Terraform / Terraform Enterprise API"
+vendor: "HashiCorp"
+category: "Developer tools"
+pattern: proxy
+summary: "Inject a Terraform API token for automation that drives runs and workspaces."
+description: |
+  Calls to the Terraform API get the token as a Bearer credential.
+tags: ["terraform", "iac", "api"]
+docs_url: "https://developer.hashicorp.com/terraform/cloud-docs/api-docs"
+secret:
+  describe: "An HCP Terraform / Terraform Enterprise team or user API token."
+  fields: ["password"]
+connector:
+  match:
+    host: "app.terraform.io"
+  inject:
+    type: "bearer"
+host_editable: true
+host_hint: "app.terraform.io"
+verify:
+  header: "Authorization"
+  value: "Bearer SECRET"
+test:
+  - "curl -x http://localhost:3128 http://app.terraform.io/api/v2/account/details"
+notes:
+  - "Terraform Enterprise: use your own host name."

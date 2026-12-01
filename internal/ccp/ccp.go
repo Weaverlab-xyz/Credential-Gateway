@@ -1,20 +1,40 @@
-// Package ccp serves a CCP-compatible REST endpoint so apps already integrated
-// with CyberArk/Idira CCP can fetch credentials from any configured safe.
+// Package ccp serves a CCP-compatible REST endpoint so applications already built for
+// a CCP-style credential API can fetch credentials from any configured safe.
 //
-//	GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=
-//	-> {"Content","UserName","Address","Name","Folder","PolicyID":...}
+//	GET /AIMWebService/api/Accounts?AppID=<id>&Safe=<safe>&Object=<object>[&Folder=<folder>]
+//	GET /AIMWebService/api/Accounts?AppID=<id>&Query=Safe=<safe>;Folder=<folder>;Object=<object>
+//	-> {"Content","UserName","Address","Name","Safe","Folder"}
+//
+// Supported lookup fields are Safe, Folder and Object (exact match). Folder is accepted
+// for compatibility and defaults to "Root"; accounts are identified by Safe + Object.
+// Any other Query field (UserName, Address, Database, PolicyID ...) or a QueryFormat
+// other than Exact is refused with 400 rather than silently ignored, because ignoring
+// a filter could hand back the wrong credential.
+//
+// Error bodies are {"ErrorCode","ErrorMsg"} with the gateway's own codes (CCGW...).
 package ccp
 
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/identity"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+)
+
+// Gateway error codes returned in ErrorCode.
+const (
+	CodeDenied      = "CCGW001" // unknown account or caller not permitted (indistinguishable on purpose)
+	CodeUnavailable = "CCGW002" // the safe could not provide the credential
+	CodeBadRequest  = "CCGW003" // malformed or unsupported query
+	CodeMethod      = "CCGW004" // not a GET
 )
 
 type Handler struct {
@@ -26,7 +46,7 @@ type Handler struct {
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/AIMWebService/api/Accounts", h.accounts)
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	return mux
 }
 
@@ -38,22 +58,83 @@ type errBody struct {
 func fail(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(errBody{code, msg})
+	_ = json.NewEncoder(w).Encode(errBody{code, msg})
+}
+
+// lookup is what a request asks for.
+type lookup struct{ safe, folder, object string }
+
+// parseLookup reads the separate Safe/Folder/Object parameters and/or the
+// semicolon-separated Query parameter. Values given both ways must agree.
+func parseLookup(q url.Values) (lookup, error) {
+	l := lookup{safe: q.Get("Safe"), folder: q.Get("Folder"), object: q.Get("Object")}
+	if f := q.Get("QueryFormat"); f != "" && !strings.EqualFold(f, "exact") {
+		return l, fmt.Errorf("unsupported QueryFormat %q (only Exact is supported)", f)
+	}
+	raw := q.Get("Query")
+	if raw == "" {
+		return l, nil
+	}
+	set := func(dst *string, key, v string) error {
+		if *dst != "" && *dst != v {
+			return fmt.Errorf("%s is given twice with different values", key)
+		}
+		*dst = v
+		return nil
+	}
+	for _, part := range strings.Split(raw, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			return l, fmt.Errorf("malformed Query entry %q (expected Key=Value)", part)
+		}
+		var err error
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "safe":
+			err = set(&l.safe, "Safe", strings.TrimSpace(v))
+		case "folder":
+			err = set(&l.folder, "Folder", strings.TrimSpace(v))
+		case "object":
+			err = set(&l.object, "Object", strings.TrimSpace(v))
+		default:
+			err = fmt.Errorf("unsupported Query field %q (use Safe, Folder or Object)", strings.TrimSpace(k))
+		}
+		if err != nil {
+			return l, err
+		}
+	}
+	return l, nil
 }
 
 func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		fail(w, 405, "METHOD", "GET only")
+		fail(w, http.StatusMethodNotAllowed, CodeMethod, "GET only")
 		return
 	}
 	q := r.URL.Query()
-	appID, safe, object := q.Get("AppID"), q.Get("Safe"), q.Get("Object")
-	ev := audit.Event{Kind: "ccp", Ref: map[string]string{"safe": safe, "object": object, "app_id": appID}}
+	appID := q.Get("AppID")
+	ev := audit.Event{Kind: "ccp", Ref: map[string]string{"app_id": appID}}
+
+	lk, err := parseLookup(q)
+	if err != nil {
+		ev.Outcome, ev.Detail = "denied", "malformed or unsupported query"
+		h.Audit.Log(ev)
+		fail(w, http.StatusBadRequest, CodeBadRequest, err.Error())
+		return
+	}
+	ev.Ref["safe"], ev.Ref["object"] = lk.safe, lk.object
+	folder := lk.folder
+	if folder == "" {
+		folder = "Root"
+	}
 
 	var acct *config.CCPAccount
 	for i := range h.Cfg.Accounts {
 		a := &h.Cfg.Accounts[i]
-		if a.Safe == safe && a.Object == object {
+		if lk.safe != "" && lk.object != "" && a.Safe == lk.safe && a.Object == lk.object {
 			acct = a
 			break
 		}
@@ -69,7 +150,7 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	if !allowed {
 		ev.Outcome, ev.Detail = "denied", "unknown account or caller not permitted"
 		h.Audit.Log(ev)
-		fail(w, 403, "APPAP008E", "Account not found or access denied")
+		fail(w, http.StatusForbidden, CodeDenied, "Account not found or access denied")
 		return
 	}
 	ev.Caller, ev.Provider = caller, acct.Provider
@@ -78,14 +159,14 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		ev.Outcome, ev.Detail = "error", errKind(err)
 		h.Audit.Log(ev)
-		status := 502
+		status := http.StatusBadGateway
 		switch {
 		case errors.Is(err, provider.ErrNotFound):
-			status = 404
+			status = http.StatusNotFound
 		case errors.Is(err, provider.ErrRateLimited):
-			status = 503
+			status = http.StatusServiceUnavailable
 		}
-		fail(w, status, "APPAP004E", "Credential unavailable: "+errKind(err))
+		fail(w, status, CodeUnavailable, "Credential unavailable: "+errKind(err))
 		return
 	}
 	ev.Outcome = "ok"
@@ -99,12 +180,13 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 			content = fields["content"]
 		}
 	}
-	json.NewEncoder(w).Encode(map[string]any{
+	_ = json.NewEncoder(w).Encode(map[string]any{
 		"Content":  content,
 		"UserName": fields["username"],
 		"Address":  fields["address"],
-		"Name":     object,
-		"Folder":   safe,
+		"Name":     lk.object,
+		"Safe":     lk.safe,
+		"Folder":   folder,
 	})
 }
 

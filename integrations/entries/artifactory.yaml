@@ -1,0 +1,27 @@
+id: artifactory
+name: "JFrog Artifactory"
+vendor: "JFrog"
+category: "Developer tools"
+pattern: proxy
+summary: "Inject an Artifactory access token for build and release automation."
+description: |
+  Calls get the token as a Bearer credential.
+tags: ["artifacts", "ci-cd", "api"]
+docs_url: "https://jfrog.com/help/"
+secret:
+  describe: "An Artifactory access token."
+  fields: ["password"]
+connector:
+  match:
+    host: "artifactory.example.com"
+  inject:
+    type: "bearer"
+host_editable: true
+host_hint: "yourcompany.jfrog.io"
+verify:
+  header: "Authorization"
+  value: "Bearer SECRET"
+test:
+  - "curl -x http://localhost:3128 http://artifactory.example.com/artifactory/api/system/ping"
+notes:
+  - "Replace the host with your JFrog platform host."

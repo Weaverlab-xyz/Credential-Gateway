@@ -1,0 +1,26 @@
+id: generic-api-key-header
+name: "Any API: API key in a header"
+vendor: "Generic"
+category: "Generic templates"
+pattern: proxy
+summary: "Template for any API that takes its key in a custom header such as X-Api-Key."
+description: |
+  Use this when the service is not in the catalog. Change the header name to what the service expects.
+tags: ["template"]
+docs_url: "https://github.com/Weaverlab-xyz/Credential-Gateway/blob/main/docs/admin-guide.md"
+secret:
+  describe: "An API key stored in the password field."
+  fields: ["password"]
+connector:
+  match:
+    host: "api.example.com"
+  inject:
+    type: "header"
+    header: "X-Api-Key"
+host_editable: true
+host_hint: "api.example.com"
+verify:
+  header: "X-Api-Key"
+  value: "SECRET"
+test:
+  - "curl -x http://localhost:3128 http://api.example.com/"

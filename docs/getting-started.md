@@ -82,7 +82,7 @@ To try things from the same computer, click **Add test caller for this computer*
 
 ## 6. Connect an application
 
-**Through the proxy** (any application that can use an HTTP proxy): open **Connectors, New connector**.
+**Through the proxy** (any application that can use an HTTP proxy): the easiest way is **Integrations**. Find your tool (GitHub, Slack, Jira, OpenAI and more, or a generic template), click **Use this integration**, and the connector form opens pre-filled; you only choose the Safe and the secret (steps 2 and 4 below). To build one from scratch, open **Connectors, New connector**.
 
 1. **Destination host**, for example `api.example.com`, and optionally a path prefix such as `/v1`.
 2. **Safe** and the **secret** to use (path, or system and account, or folder and title).

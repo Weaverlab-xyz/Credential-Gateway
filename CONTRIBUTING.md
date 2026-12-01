@@ -22,6 +22,9 @@ Go version: see `go.mod`.
 2. Describe what and why, and anything a reviewer should look at closely.
 3. CI must be green. Live-tenant checks are manual; say in the PR what you did or did not verify live.
 
+## Adding an integration
+Copy a file in `integrations/entries/`, change it, and run `go run ./tools/gen-integration-docs` to regenerate the pages. A proxy entry must declare under `verify` the exact header or query parameter it produces; the tests apply the connector and check it, check the entry is complete, and fail if the generated pages are out of date. Use vendor documentation for the authentication scheme and say what the secret must contain.
+
 ## Adding a safe (provider)
 Implement `provider.Provider` (and optionally `provider.Pinger`), register it in `init()`, add a schema entry in `internal/admin/schema.go`,
 tests against a mock server, and documentation in `docs/admin-guide.md`.

@@ -22,6 +22,10 @@ Back-ends (providers), selectable per connector/account, any number of instances
 Adding a downstream app is a connector YAML file in `connectors/`, with no code. Adding a safe is a
 package implementing `provider.Provider`.
 
+## Integrations
+
+A catalog of ready-made integrations, like a marketplace: GitHub, GitLab, Slack, Jira and Confluence, ServiceNow, Splunk, PagerDuty, Jenkins, OpenAI, Anthropic and more, plus generic templates for any Bearer, Basic, API-key or query-key API, and guides for tools that natively speak the CCP API (Ansible, Jenkins pipelines, your own scripts). In the console open **Integrations**, click **Use this integration**, and choose the Safe and the secret. Browse them in [integrations/](integrations/README.md); each one is a YAML file whose behavior is checked by tests.
+
 ## Web console
 
 An embedded admin console (no extra install) configures safes, connectors, callers and CCP accounts, with

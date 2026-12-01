@@ -1,0 +1,38 @@
+id: jenkins-pipeline-ccp
+name: "Jenkins pipeline (fetch a credential at run time)"
+vendor: "Jenkins"
+category: "Automation"
+pattern: ccp
+status: from-docs
+summary: "Fetch a credential inside a Jenkins pipeline step from the gateway's CCP-compatible API."
+description: |
+  A pipeline step can call the gateway's CCP-compatible endpoint with `curl` and use the credential for the rest of that
+  step, so the secret is never stored in Jenkins. This is a plain HTTP pattern, not a Jenkins plugin.
+tags: ["jenkins", "ci-cd", "ccp"]
+docs_url: "https://www.jenkins.io/doc/book/pipeline/"
+secret:
+  describe: "Whatever the CCP account maps to; the pipeline reads Content from the JSON response."
+  fields: ["password"]
+setup: |
+  1. In the gateway console open *Callers & CCP* and add a **caller** for the Jenkins agents: their network range (use the agents' addresses, not the controller's, if agents make the call).
+  2. Add a **CCP account** mapping Safe/Object (for example `CI` / `deploy-key`) to a Safe and secret, with that caller ticked.
+  3. Make the gateway's CA trusted by the agents (or pass `--cacert`).
+  4. Use the step below. It needs `curl` and `jq` on the agent.
+snippets:
+  - title: "Declarative pipeline step (Linux agent)"
+    lang: groovy
+    code: |
+      stage('Deploy') {
+        steps {
+          sh '''
+            set +x   # never echo the credential
+            PASSWORD=$(curl -fsS --cacert /etc/ssl/gateway-ca.pem \
+              "https://gateway.example.com:8443/AIMWebService/api/Accounts?AppID=jenkins&Safe=CI&Object=deploy-key" \
+              | jq -r .Content)
+            ./deploy.sh --password "$PASSWORD"
+          '''
+        }
+      }
+notes:
+  - "Written as a generic pattern, not run against a Jenkins instance. Adapt the step to your agent OS (use `Invoke-RestMethod` on Windows agents)."
+  - "The credential only exists in that step's environment. Do not write it to the workspace or echo it; avoid `set -x` and shell tracing."

@@ -1,0 +1,27 @@
+id: github
+name: "GitHub API"
+vendor: "GitHub"
+category: "Developer tools"
+pattern: proxy
+summary: "Give automation a GitHub token without putting it in the pipeline or script."
+description: |
+  Calls to api.github.com get the stored token as a Bearer credential. Use a fine-grained token limited to the repositories and permissions the automation needs.
+tags: ["git", "ci-cd", "api"]
+docs_url: "https://docs.github.com/en/rest/authentication/authenticating-to-the-rest-api"
+secret:
+  describe: "A GitHub personal access token (fine-grained recommended) or app installation token."
+  fields: ["password"]
+connector:
+  match:
+    host: "api.github.com"
+  inject:
+    type: "bearer"
+host_editable: false
+verify:
+  header: "Authorization"
+  value: "Bearer SECRET"
+test:
+  - "curl -x http://localhost:3128 http://api.github.com/user"
+notes:
+  - "GitHub requires a User-Agent header; any HTTP client sets one."
+  - "GitHub Enterprise Server: change the host to your server and set the path prefix to /api/v3."

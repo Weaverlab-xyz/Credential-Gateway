@@ -1,0 +1,27 @@
+id: grafana
+name: "Grafana API"
+vendor: "Grafana Labs"
+category: "Observability"
+pattern: proxy
+summary: "Inject a Grafana service-account token."
+description: |
+  Calls get the service-account token as a Bearer credential.
+tags: ["dashboards", "api"]
+docs_url: "https://grafana.com/docs/grafana/latest/developers/http_api/"
+secret:
+  describe: "A Grafana service-account token."
+  fields: ["password"]
+connector:
+  match:
+    host: "grafana.example.com"
+  inject:
+    type: "bearer"
+host_editable: true
+host_hint: "yourstack.grafana.net"
+verify:
+  header: "Authorization"
+  value: "Bearer SECRET"
+test:
+  - "curl -x http://localhost:3128 http://grafana.example.com/api/org"
+notes:
+  - "Replace the host with your Grafana host."

@@ -4,6 +4,7 @@
 const $app = document.getElementById('app');
 let S = null;          // server state
 let tab = null; // chosen on first render
+let pendingConnector = null; // set by the Integrations tab to prefill the connector form
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -202,9 +203,10 @@ function connectorsView() {
             } }, 'Delete'))))),
       h('button', { class: 'btn pri', onclick: () => edit(null) }, '+ New connector'));
   };
-  function edit(c) {
+  function edit(c, seed) {
     if (!(S.providers || []).length) return alert('Add a safe first.');
-    const o = c ? JSON.parse(JSON.stringify(c)) : { name: '', match: { host: '' }, provider: provNames()[0], ref: {}, inject: { type: 'bearer' }, callers: [] };
+    const o = c ? JSON.parse(JSON.stringify(c)) : seed ? JSON.parse(JSON.stringify(seed)) : { name: '', match: { host: '' }, provider: provNames()[0], ref: {}, inject: { type: 'bearer' }, callers: [] };
+    const from = o.__from; delete o.__from; // banner text only, never saved
     o.match = o.match || {}; o.ref = o.ref || {}; o.inject = o.inject || { type: 'bearer' }; o.callers = o.callers || [];
     const msg = h('div'), refBox = h('div'), injBox = h('div'), snip = h('pre');
     const name = h('input', { value: o.name, placeholder: 'e.g. billing-api', disabled: !!c });
@@ -254,6 +256,7 @@ function connectorsView() {
     host.addEventListener('input', upd); pref.addEventListener('input', upd);
     drawRef(); drawInj(); upd();
     root.replaceChildren(h('div', { class: 'card' }, h('h2', {}, c ? 'Edit connector' : 'New connector'),
+      from ? h('div', { class: 'tip' }, 'Prefilled from the "' + from + '" integration. Choose the Safe and the secret, tick the callers that may use it, and save.') : null,
       h('label', {}, 'Name *'), name,
       h('label', {}, 'Destination host *', h('div', { class: 'help' }, 'Clients request this host through the gateway.')), host,
       h('label', {}, 'Path prefix'), pref,
@@ -265,7 +268,9 @@ function connectorsView() {
       h('label', {}, 'How apps use it'), snip, msg, h('p'),
       h('div', { class: 'row' }, h('div'), save, h('button', { class: 'btn', onclick: draw }, 'Cancel'))));
   }
-  draw(); return root;
+  draw();
+  if (pendingConnector) { const seed = pendingConnector; pendingConnector = null; edit(null, seed); }
+  return root;
 }
 
 // ---------- callers & CCP accounts ----------
@@ -335,7 +340,7 @@ function auditView() {
 
 // ---------- shell ----------
 // startView and helpView live in guide.js.
-const TABS = { start: ['Get started', startView], safes: ['Safes', safesView], connectors: ['Connectors', connectorsView], callers: ['Callers & CCP', callersView], audit: ['Audit', auditView], help: ['Help', helpView] };
+const TABS = { start: ['Get started', startView], safes: ['Safes', safesView], integrations: ['Integrations', integrationsView], connectors: ['Connectors', connectorsView], callers: ['Callers & CCP', callersView], audit: ['Audit', auditView], help: ['Help', helpView] };
 
 function render() {
   if (!S) return $app.replaceChildren(loginView());

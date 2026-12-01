@@ -1,0 +1,24 @@
+id: stripe
+name: "Stripe API"
+vendor: "Stripe"
+category: "Payments & messaging"
+pattern: proxy
+summary: "Inject a Stripe restricted or secret key."
+description: |
+  Calls get the key as a Bearer credential. Prefer a restricted key limited to what the automation needs.
+tags: ["payments", "api"]
+docs_url: "https://docs.stripe.com/api/authentication"
+secret:
+  describe: "A Stripe restricted or secret API key."
+  fields: ["password"]
+connector:
+  match:
+    host: "api.stripe.com"
+  inject:
+    type: "bearer"
+host_editable: false
+verify:
+  header: "Authorization"
+  value: "Bearer SECRET"
+test:
+  - "curl -x http://localhost:3128 http://api.stripe.com/v1/balance"
