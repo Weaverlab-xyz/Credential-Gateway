@@ -64,7 +64,13 @@ PROXY="http://$GW:3128"
 stat() { c curl -s http://mocksafe:8080/__stats; }
 
 # 1. injection through the proxy: the credential comes from the Safe
-out=$(c curl -s -x "$PROXY" http://mocksafe:8080/echo) || fail "proxy request"
+# the Service can take a moment to be programmed after the pods turn ready: retry the first call
+out=""
+for _ in $(seq 1 30); do
+  out=$(c curl -s -x "$PROXY" http://mocksafe:8080/echo 2>/dev/null) && break
+  sleep 2
+done
+[ -n "$out" ] || fail "proxy request"
 echo "$out" | grep -q '"x-key":"pw-v1"' || fail "credential not injected: $out"
 pass "credential injected through the proxy"
 
