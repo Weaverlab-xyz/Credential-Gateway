@@ -61,7 +61,7 @@ func TestConnectorsCacheAccordingToTheirOwnPolicy(t *testing.T) {
 	}
 	conn := func(file, prefix, cacheBlock string) {
 		y := "name: " + file + "\nmatch: {host: " + host + ", path_prefix: " + prefix + "}\nprovider: wlc\nref: {path: prod/token}\n" +
-			"inject: {type: header, header: X-Key}\nupstream_scheme: http\nallow_plaintext: true\ncallers: [app]\n" + cacheBlock
+			"inject: {type: header, header: X-Key}\nupstream_scheme: http\nallow_plaintext: true\nallow_internal_upstream: true\ncallers: [app]\n" + cacheBlock
 		if err := os.WriteFile(filepath.Join(connDir, file+".yaml"), []byte(y), 0o600); err != nil {
 			t.Fatal(err)
 		}

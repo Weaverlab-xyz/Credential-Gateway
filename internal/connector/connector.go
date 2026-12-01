@@ -21,6 +21,17 @@ import (
 type Match struct {
 	Host       string `yaml:"host"`        // exact, lower-case; may include :port
 	PathPrefix string `yaml:"path_prefix"` // optional
+	// Methods restricts the connector to these HTTP methods (GET, HEAD, POST, PUT, PATCH, DELETE,
+	// OPTIONS). Empty = any. Two connectors for the same host and path can split by method, for
+	// example a read-only credential for GET and another for writes.
+	Methods []string `yaml:"methods,omitempty"`
+}
+
+// HeaderOps shapes the request the destination sees. They never carry credentials: those come from
+// a Safe through inject.
+type HeaderOps struct {
+	Set    map[string]string `yaml:"set,omitempty"`    // static headers to add (replacing any the client sent)
+	Remove []string          `yaml:"remove,omitempty"` // headers to drop, e.g. Cookie, X-Forwarded-For
 }
 
 type Inject struct {
@@ -50,6 +61,15 @@ type Connector struct {
 	Cache config.CachePolicy `yaml:"cache,omitempty"`
 	// Limits protects the destination (and the gateway) from a caller that asks for too much.
 	Limits Limits `yaml:"limits,omitempty"`
+	// RequestHeaders adds or removes headers on the way to the destination.
+	RequestHeaders HeaderOps `yaml:"request_headers,omitempty"`
+	// StripResponseHeaders removes these headers from the destination's response. A response
+	// header that echoes the injected credential is always removed, whatever is listed.
+	StripResponseHeaders []string `yaml:"strip_response_headers,omitempty"`
+	// AllowInternalUpstream lets this connector reach loopback, link-local and cloud-metadata
+	// addresses. Off by default so a connector (or a DNS name) cannot be turned against the
+	// gateway's own services or the instance metadata endpoint.
+	AllowInternalUpstream bool `yaml:"allow_internal_upstream,omitempty"`
 }
 
 // Limits for one connector. Rates are the whole fleet's budget in requests per second (each
@@ -78,6 +98,9 @@ func (c *Connector) validate() error {
 		return err
 	}
 	if err := c.Limits.validate(c.Name); err != nil {
+		return err
+	}
+	if err := c.validateRouting(); err != nil {
 		return err
 	}
 	c.Match.Host = strings.ToLower(c.Match.Host)
@@ -220,21 +243,25 @@ func Load(dir string) (*Set, error) {
 		cc := c
 		s.list = append(s.list, &cc)
 	}
+	if err := s.checkOverlaps(); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
 func (s *Set) All() []*Connector { return s.list }
 
-// Find returns the connector whose host matches and has the longest matching
-// path prefix.
-func (s *Set) Find(host string, u *url.URL) *Connector {
+// Find returns the connector whose host, method and path match, preferring the longest path prefix.
+func (s *Set) Find(host, method string, u *url.URL) *Connector {
 	host = strings.ToLower(host)
 	var best *Connector
 	for _, c := range s.list {
-		if c.Match.Host != host || !strings.HasPrefix(u.Path, c.Match.PathPrefix) {
+		if c.Match.Host != host || !strings.HasPrefix(u.Path, c.Match.PathPrefix) || !c.allowsMethod(method) {
 			continue
 		}
-		if best == nil || len(c.Match.PathPrefix) > len(best.Match.PathPrefix) {
+		// longest path prefix wins; at equal length a connector that names methods beats one for any
+		if best == nil || len(c.Match.PathPrefix) > len(best.Match.PathPrefix) ||
+			(len(c.Match.PathPrefix) == len(best.Match.PathPrefix) && len(c.Match.Methods) > 0 && len(best.Match.Methods) == 0) {
 			best = c
 		}
 	}

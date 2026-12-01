@@ -51,3 +51,5 @@ An application that asks for credentials too often gets `429` with the error cod
 - Use `max_concurrent` for destinations that are slow or fragile.
 - A limit that is too low shows up as `limited` in the audit log and in `ccgateway_limited_total`; raise it from evidence.
 - Limits are per gateway instance and are reset when the configuration reloads.
+
+See also [routing-and-safety.md](routing-and-safety.md) for method rules, header rules and what a connector may connect to.

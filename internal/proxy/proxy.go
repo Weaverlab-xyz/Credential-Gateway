@@ -46,8 +46,9 @@ type Handler struct {
 	// Limits holds the limiter of each connector that has limits, keyed by connector name.
 	Limits map[string]*limits.Limiter
 
-	once   sync.Once
-	shared *http.Transport
+	once     sync.Once
+	shared   *http.Transport // refuses internal upstream addresses
+	internal *http.Transport // for connectors with allow_internal_upstream
 
 	idOnce sync.Once
 	id     *identity.Matcher
@@ -73,21 +74,29 @@ func (h *Handler) callersOf(r *http.Request) []string {
 var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
 	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
-func (h *Handler) transport() http.RoundTripper {
+func (h *Handler) transport(allowInternal bool) http.RoundTripper {
 	if h.Transport != nil {
 		return h.Transport
 	}
-	// One shared transport so upstream connections are pooled and reused.
+	// Shared transports so upstream connections are pooled and reused. They are separate because a
+	// pooled connection must never carry a request whose connector has a stricter address policy.
 	h.once.Do(func() {
-		h.shared = &http.Transport{
-			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-			Proxy:                 nil, // never chain through env proxies (would loop / leak creds)
-			TLSHandshakeTimeout:   10 * time.Second,
-			ResponseHeaderTimeout: 60 * time.Second,
-			IdleConnTimeout:       90 * time.Second,
-			MaxIdleConnsPerHost:   16,
+		mk := func(allow bool) *http.Transport {
+			return &http.Transport{
+				DialContext:           dialer(allow).DialContext,
+				TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+				Proxy:                 nil, // never chain through env proxies (would loop / leak creds)
+				TLSHandshakeTimeout:   10 * time.Second,
+				ResponseHeaderTimeout: 60 * time.Second,
+				IdleConnTimeout:       90 * time.Second,
+				MaxIdleConnsPerHost:   16,
+			}
 		}
+		h.shared, h.internal = mk(false), mk(true)
 	})
+	if allowInternal {
+		return h.internal
+	}
 	return h.shared
 }
 
@@ -110,7 +119,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	ev := audit.Event{Kind: "proxy", Ref: map[string]string{"host": r.URL.Host, "path": r.URL.Path, "method": r.Method}}
 
-	c := h.Connectors.Find(r.URL.Host, r.URL)
+	c := h.Connectors.Find(r.URL.Host, r.Method, r.URL)
 	if c == nil {
 		ev.Outcome, ev.Detail = "denied", "no connector for host"
 		h.Audit.Log(ev)
@@ -175,21 +184,26 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	for _, hh := range hopHeaders {
 		out.Header.Del(hh)
 	}
+	c.ShapeRequest(out) // header rules first: nothing configured there can override the credential
 	if err := c.Apply(out, fields); err != nil {
 		ev.Outcome, ev.Detail = "error", "inject: "+err.Error() // error names a field, never a value
 		h.Audit.Log(ev)
 		deny(w, http.StatusBadGateway, "credential injection failed")
 		return
 	}
+	secrets := connector.Secrets(fields) // to remove an echo of the credential from the response
 	for k := range fields {
 		fields[k] = ""
 	}
 
-	resp, err := h.transport().RoundTrip(out)
+	resp, err := h.transport(c.AllowInternalUpstream).RoundTrip(out)
 	if err != nil {
 		ev.Outcome, ev.Detail = "error", "upstream request failed"
 		if errors.Is(err, context.Canceled) {
 			ev.Detail = "client went away"
+		}
+		if errors.Is(err, errInternalUpstream) {
+			ev.Detail = "upstream address is internal; set allow_internal_upstream on the connector if that is intended"
 		}
 		h.Audit.Log(ev)
 		deny(w, http.StatusBadGateway, "upstream unreachable")
@@ -199,6 +213,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	for _, hh := range hopHeaders {
 		resp.Header.Del(hh)
 	}
+	echoed := c.ShapeResponse(resp.Header, secrets)
 	for k, vs := range resp.Header {
 		for _, v := range vs {
 			w.Header().Add(k, v)
@@ -207,6 +222,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode) // redirects are passed through, never followed
 	io.Copy(w, resp.Body)
 	ev.Outcome, ev.Detail = "ok", strings.TrimSpace(resp.Status)
+	if echoed {
+		ev.Detail += "; a response header carried the credential and was removed"
+	}
 	h.Audit.Log(ev)
 }
 
