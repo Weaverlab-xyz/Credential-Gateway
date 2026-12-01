@@ -1,0 +1,28 @@
+id: hashicorp-vault-api
+name: "HashiCorp Vault API"
+vendor: "HashiCorp"
+category: "Developer tools"
+pattern: proxy
+summary: "Inject a Vault token for scripts that read from a Vault server."
+description: |
+  Calls get the token in the X-Vault-Token header.
+tags: ["secrets", "api"]
+docs_url: "https://developer.hashicorp.com/vault/api-docs"
+secret:
+  describe: "A Vault token (prefer a short-lived or periodic token)."
+  fields: ["password"]
+connector:
+  match:
+    host: "vault.example.com:8200"
+  inject:
+    type: "header"
+    header: "X-Vault-Token"
+host_editable: true
+host_hint: "vault.example.com:8200"
+verify:
+  header: "X-Vault-Token"
+  value: "SECRET"
+test:
+  - "curl -x http://localhost:3128 http://vault.example.com:8200/v1/sys/health"
+notes:
+  - "Use host:port exactly as clients call it; the connector matches host and port."

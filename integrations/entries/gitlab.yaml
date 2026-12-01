@@ -1,0 +1,28 @@
+id: gitlab
+name: "GitLab API"
+vendor: "GitLab"
+category: "Developer tools"
+pattern: proxy
+summary: "Inject a GitLab personal, project or group access token."
+description: |
+  Calls get the token in the PRIVATE-TOKEN header. For a self-managed GitLab, change the host to your instance.
+tags: ["git", "ci-cd", "api"]
+docs_url: "https://docs.gitlab.com/ee/api/rest/"
+secret:
+  describe: "A GitLab personal, project or group access token."
+  fields: ["password"]
+connector:
+  match:
+    host: "gitlab.com"
+  inject:
+    type: "header"
+    header: "PRIVATE-TOKEN"
+host_editable: true
+host_hint: "gitlab.example.com"
+verify:
+  header: "PRIVATE-TOKEN"
+  value: "SECRET"
+test:
+  - "curl -x http://localhost:3128 http://gitlab.com/api/v4/user"
+notes:
+  - "Self-managed GitLab: replace gitlab.com with your host name."

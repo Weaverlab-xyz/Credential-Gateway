@@ -78,7 +78,7 @@ func (m MITMConfig) Enabled() bool { return m.CACert != "" || m.CAKey != "" }
 type ProviderConfig struct {
 	Name     string         `yaml:"name"`
 	Type     string         `yaml:"type"`
-	CacheTTL string         `yaml:"cache_ttl"`
+	CacheTTL string         `yaml:"cache_ttl,omitempty"`
 	Options  map[string]any `yaml:",inline"`
 }
 
@@ -91,9 +91,9 @@ func (p ProviderConfig) TTL() time.Duration {
 // identifier matches (cert CN, AppID, or source CIDR).
 type Caller struct {
 	Name   string   `yaml:"name"`
-	CertCN string   `yaml:"cert_cn"`
-	AppID  string   `yaml:"app_id"`
-	CIDRs  []string `yaml:"cidrs"`
+	CertCN string   `yaml:"cert_cn,omitempty"`
+	AppID  string   `yaml:"app_id,omitempty"`
+	CIDRs  []string `yaml:"cidrs,omitempty"`
 
 	nets []*net.IPNet
 }

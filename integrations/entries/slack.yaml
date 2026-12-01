@@ -1,0 +1,25 @@
+id: slack
+name: "Slack Web API"
+vendor: "Slack"
+category: "Collaboration"
+pattern: proxy
+summary: "Post to Slack from automation without distributing the bot token."
+description: |
+  Calls to slack.com/api get the bot token as a Bearer credential.
+tags: ["chat", "notifications", "api"]
+docs_url: "https://api.slack.com/authentication"
+secret:
+  describe: "A Slack bot (xoxb-) or user token."
+  fields: ["password"]
+connector:
+  match:
+    host: "slack.com"
+    path_prefix: "/api"
+  inject:
+    type: "bearer"
+host_editable: false
+verify:
+  header: "Authorization"
+  value: "Bearer SECRET"
+test:
+  - "curl -x http://localhost:3128 -d \"channel=C0123&text=hello\" http://slack.com/api/chat.postMessage"

@@ -1,0 +1,28 @@
+id: openai
+name: "OpenAI API"
+vendor: "OpenAI"
+category: "AI & LLM"
+pattern: proxy
+summary: "Let applications and agents call OpenAI without holding the API key."
+description: |
+  Calls to api.openai.com/v1 get the key as a Bearer credential.
+tags: ["llm", "ai-agents", "api"]
+docs_url: "https://platform.openai.com/docs/api-reference/authentication"
+secret:
+  describe: "An OpenAI API key."
+  fields: ["password"]
+connector:
+  match:
+    host: "api.openai.com"
+    path_prefix: "/v1"
+  inject:
+    type: "bearer"
+host_editable: false
+verify:
+  header: "Authorization"
+  value: "Bearer SECRET"
+test:
+  - "curl -x http://localhost:3128 http://api.openai.com/v1/models"
+notes:
+  - "SDKs insist on an API key: give them any placeholder. The gateway removes the client's Authorization header and injects the real key."
+  - "Point the SDK at http://api.openai.com/v1 and set its HTTP proxy to the gateway (the gateway connects to OpenAI over HTTPS)."

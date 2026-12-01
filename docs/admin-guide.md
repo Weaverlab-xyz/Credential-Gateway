@@ -16,6 +16,9 @@ The gateway **never stores secrets**. For Workload Credentials it can authentica
 
 ## 2. Install and first start
 
+> **Fastest path:** run `ccgateway init`. It creates a ready-to-run folder (config, admin token, self-signed certificate) and tells you
+> the exact commands to start it. See [getting-started.md](getting-started.md). The steps below are the manual equivalent.
+
 1. Build or obtain `ccgateway` (single binary) or the container image (`deploy/Dockerfile`).
 2. Copy `config.example.yaml` to `config.yaml` and set only the listeners and the `admin:` block:
 
@@ -206,6 +209,12 @@ Safeguards: a tunnel is accepted only for a host that has a connector the caller
 issued for exactly that host (a client asking for another name is refused); leaf certificates last 24 hours and live only in memory;
 and every request inside the tunnel is checked against the connector's host, path prefix and callers like any other request.
 Applications that pin certificates will reject the gateway's certificate and must use plain-HTTP proxying instead.
+
+## 5a. Integrations catalog
+
+**Integrations** lists ready-made setups. For an HTTP API (GitHub, GitLab, Slack, Atlassian Cloud, ServiceNow, Splunk HEC, PagerDuty, Jenkins, Artifactory, Terraform, Vault, Elasticsearch, Grafana, Stripe, Twilio, OpenAI, Anthropic, and generic Bearer / Basic / header / query templates), **Use this integration** opens the connector form with the destination host and the injection already filled in. Choose the Safe and the secret, tick the callers, and save. For tools that natively speak the CCP API (Ansible, Jenkins pipelines, your own scripts) the entry shows the setup steps and ready-to-copy snippets.
+
+Every entry has a page in [`integrations/docs/`](../integrations/README.md) listing what the secret must contain, the connector, a test command and exactly what the gateway sends. The behavior is checked by tests: each entry declares the header or parameter it produces and the test verifies it. Some hosts differ per customer (your Jira site, your Jenkins server); those entries tell you to change the host.
 
 ## 6. Callers and CCP accounts
 

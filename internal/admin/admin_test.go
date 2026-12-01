@@ -278,3 +278,39 @@ func TestAuditEndpointsAndLogout(t *testing.T) {
 		t.Fatalf("session should be gone after logout, got %d", c)
 	}
 }
+
+func TestIntegrationsCatalogEndpoint(t *testing.T) {
+	e := setup(t)
+	if c, _ := e.do("GET", "/api/integrations", nil, false); c != 401 {
+		t.Fatalf("the catalog must require sign-in, got %d", c)
+	}
+	e.login(t)
+	req, _ := http.NewRequest("GET", e.srv.URL+"/api/integrations", nil)
+	resp, err := e.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var list []map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil || resp.StatusCode != 200 {
+		t.Fatalf("status %d err %v", resp.StatusCode, err)
+	}
+	if len(list) < 20 {
+		t.Fatalf("expected the full catalog, got %d entries", len(list))
+	}
+	var gh map[string]any
+	for _, m := range list {
+		if m["id"] == "github" {
+			gh = m
+		}
+	}
+	if gh == nil {
+		t.Fatal("github entry missing")
+	}
+	conn, _ := gh["connector"].(map[string]any)
+	match, _ := conn["match"].(map[string]any)
+	inject, _ := conn["inject"].(map[string]any)
+	if match["host"] != "api.github.com" || inject["type"] != "bearer" || gh["pattern"] != "proxy" {
+		t.Fatalf("github entry shape wrong: %v", gh)
+	}
+}

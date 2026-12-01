@@ -23,6 +23,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/Weaverlab-xyz/Credential-Gateway/integrations"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/app"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
@@ -65,6 +66,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.auth(s.logout))
 	mux.HandleFunc("GET /api/state", s.auth(s.state))
+	mux.HandleFunc("GET /api/integrations", s.auth(s.integrationsList))
 	mux.HandleFunc("PUT /api/config", s.auth(s.putConfig))
 	mux.HandleFunc("PUT /api/connectors/{name}", s.auth(s.putConnector))
 	mux.HandleFunc("DELETE /api/connectors/{name}", s.auth(s.deleteConnector))
@@ -580,4 +582,23 @@ func (s *Server) auditVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOut(w, 200, map[string]any{"ok": true, "records": n})
+}
+
+// integrationsList serves the embedded catalog (the same files the docs are generated from).
+func (s *Server) integrationsList(w http.ResponseWriter, _ *http.Request) {
+	entries, err := integrations.Load()
+	if err != nil {
+		jerr(w, 500, "integration catalog: "+err.Error())
+		return
+	}
+	out := make([]any, 0, len(entries))
+	for _, e := range entries {
+		m, err := toMap(e)
+		if err != nil {
+			jerr(w, 500, err.Error())
+			return
+		}
+		out = append(out, m)
+	}
+	jsonOut(w, 200, out)
 }

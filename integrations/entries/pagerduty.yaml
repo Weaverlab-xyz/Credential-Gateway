@@ -1,0 +1,28 @@
+id: pagerduty
+name: "PagerDuty REST API"
+vendor: "PagerDuty"
+category: "Observability"
+pattern: proxy
+summary: "Inject a PagerDuty REST API key."
+description: |
+  Calls get `Authorization: Token token=<key>`.
+tags: ["incident-response", "api"]
+docs_url: "https://developer.pagerduty.com/"
+secret:
+  describe: "A PagerDuty REST API key."
+  fields: ["password"]
+connector:
+  match:
+    host: "api.pagerduty.com"
+  inject:
+    type: "template"
+    header: "Authorization"
+    template: "Token token={{.password}}"
+host_editable: false
+verify:
+  header: "Authorization"
+  value: "Token token=SECRET"
+test:
+  - "curl -x http://localhost:3128 http://api.pagerduty.com/incidents"
+notes:
+  - "PagerDuty expects an Accept header such as application/vnd.pagerduty+json;version=2; the calling client sets it."

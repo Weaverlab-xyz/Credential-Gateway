@@ -1,0 +1,27 @@
+id: atlassian-cloud
+name: "Atlassian Cloud (Jira, Confluence)"
+vendor: "Atlassian"
+category: "IT service management"
+pattern: proxy
+summary: "Inject an Atlassian account email and API token."
+description: |
+  Calls get HTTP Basic credentials: the account email and an API token. Works for the Jira and Confluence Cloud REST APIs on your site.
+tags: ["jira", "confluence", "api"]
+docs_url: "https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/"
+secret:
+  describe: "The Atlassian account email (username) and an API token (password)."
+  fields: ["username", "password"]
+connector:
+  match:
+    host: "yoursite.atlassian.net"
+  inject:
+    type: "basic"
+host_editable: true
+host_hint: "yoursite.atlassian.net"
+verify:
+  header: "Authorization"
+  value: "Basic c3ZjLXVzZXI6U0VDUkVU"
+test:
+  - "curl -x http://localhost:3128 http://yoursite.atlassian.net/rest/api/3/myself"
+notes:
+  - "Replace the host with your site. Jira REST is under /rest/api/3, Confluence under /wiki/rest/api."

@@ -29,10 +29,20 @@ table{width:100%;border-collapse:collapse} th,td{text-align:left;padding:6px 8px
 code,pre{font-family:ui-monospace,Consolas,monospace;font-size:12px} pre{background:var(--bg);padding:10px;border-radius:6px;overflow:auto}
 .checks label{display:inline-flex;gap:6px;align-items:center;font-weight:400;margin:4px 12px 4px 0} .checks input{width:auto}
 #login{max-width:380px;margin:12vh auto}
+.progress{height:8px;border-radius:99px;background:var(--line);overflow:hidden;margin:6px 0 14px}.progress>div{height:100%;background:var(--ok)}
+.step{display:flex;gap:14px;align-items:flex-start}.step .num{flex:0 0 28px;height:28px;border-radius:50%;display:grid;place-items:center;border:2px solid var(--line);font-weight:700;color:var(--mute)}
+.step.done .num{background:var(--ok);border-color:var(--ok);color:#fff}.step .body{flex:1;min-width:0}.step h2{margin:2px 0 2px}
+.step.todo .num{border-color:var(--acc);color:var(--acc)}
+details{margin:8px 0}summary{cursor:pointer;color:var(--acc);font-weight:600}details>div{padding-top:6px}
+.copy{float:right;margin:4px 0 0 8px;padding:2px 8px;font-size:12px}
+.kv{display:grid;grid-template-columns:140px 1fr;gap:4px 12px;font-size:13px}.kv span:nth-child(odd){color:var(--mute)}
+.tip{border-left:3px solid var(--acc);padding:6px 12px;background:var(--bg);border-radius:0 6px 6px 0;margin:8px 0}
+.row2{display:flex;gap:8px;flex-wrap:wrap}.row2>.card{flex:1 1 240px;margin:0}
 </style>
 </head>
 <body>
 <div id="app"></div>
+<script src="guide.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -12,7 +12,8 @@ import (
 var editable = []string{"providers", "callers", "ccp_accounts"}
 
 // MergeSections returns prev with only the console-editable sections updated
-// from next. Comments, key order and unrelated settings are preserved; within
+// from next. Comments, key order and unrelated settings are preserved (formatting
+// is normalized by the YAML encoder, with blank lines kept between sections); within
 // a section, items are matched by identity (name, or safe+object) and edited in
 // place so their comments survive too. If prev is empty or not a mapping, next
 // is simply marshaled.
@@ -59,13 +60,20 @@ func MergeSections(prev []byte, next *Config) ([]byte, error) {
 			replaceKeepComments(ov, nv)
 		}
 	}
+	// yaml.v3 re-emits a document-level header comment (one separated from the first
+	// key by a blank line) with stray blank lines, so write it back verbatim.
+	header := ""
+	if oldDoc.HeadComment != "" {
+		header = leadingComments(prev)
+		oldDoc.HeadComment = ""
+	}
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
 	enc.SetIndent(2)
 	if err := enc.Encode(&oldDoc); err != nil {
 		return nil, fmt.Errorf("encode merged config: %w", err)
 	}
-	return out.Bytes(), nil
+	return []byte(header + spaceSections(out.String())), nil
 }
 
 func scalarKey(k string) *yaml.Node { return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k} }
@@ -108,6 +116,9 @@ func identity(n *yaml.Node) string {
 }
 
 func mergeSeq(old, new *yaml.Node) {
+	if len(new.Content) > 0 {
+		old.Style &^= yaml.FlowStyle // `callers: []` becomes a readable block list once it has items
+	}
 	byID := map[string]*yaml.Node{}
 	for _, it := range old.Content {
 		if id := identity(it); id != "" {

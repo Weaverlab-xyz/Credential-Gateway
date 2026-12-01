@@ -1,0 +1,31 @@
+id: splunk-hec
+name: "Splunk HTTP Event Collector"
+vendor: "Splunk"
+category: "Observability"
+pattern: proxy
+summary: "Send events to Splunk HEC without distributing the HEC token."
+description: |
+  Calls to the HEC endpoint get the token as `Authorization: Splunk <token>`.
+tags: ["logging", "siem"]
+docs_url: "https://docs.splunk.com/Documentation/Splunk/latest/Data/UsetheHTTPEventCollector"
+secret:
+  describe: "A Splunk HEC token."
+  fields: ["password"]
+connector:
+  match:
+    host: "splunk.example.com:8088"
+    path_prefix: "/services/collector"
+  inject:
+    type: "header"
+    header: "Authorization"
+    prefix: "Splunk "
+host_editable: true
+host_hint: "splunk.example.com:8088"
+verify:
+  header: "Authorization"
+  value: "Splunk SECRET"
+test:
+  - "curl -x http://localhost:3128 -d '{\"event\":\"hello\"}' http://splunk.example.com:8088/services/collector"
+notes:
+  - "Splunk often uses a private CA: set the CA bundle on the Safe or trust it on the gateway host."
+  - "Use host:port exactly as clients call it (the default HEC port is 8088)."

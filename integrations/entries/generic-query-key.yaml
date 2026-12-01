@@ -1,0 +1,28 @@
+id: generic-query-key
+name: "Any API: API key in the query string"
+vendor: "Generic"
+category: "Generic templates"
+pattern: proxy
+summary: "Template for any API that takes its key as a URL parameter such as ?api_key=."
+description: |
+  Use this when the service is not in the catalog. Change the parameter name to what the service expects. Prefer headers where the service allows it, since URLs are often logged.
+tags: ["template"]
+docs_url: "https://github.com/Weaverlab-xyz/Credential-Gateway/blob/main/docs/admin-guide.md"
+secret:
+  describe: "An API key stored in the password field."
+  fields: ["password"]
+connector:
+  match:
+    host: "api.example.com"
+  inject:
+    type: "query"
+    param: "api_key"
+host_editable: true
+host_hint: "api.example.com"
+verify:
+  query_param: "api_key"
+  value: "SECRET"
+test:
+  - "curl -x http://localhost:3128 http://api.example.com/data"
+notes:
+  - "The destination may log the URL, including the key. Prefer a header when possible."

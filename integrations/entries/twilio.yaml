@@ -1,0 +1,24 @@
+id: twilio
+name: "Twilio REST API"
+vendor: "Twilio"
+category: "Payments & messaging"
+pattern: proxy
+summary: "Inject a Twilio Account SID and Auth Token."
+description: |
+  Calls get HTTP Basic credentials: the Account SID (username) and Auth Token (password).
+tags: ["sms", "voice", "api"]
+docs_url: "https://www.twilio.com/docs/usage/api"
+secret:
+  describe: "The Twilio Account SID (username) and Auth Token or API key secret (password)."
+  fields: ["username", "password"]
+connector:
+  match:
+    host: "api.twilio.com"
+  inject:
+    type: "basic"
+host_editable: false
+verify:
+  header: "Authorization"
+  value: "Basic c3ZjLXVzZXI6U0VDUkVU"
+test:
+  - "curl -x http://localhost:3128 http://api.twilio.com/2010-04-01/Accounts.json"

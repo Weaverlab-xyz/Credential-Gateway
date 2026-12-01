@@ -1,0 +1,27 @@
+id: servicenow
+name: "ServiceNow REST API"
+vendor: "ServiceNow"
+category: "IT service management"
+pattern: proxy
+summary: "Call a ServiceNow instance with an integration user without handing out its password."
+description: |
+  Calls get HTTP Basic credentials for the integration user.
+tags: ["itsm", "api"]
+docs_url: "https://developer.servicenow.com/"
+secret:
+  describe: "A ServiceNow integration user name and password."
+  fields: ["username", "password"]
+connector:
+  match:
+    host: "yourinstance.service-now.com"
+  inject:
+    type: "basic"
+host_editable: true
+host_hint: "yourinstance.service-now.com"
+verify:
+  header: "Authorization"
+  value: "Basic c3ZjLXVzZXI6U0VDUkVU"
+test:
+  - "curl -x http://localhost:3128 http://yourinstance.service-now.com/api/now/table/incident?sysparm_limit=1"
+notes:
+  - "Replace the host with your instance. Prefer a dedicated integration user with least privilege."

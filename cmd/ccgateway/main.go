@@ -2,6 +2,7 @@
 //
 // Usage:
 //
+//	ccgateway init                       create a ready-to-run config folder (start here)
 //	ccgateway -config config.yaml        run the gateway
 //	ccgateway service install|...        manage the Windows service (Windows only)
 //	ccgateway gen-ca -permit <domains>   create a name-constrained CA for HTTPS interception
@@ -57,6 +58,9 @@ func main() {
 		switch os.Args[1] {
 		case "gen-ca":
 			genCA(os.Args[2:])
+			return
+		case "init":
+			initCommand(os.Args[2:])
 			return
 		case "service":
 			serviceCommand(os.Args[2:])

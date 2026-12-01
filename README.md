@@ -22,6 +22,10 @@ Back-ends (providers), selectable per connector/account, any number of instances
 Adding a downstream app is a connector YAML file in `connectors/`, with no code. Adding a safe is a
 package implementing `provider.Provider`.
 
+## Integrations
+
+A catalog of ready-made integrations, like a marketplace: GitHub, GitLab, Slack, Jira and Confluence, ServiceNow, Splunk, PagerDuty, Jenkins, OpenAI, Anthropic and more, plus generic templates for any Bearer, Basic, API-key or query-key API, and guides for tools that natively speak the CCP API (Ansible, Jenkins pipelines, your own scripts). In the console open **Integrations**, click **Use this integration**, and choose the Safe and the secret. Browse them in [integrations/](integrations/README.md); each one is a YAML file whose behavior is checked by tests.
+
 ## Web console
 
 An embedded admin console (no extra install) configures safes, connectors, callers and CCP accounts, with
@@ -34,14 +38,35 @@ See [docs/admin-guide.md](docs/admin-guide.md).
 Runs on **Linux** and **Windows** (and in a container) as a single binary: a hardened systemd unit on Linux, a native Windows service
 (`ccgateway service install`), and a non-root image. Both OS service paths are tested in CI. See [docs/deployment.md](docs/deployment.md).
 
-## Run
+## Quick start (about five minutes)
+
+You need the `ccgateway` binary (build it with `go build -o ccgateway ./cmd/ccgateway`, Go 1.27 or newer) and, for step 5, an account on
+one of the Safes (Workload Credentials, Password Safe or Secrets Safe).
+
+**Windows (PowerShell)**
 
 ```powershell
-go build -o ccgateway.exe ./cmd/ccgateway
-copy config.example.yaml config.yaml   # edit providers, callers, accounts
-.\ccgateway.exe -config config.yaml
-.\ccgateway.exe -verify-audit audit.jsonl
+.\ccgateway.exe init                                   # 1. creates .\ccgateway-config with a config, token and certificate
+.\ccgateway.exe -config .\ccgateway-config\config.yaml # 2. start it (leave this window open)
+# 3. open https://localhost:9443  (accept the self-signed certificate warning)
+Get-Content .\ccgateway-config\admin.token             # 4. the console password
 ```
+
+**Linux / macOS**
+
+```bash
+./ccgateway init                                       # 1. creates ./ccgateway-config with a config, token and certificate
+./ccgateway -config ./ccgateway-config/config.yaml &   # 2. start it
+# 3. open https://localhost:9443  (accept the self-signed certificate warning)
+cat ./ccgateway-config/admin.token                     # 4. the console password
+```
+
+5. In the console, follow the **Get started** checklist: connect a Safe, allow a caller, connect an application, try it. The console
+   builds the exact command to test with. Nothing needs hand-editing, and you never type a secret into it.
+
+Full walkthrough: [docs/getting-started.md](docs/getting-started.md). To run it as a service at boot, see
+[docs/deployment.md](docs/deployment.md). Other commands: `ccgateway version`, `ccgateway -verify-audit audit.jsonl`,
+`ccgateway gen-ca` (HTTPS interception), `ccgateway service ...` (Windows).
 
 ## Security model
 
@@ -57,7 +82,6 @@ copy config.example.yaml config.yaml   # edit providers, callers, accounts
 - Workload Credentials authenticates with workload identity (a platform-issued OIDC token read from a file, no provisioned secret) or, as a fallback, a Pathfinder PAT. Password Safe/Secrets Safe use an API Key Policy registration (key + RunAs user, plus an extra `token=` PAT factor if required) or an OAuth client. The console signs admins in with OIDC SSO (authorization code + PKCE, no client secret, default-deny authorization) and/or a break-glass admin token supplied by reference.
 - If check-in fails after a successful read, the broker currently fails the request (fail closed).
 - Verified against mock safes only. A live run against real Password Safe/Secrets Safe and Workload Credentials tenants has not been done.
-# Credential-Gateway
 
 ## Support and status
 
