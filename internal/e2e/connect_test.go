@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/app"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
@@ -38,7 +39,7 @@ func newTunnelRig(t *testing.T, withCA bool, callerCIDR string) *tunnelRig {
 	return newTunnelRigFor(t, withCA, config.Caller{Name: "app", CIDRs: []string{callerCIDR}})
 }
 
-func newTunnelRigFor(t *testing.T, withCA bool, caller config.Caller) *tunnelRig {
+func newTunnelRigFor(t *testing.T, withCA bool, caller config.Caller, extraConnectorYAML ...string) *tunnelRig {
 	t.Helper()
 	v := mockSafe()
 	t.Cleanup(v.Close)
@@ -51,7 +52,7 @@ func newTunnelRigFor(t *testing.T, withCA bool, caller config.Caller) *tunnelRig
 	r.host = strings.TrimPrefix(r.upstream.URL, "https://")
 
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "key.yaml"), []byte("name: key\nmatch: {host: "+r.host+", path_prefix: /key}\nprovider: wlc\nref: {path: prod/token}\ninject: {type: header, header: X-Api-Key}\ncallers: [app]\n"), 0o600)
+	os.WriteFile(filepath.Join(dir, "key.yaml"), []byte("name: key\nmatch: {host: "+r.host+", path_prefix: /key}\nprovider: wlc\nref: {path: prod/token}\ninject: {type: header, header: X-Api-Key}\ncallers: [app]\n"+strings.Join(extraConnectorYAML, "")), 0o600)
 
 	cfg := &config.Config{
 		Callers:   []config.Caller{caller},
@@ -72,7 +73,8 @@ func newTunnelRigFor(t *testing.T, withCA bool, caller config.Caller) *tunnelRig
 	}
 	al, _ := audit.Open("")
 
-	h := &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, Transport: r.upstream.Client().Transport}
+	h := &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, Transport: r.upstream.Client().Transport,
+		Limits: app.ConnectorLimits(conns, cfg.FleetSize)}
 	if withCA {
 		certPEM, keyPEM, err := mitm.Generate([]string{"example.test"}, 30)
 		if err != nil {

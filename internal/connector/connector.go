@@ -48,6 +48,26 @@ type Connector struct {
 	AllowPlaintext bool              `yaml:"allow_plaintext"` // required for upstream_scheme: http
 	// Cache overrides the Safe's default cache policy for this connector.
 	Cache config.CachePolicy `yaml:"cache,omitempty"`
+	// Limits protects the destination (and the gateway) from a caller that asks for too much.
+	Limits Limits `yaml:"limits,omitempty"`
+}
+
+// Limits for one connector. Rates are the whole fleet's budget in requests per second (each
+// gateway instance takes its share, see fleet_size). Zero means no limit of that kind.
+type Limits struct {
+	RPS             float64 `yaml:"rps,omitempty"`               // all callers together
+	Burst           int     `yaml:"burst,omitempty"`             // bucket size for rps
+	CallerRPS       float64 `yaml:"caller_rps,omitempty"`        // each caller separately
+	CallerBurst     int     `yaml:"caller_burst,omitempty"`      // bucket size for caller_rps
+	MaxConcurrent   int     `yaml:"max_concurrent,omitempty"`    // requests in flight at once, per instance
+	MaxRequestBytes int64   `yaml:"max_request_bytes,omitempty"` // largest request body accepted
+}
+
+func (l Limits) validate(name string) error {
+	if l.RPS < 0 || l.CallerRPS < 0 || l.Burst < 0 || l.CallerBurst < 0 || l.MaxConcurrent < 0 || l.MaxRequestBytes < 0 {
+		return fmt.Errorf("connector %s: limits must not be negative", name)
+	}
+	return nil
 }
 
 func (c *Connector) validate() error {
@@ -55,6 +75,9 @@ func (c *Connector) validate() error {
 		return fmt.Errorf("connector needs name, match.host and provider")
 	}
 	if err := c.Cache.Validate("connector " + c.Name); err != nil {
+		return err
+	}
+	if err := c.Limits.validate(c.Name); err != nil {
 		return err
 	}
 	c.Match.Host = strings.ToLower(c.Match.Host)

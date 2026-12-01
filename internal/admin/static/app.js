@@ -278,6 +278,7 @@ function connectorsView() {
       h('label', {}, 'Safe *'), provSel, refBox, testRef,
       h('label', {}, 'How to inject'), injSel, injBox,
       cacheBox(o, () => provByName(o.provider)),
+      limitsBox(o),
       h('label', {}, 'Allowed callers *', h('div', { class: 'help' }, 'Default deny: only the callers ticked here can use this connector.')),
       (S.callers || []).length ? checks : h('p', { class: 'warn' }, 'Define callers first (Callers tab).'),
       h('label', {}, h('span', {}, plain, ' Send to the destination over plain HTTP (not recommended)')),

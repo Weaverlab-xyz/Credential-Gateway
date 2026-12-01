@@ -1,5 +1,7 @@
 # Operating the gateway at scale
 
+Limits on what callers may ask of a destination (and of the gateway) are in [limits.md](limits.md).
+
 This guide covers what you need to run several gateway instances (Kubernetes replicas, or a pair behind a load balancer) without
 overloading the Safes, and to see what they are doing. Everything here is optional and off by default, and it works the same on a single
 host. For caching see [caching.md](caching.md); for installing as a service see [deployment.md](deployment.md).

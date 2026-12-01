@@ -29,6 +29,8 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/identity"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/limits"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 )
 
@@ -38,6 +40,7 @@ const (
 	CodeUnavailable = "CCGW002" // the safe could not provide the credential
 	CodeBadRequest  = "CCGW003" // malformed or unsupported query
 	CodeMethod      = "CCGW004" // not a GET
+	CodeRateLimited = "CCGW005" // this caller is asking too fast: retry after Retry-After
 )
 
 type Handler struct {
@@ -48,6 +51,8 @@ type Handler struct {
 	Policies map[string]broker.Policy
 	// Identity decides which callers a request belongs to. nil = built from Cfg.
 	Identity *identity.Matcher
+	// CallerLimit caps how fast one caller may fetch credentials; nil = no cap.
+	CallerLimit *limits.Limiter
 
 	once sync.Once
 	id   *identity.Matcher
@@ -175,6 +180,18 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Caller, ev.Provider = caller, acct.Provider
+	if h.CallerLimit != nil {
+		release, d := h.CallerLimit.Acquire(caller)
+		if !d.OK {
+			ev.Outcome, ev.Detail = "limited", "caller rate limit"
+			h.Audit.Log(ev)
+			metrics.Default.Inc("ccgateway_limited_total", "endpoint", "ccp", "reason", d.Reason)
+			w.Header().Set("Retry-After", strconv.Itoa(int(d.RetryAfter/time.Second)))
+			fail(w, http.StatusTooManyRequests, CodeRateLimited, "Too many requests from this caller; retry after the time in Retry-After")
+			return
+		}
+		defer release()
+	}
 
 	var fields map[string]string
 	if pol, ok := h.Policies[AccountKey(acct.Safe, acct.Object)]; ok {

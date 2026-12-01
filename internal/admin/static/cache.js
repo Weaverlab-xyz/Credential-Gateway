@@ -92,3 +92,25 @@ function cacheView() {
   cacheTimers.push(setInterval(refresh, 5000));
   return root;
 }
+
+// Limits box for a connector: protects the destination and the gateway. Numbers only; empty = no limit.
+function limitsBox(obj) {
+  const get = k => (obj.limits && obj.limits[k] != null) ? String(obj.limits[k]) : '';
+  const set = (k, v) => {
+    obj.limits = obj.limits || {};
+    const n = Number(v);
+    if (v.trim() !== '' && isFinite(n) && n >= 0) obj.limits[k] = n; else delete obj.limits[k];
+    if (!Object.keys(obj.limits).length) delete obj.limits;
+  };
+  const num = (k, label, ph) => { const el = h('input', { value: get(k), placeholder: ph, inputmode: 'decimal' }); el.addEventListener('input', () => set(k, el.value)); return h('div', {}, h('label', {}, label), el); };
+  return h('details', { open: !!obj.limits },
+    h('summary', {}, 'Limits (optional)'),
+    h('div', {},
+      h('p', { class: 'help' }, 'Protect the destination\'s quota and the gateway. A request over a limit is refused at once with 429 and a Retry-After; it is never queued. Rates are the whole fleet\'s budget in requests per second (each gateway instance takes its share, see fleet_size). Empty = no limit.'),
+      num('rps', 'All callers together: requests per second', 'e.g. 20'),
+      num('burst', 'Burst for the above', 'default: this instance\'s share'),
+      num('caller_rps', 'Each caller: requests per second', 'e.g. 5'),
+      num('caller_burst', 'Burst for each caller', 'default: this instance\'s share'),
+      num('max_concurrent', 'Requests in flight at once (per instance)', 'e.g. 10'),
+      num('max_request_bytes', 'Largest request body (bytes)', 'e.g. 1048576')));
+}

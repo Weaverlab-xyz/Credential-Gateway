@@ -61,6 +61,10 @@ type rig struct {
 	log   string
 	seen  chan http.Header
 	host  string
+
+	cfg *config.Config
+	br  *broker.Broker
+	al  *audit.Logger
 }
 
 func setup(t *testing.T) *rig {
@@ -111,6 +115,7 @@ func setup(t *testing.T) *rig {
 	al, _ := audit.Open(rg.log)
 	t.Cleanup(func() { al.Close() })
 
+	rg.cfg, rg.br, rg.al = cfg, br, al
 	rg.ccp = httptest.NewServer((&ccp.Handler{Cfg: cfg, Broker: br, Audit: al}).Routes())
 	rg.proxy = httptest.NewServer(&proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al})
 	t.Cleanup(rg.ccp.Close)

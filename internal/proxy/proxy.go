@@ -25,6 +25,8 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/identity"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/limits"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 )
@@ -41,6 +43,8 @@ type Handler struct {
 	Transport http.RoundTripper
 	// Identity decides which callers a request belongs to. nil = built from Cfg.
 	Identity *identity.Matcher
+	// Limits holds the limiter of each connector that has limits, keyed by connector name.
+	Limits map[string]*limits.Limiter
 
 	once   sync.Once
 	shared *http.Transport
@@ -122,6 +126,31 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Caller = caller
+
+	// Limits come after the caller is authorized (so a stranger cannot spend or probe them) and
+	// before the credential is fetched (so a refused request costs the Safe nothing).
+	if lim := h.Limits[c.Name]; lim != nil {
+		release, d := lim.Acquire(caller)
+		if !d.OK {
+			ev.Outcome, ev.Detail = "limited", "limit: "+d.Reason
+			h.Audit.Log(ev)
+			metrics.Default.Inc("ccgateway_limited_total", "endpoint", "proxy", "connector", c.Name, "reason", d.Reason)
+			w.Header().Set("Retry-After", strconv.Itoa(int(d.RetryAfter/time.Second)))
+			deny(w, http.StatusTooManyRequests, "too many requests for this destination; retry after the time in Retry-After")
+			return
+		}
+		defer release()
+	}
+	if max := c.Limits.MaxRequestBytes; max > 0 {
+		if r.ContentLength > max {
+			ev.Outcome, ev.Detail = "limited", "limit: request body too large"
+			h.Audit.Log(ev)
+			metrics.Default.Inc("ccgateway_limited_total", "endpoint", "proxy", "connector", c.Name, "reason", "body_size")
+			deny(w, http.StatusRequestEntityTooLarge, "request body is larger than this destination allows")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, max) // also stops a body that lies about its length
+	}
 
 	fields, err := h.read(r.Context(), c)
 	if err != nil {
