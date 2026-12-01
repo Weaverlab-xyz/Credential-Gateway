@@ -1,0 +1,155 @@
+{{/* Names and labels */}}
+{{- define "cg.name" -}}
+{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "cg.fullname" -}}
+{{- if .Values.fullnameOverride -}}
+{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $name := default .Chart.Name .Values.nameOverride -}}
+{{- if contains $name .Release.Name -}}
+{{- .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "cg.chart" -}}
+{{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "cg.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "cg.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{- define "cg.labels" -}}
+helm.sh/chart: {{ include "cg.chart" . }}
+{{ include "cg.selectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end -}}
+
+{{- define "cg.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create -}}
+{{- default (include "cg.fullname" .) .Values.serviceAccount.name -}}
+{{- else -}}
+{{- default "default" .Values.serviceAccount.name -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "cg.image" -}}
+{{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
+{{- end -}}
+
+{{/*
+How many instances share each Safe's rate budget. An explicit value wins; with autoscaling it is
+the maximum replica count (so the fleet can never exceed the budget at full scale); otherwise replicaCount.
+*/}}
+{{- define "cg.fleetSize" -}}
+{{- if gt (int .Values.gateway.fleetSize) 0 -}}
+{{- int .Values.gateway.fleetSize -}}
+{{- else if .Values.autoscaling.enabled -}}
+{{- int .Values.autoscaling.maxReplicas -}}
+{{- else -}}
+{{- int .Values.replicaCount -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Fail early, with a clear message, on settings that cannot work. */}}
+{{- define "cg.validate" -}}
+{{- range $i, $s := .Values.safes -}}
+{{- range $k := list "api_key" "client_secret" "token" "runas_password" "pat" -}}
+{{- if hasKey $s $k -}}
+{{- fail (printf "safes[%d] (%s): %q must not be a value in the chart. Credentials are never put in values: use %s_file (a path from secretMounts or workloadIdentity) or %s_env instead." $i (default "unnamed" $s.name) $k $k $k) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and .Values.gateway.listeners.ccp.enabled (not .Values.gateway.insecureHTTP) (not .Values.gateway.tls.existingSecret) -}}
+{{- fail "gateway.tls.existingSecret is required while the CCP endpoint is enabled (a Secret with tls.crt and tls.key). Disable gateway.listeners.ccp, or set gateway.insecureHTTP=true for a lab." -}}
+{{- end -}}
+{{- if and .Values.gateway.admin.enabled (not .Values.gateway.admin.tokenSecret.name) -}}
+{{- fail "gateway.admin.tokenSecret.name is required when the console is enabled" -}}
+{{- end -}}
+{{- if and .Values.gateway.admin.enabled (not .Values.gateway.insecureHTTP) (not .Values.gateway.tls.existingSecret) -}}
+{{- fail "gateway.tls.existingSecret is required when the console is enabled (or set gateway.insecureHTTP=true for a lab)" -}}
+{{- end -}}
+{{- if and .Values.workloadIdentity.enabled (not .Values.workloadIdentity.audience) -}}
+{{- fail "workloadIdentity.audience is required (your Workload Credentials site ID)" -}}
+{{- end -}}
+{{- if and (not .Values.gateway.listeners.proxy.enabled) (not .Values.gateway.listeners.ccp.enabled) -}}
+{{- fail "enable at least one of gateway.listeners.proxy and gateway.listeners.ccp" -}}
+{{- end -}}
+{{- $grace := int .Values.terminationGracePeriodSeconds -}}
+{{- $delay := (include "cg.delaySeconds" .) | int -}}
+{{- if lt $grace (add $delay 15) -}}
+{{- fail (printf "terminationGracePeriodSeconds (%d) must be at least gateway.shutdownDelay (%ds) + 15s, or a stop is cut short" $grace $delay) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* gateway.shutdownDelay ("5s", "1m") in whole seconds. */}}
+{{- define "cg.delaySeconds" -}}
+{{- $d := .Values.gateway.shutdownDelay | default "0s" | toString -}}
+{{- if hasSuffix "ms" $d -}}0
+{{- else if hasSuffix "m" $d -}}{{ mul 60 (trimSuffix "m" $d | int) }}
+{{- else if hasSuffix "s" $d -}}{{ trimSuffix "s" $d | int }}
+{{- else -}}{{ $d | int }}
+{{- end -}}
+{{- end -}}
+
+{{/* config.yaml, built from structured values so it is always valid and consistent. */}}
+{{- define "cg.config" -}}
+{{- $v := .Values -}}
+{{- $c := dict -}}
+{{- $_ := set $c "log_format" $v.gateway.logFormat -}}
+{{- $_ := set $c "audit_file" "stdout" -}}
+{{- $_ := set $c "shutdown_delay" $v.gateway.shutdownDelay -}}
+{{- if $v.gateway.watchConfig -}}{{- $_ := set $c "watch_config" $v.gateway.watchConfig -}}{{- end -}}
+{{- $_ := set $c "fleet_size" (include "cg.fleetSize" . | int) -}}
+{{- $_ := set $c "connectors_dir" "/etc/ccgateway-connectors" -}}
+{{- $_ := set $c "ops" (dict "listen" (printf ":%d" (int $v.gateway.listeners.ops.port))) -}}
+{{- if $v.gateway.listeners.proxy.enabled -}}
+{{- $proxy := dict "listen" (printf ":%d" (int $v.gateway.listeners.proxy.port)) -}}
+{{- if $v.gateway.mitm.existingSecret -}}
+{{- $_ := set $proxy "mitm" (dict "ca_cert" "/etc/ccgateway-mitm/ca.crt" "ca_key" "/etc/ccgateway-mitm/ca.key") -}}
+{{- end -}}
+{{- $_ := set $c "proxy" $proxy -}}
+{{- end -}}
+{{- if $v.gateway.listeners.ccp.enabled -}}
+{{- $ccp := dict "listen" (printf ":%d" (int $v.gateway.listeners.ccp.port)) -}}
+{{- if $v.gateway.insecureHTTP -}}
+{{- $_ := set $ccp "insecure_http" true -}}
+{{- else -}}
+{{- $_ := set $ccp "tls_cert" "/etc/ccgateway-tls/tls.crt" -}}
+{{- $_ := set $ccp "tls_key" "/etc/ccgateway-tls/tls.key" -}}
+{{- if $v.gateway.tls.clientCA.existingSecret -}}
+{{- $_ := set $ccp "client_ca" (printf "/etc/ccgateway-clientca/%s" $v.gateway.tls.clientCA.key) -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $c "ccp" $ccp -}}
+{{- end -}}
+{{- if $v.gateway.admin.enabled -}}
+{{- $admin := dict "listen" (printf ":%d" (int $v.gateway.admin.port)) "read_only" true "token_file" (printf "/etc/ccgateway-admin/%s" $v.gateway.admin.tokenSecret.key) -}}
+{{- if $v.gateway.insecureHTTP -}}
+{{- $_ := set $admin "insecure_http" true -}}
+{{- else -}}
+{{- $_ := set $admin "tls_cert" "/etc/ccgateway-tls/tls.crt" -}}
+{{- $_ := set $admin "tls_key" "/etc/ccgateway-tls/tls.key" -}}
+{{- end -}}
+{{- $_ := set $c "admin" $admin -}}
+{{- end -}}
+{{- with $v.safes -}}{{- $_ := set $c "providers" . -}}{{- end -}}
+{{- with $v.callers -}}{{- $_ := set $c "callers" . -}}{{- end -}}
+{{- with $v.ccpAccounts -}}{{- $_ := set $c "ccp_accounts" . -}}{{- end -}}
+{{- toYaml $c -}}
+{{- end -}}
+
+{{/*
+Changes that cannot be reloaded live (listeners, TLS, logging, mounts) must restart the pods; the
+rest (Safes, connectors, callers, accounts, fleet size, watch interval) reload from the ConfigMap.
+*/}}
+{{- define "cg.restartChecksum" -}}
+{{- toYaml (dict "gateway" (omit .Values.gateway "watchConfig" "fleetSize") "wi" .Values.workloadIdentity "sm" .Values.secretMounts "env" .Values.extraEnv "ev" .Values.extraVolumes "evm" .Values.extraVolumeMounts "image" (include "cg.image" .)) | sha256sum -}}
+{{- end -}}

@@ -1,0 +1,227 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "replicaCount": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tag": {
+          "type": "string"
+        },
+        "pullPolicy": {
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "properties": {
+        "logFormat": {
+          "enum": [
+            "json",
+            "text"
+          ]
+        },
+        "shutdownDelay": {
+          "type": "string",
+          "pattern": "^([0-9]+(ms|s|m))?$"
+        },
+        "watchConfig": {
+          "type": "string",
+          "pattern": "^([0-9]+(s|m|h))?$"
+        },
+        "fleetSize": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "insecureHTTP": {
+          "type": "boolean"
+        },
+        "listeners": {
+          "type": "object",
+          "properties": {
+            "proxy": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              }
+            },
+            "ccp": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              }
+            },
+            "ops": {
+              "type": "object",
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "safes": {
+      "type": "array",
+      "description": "Safe definitions. Credentials are never values: use a *_file or *_env reference (the chart refuses a literal api_key, token, client_secret, runas_password or pat, with a message naming the field).",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]*$"
+          },
+          "type": {
+            "enum": [
+              "workloadcreds",
+              "passwordsafe",
+              "secretssafe"
+            ]
+          },
+          "rate_limit_rps": {
+            "type": "number",
+            "minimum": 0
+          },
+          "rate_limit_burst": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "callers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name"
+        ]
+      }
+    },
+    "ccpAccounts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "safe",
+          "object",
+          "provider"
+        ]
+      }
+    },
+    "connectors": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "match",
+          "provider",
+          "inject"
+        ]
+      }
+    },
+    "workloadIdentity": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "audience": {
+          "type": "string"
+        },
+        "expirationSeconds": {
+          "type": "integer",
+          "minimum": 600
+        }
+      }
+    },
+    "secretMounts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "secretName",
+          "mountPath"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          }
+        }
+      }
+    },
+    "terminationGracePeriodSeconds": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "autoscaling": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "minReplicas": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxReplicas": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "podDisruptionBudget": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,35 @@
+# kind end-to-end fixture: the gateway in front of the mock Safe (tools/mocksafe).
+replicaCount: 3
+image:
+  repository: ccgw
+  tag: e2e
+  pullPolicy: Never
+gateway:
+  insecureHTTP: true
+  shutdownDelay: 3s
+  watchConfig: 2s
+terminationGracePeriodSeconds: 30
+safes:
+  - name: mock
+    type: workloadcreds
+    site_id: e2e
+    api_url: http://mocksafe:8080/site
+    token_file: /var/run/secrets/mock/token
+    cache_ttl: 1h
+    rate_limit_rps: 50
+secretMounts:
+  - name: mock
+    secretName: mock-token
+    mountPath: /var/run/secrets/mock
+callers:
+  - name: anyone
+    cidrs: ["0.0.0.0/0"]
+connectors:
+  echo:
+    match: {host: "mocksafe:8080"}
+    provider: mock
+    ref: {path: prod/echo}
+    inject: {type: header, header: X-Key}
+    upstream_scheme: http
+    allow_plaintext: true
+    callers: [anyone]

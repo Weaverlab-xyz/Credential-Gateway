@@ -1,0 +1,70 @@
+name: helm
+
+on:
+  push:
+    branches: [main]
+    paths: ["deploy/helm/**", "tools/mocksafe/**", "deploy/Dockerfile", ".github/workflows/helm.yml", "internal/**"]
+  pull_request:
+    paths: ["deploy/helm/**", "tools/mocksafe/**", "deploy/Dockerfile", ".github/workflows/helm.yml", "internal/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install helm and kubeconform
+        run: |
+          curl -fsSL https://get.helm.sh/helm-v3.16.4-linux-amd64.tar.gz | tar xz
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
+          sudo mv kubeconform /usr/local/bin/
+      - name: helm lint
+        run: |
+          for f in deploy/helm/credential-gateway/ci/*.yaml; do
+            helm lint deploy/helm/credential-gateway -f "$f" --strict
+          done
+      - name: Render and validate manifests
+        run: |
+          for f in deploy/helm/credential-gateway/ci/*.yaml; do
+            helm template rel deploy/helm/credential-gateway -n gw -f "$f" \
+              | kubeconform -strict -summary -ignore-missing-schemas
+          done
+      - name: Chart tests (the render must be accepted by the gateway's own config loader)
+        run: go test -count=1 ./deploy/helm/... ./tools/mocksafe/...
+
+  kind-e2e:
+    runs-on: ubuntu-latest
+    needs: lint-and-render
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build images
+        run: |
+          docker build -f deploy/Dockerfile -t ccgw:e2e --build-arg VERSION=e2e .
+          docker build -f tools/mocksafe/Dockerfile -t ccgw-mocksafe:e2e .
+      - name: Create kind cluster
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3 # v1.12.0
+        with:
+          cluster_name: kind
+      - name: Load images
+        run: |
+          # curlimages/curl is pulled by the cluster itself: importing a multi-arch image fails in kind
+          kind load docker-image ccgw:e2e ccgw-mocksafe:e2e
+      - name: End-to-end
+        run: bash deploy/helm/e2e/run.sh
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl get all -A
+          kubectl -n ccgw-e2e describe pods
+          kubectl -n ccgw-e2e logs -l app.kubernetes.io/name=credential-gateway --tail=200 --all-containers

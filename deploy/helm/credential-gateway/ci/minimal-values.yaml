@@ -1,0 +1,25 @@
+# The smallest working install: one Workload Credentials Safe, one connector, TLS from an existing Secret.
+gateway:
+  tls:
+    existingSecret: gateway-tls
+
+safes:
+  - name: wlc
+    type: workloadcreds
+    site_id: 00000000-0000-0000-0000-000000000000
+    token_file: /var/run/secrets/workload-identity/token
+    cache_ttl: 5m
+workloadIdentity:
+  enabled: true
+  audience: 00000000-0000-0000-0000-000000000000
+
+callers:
+  - name: apps
+    cidrs: ["10.0.0.0/8"]
+connectors:
+  github:
+    match: {host: api.github.com}
+    provider: wlc
+    ref: {path: prod/github/token}
+    inject: {type: bearer}
+    callers: [apps]

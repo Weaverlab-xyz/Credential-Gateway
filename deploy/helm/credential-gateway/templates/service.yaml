@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "cg.fullname" . }}
+  labels:
+    {{- include "cg.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "cg.selectorLabels" . | nindent 4 }}
+  ports:
+    {{- if .Values.gateway.listeners.proxy.enabled }}
+    - name: proxy
+      port: {{ .Values.gateway.listeners.proxy.port }}
+      targetPort: proxy
+    {{- end }}
+    {{- if .Values.gateway.listeners.ccp.enabled }}
+    - name: ccp
+      port: {{ .Values.gateway.listeners.ccp.port }}
+      targetPort: ccp
+    {{- end }}
+---
+# Probes, metrics and `helm test` use this. It is separate from the main Service so that the
+# ops port is never exposed to callers; restrict it further with networkPolicy.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "cg.fullname" . }}-ops
+  labels:
+    {{- include "cg.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "cg.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: ops
+      port: {{ .Values.gateway.listeners.ops.port }}
+      targetPort: ops

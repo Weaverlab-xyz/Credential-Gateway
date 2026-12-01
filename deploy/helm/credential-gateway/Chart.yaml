@@ -1,0 +1,19 @@
+apiVersion: v2
+name: credential-gateway
+description: >-
+  BeyondTrust Credential Gateway: a CCP-compatible API and a credential-injecting proxy in front of
+  Password Safe, Secrets Safe and Workload Credentials, with caching and rate-limit protection.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/Weaverlab-xyz/Credential-Gateway
+sources:
+  - https://github.com/Weaverlab-xyz/Credential-Gateway
+keywords:
+  - secrets
+  - credentials
+  - proxy
+  - beyondtrust
+  - password-safe
+  - workload-credentials

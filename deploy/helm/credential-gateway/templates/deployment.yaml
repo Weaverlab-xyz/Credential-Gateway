@@ -1,0 +1,204 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "cg.fullname" . }}
+  labels:
+    {{- include "cg.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  revisionHistoryLimit: 3
+  # Never remove a ready pod before its replacement is ready, so a rollout does not reduce capacity.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "cg.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        {{- if .Values.rollOnRestartOnlyChanges }}
+        checksum/restart-only-settings: {{ include "cg.restartChecksum" . }}
+        {{- end }}
+        {{- if .Values.monitoring.prometheusAnnotations }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ .Values.gateway.listeners.ops.port | quote }}
+        prometheus.io/path: /metrics
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "cg.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "cg.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: gateway
+          image: {{ include "cg.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["-config", "/etc/ccgateway/config.yaml"]
+          ports:
+            {{- if .Values.gateway.listeners.proxy.enabled }}
+            - name: proxy
+              containerPort: {{ .Values.gateway.listeners.proxy.port }}
+            {{- end }}
+            {{- if .Values.gateway.listeners.ccp.enabled }}
+            - name: ccp
+              containerPort: {{ .Values.gateway.listeners.ccp.port }}
+            {{- end }}
+            - name: ops
+              containerPort: {{ .Values.gateway.listeners.ops.port }}
+            {{- if .Values.gateway.admin.enabled }}
+            - name: admin
+              containerPort: {{ .Values.gateway.admin.port }}
+            {{- end }}
+          {{- with .Values.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          # A pod is only sent traffic once every listener is bound, and is taken out of rotation as
+          # soon as it is asked to stop (it keeps serving through gateway.shutdownDelay while it drains).
+          startupProbe:
+            httpGet: {path: /healthz, port: ops}
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /healthz, port: ops}
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: ops}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            # Directory mounts (not subPath) so ConfigMap updates reach the pod and are reloaded.
+            - {name: config, mountPath: /etc/ccgateway, readOnly: true}
+            - {name: connectors, mountPath: /etc/ccgateway-connectors, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            {{- if .Values.gateway.tls.existingSecret }}
+            - {name: tls, mountPath: /etc/ccgateway-tls, readOnly: true}
+            {{- end }}
+            {{- if .Values.gateway.tls.clientCA.existingSecret }}
+            - {name: client-ca, mountPath: /etc/ccgateway-clientca, readOnly: true}
+            {{- end }}
+            {{- if .Values.gateway.mitm.existingSecret }}
+            - {name: mitm, mountPath: /etc/ccgateway-mitm, readOnly: true}
+            {{- end }}
+            {{- if .Values.gateway.admin.enabled }}
+            - {name: admin-token, mountPath: /etc/ccgateway-admin, readOnly: true}
+            {{- end }}
+            {{- if .Values.workloadIdentity.enabled }}
+            - {name: workload-identity, mountPath: {{ .Values.workloadIdentity.mountPath }}, readOnly: true}
+            {{- end }}
+            {{- range .Values.secretMounts }}
+            - {name: {{ printf "secret-%s" .name }}, mountPath: {{ .mountPath }}, readOnly: true}
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "cg.fullname" . }}-config
+        - name: connectors
+          configMap:
+            name: {{ include "cg.fullname" . }}-connectors
+        - name: tmp
+          emptyDir: {sizeLimit: 16Mi}
+        {{- if .Values.gateway.tls.existingSecret }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.gateway.tls.existingSecret }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if .Values.gateway.tls.clientCA.existingSecret }}
+        - name: client-ca
+          secret:
+            secretName: {{ .Values.gateway.tls.clientCA.existingSecret }}
+        {{- end }}
+        {{- if .Values.gateway.mitm.existingSecret }}
+        - name: mitm
+          secret:
+            secretName: {{ .Values.gateway.mitm.existingSecret }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if .Values.gateway.admin.enabled }}
+        - name: admin-token
+          secret:
+            secretName: {{ .Values.gateway.admin.tokenSecret.name }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if .Values.workloadIdentity.enabled }}
+        - name: workload-identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.workloadIdentity.audience | quote }}
+                  expirationSeconds: {{ .Values.workloadIdentity.expirationSeconds }}
+                  path: token
+        {{- end }}
+        {{- range .Values.secretMounts }}
+        - name: {{ printf "secret-%s" .name }}
+          secret:
+            secretName: {{ .secretName }}
+            defaultMode: 0440
+            {{- with .items }}
+            items:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if .Values.topologySpread.enabled }}
+      # Spread across nodes and zones so one failure never takes the service down.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: {{ .Values.topologySpread.whenUnsatisfiable }}
+          labelSelector:
+            matchLabels:
+              {{- include "cg.selectorLabels" . | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "cg.selectorLabels" . | nindent 14 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

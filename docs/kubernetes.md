@@ -1,0 +1,87 @@
+# Running on Kubernetes
+
+The Helm chart in [`deploy/helm/credential-gateway`](../deploy/helm/credential-gateway) runs the gateway as a resilient, scalable service. It pairs with [caching](caching.md) and the per-Safe rate-limit budget described in [operations](operations.md), so many replicas can serve many applications without exceeding BeyondTrust's API limits.
+
+## How it fits together
+
+- **Independent replicas.** No shared state and no leader. Each replica caches on its own and takes `1/fleet_size` of every Safe's rate budget, so the fleet as a whole stays inside the limit.
+- **Declarative config.** The chart renders `config.yaml` and one file per connector into ConfigMaps. The console is read-only (it offers *Copy YAML*), so Git stays the source of truth.
+- **Live reload.** Safes, connectors, callers, CCP accounts and the fleet size reload from the ConfigMap without restarting pods (`watch_config`). Pods restart only for settings that cannot reload: listeners, TLS, logging, mounts and the image.
+- **No secrets in values.** The chart refuses a literal `api_key`, `client_secret`, `token`, `runas_password` or `pat`. Credentials are files from a mounted Secret (`secretMounts`) or, for Workload Credentials, a projected service-account token (`workloadIdentity`).
+
+## Install
+
+Workload Credentials with Kubernetes workload identity (no stored credential at all):
+
+```yaml
+# values.yaml
+replicaCount: 3
+gateway:
+  tls:
+    existingSecret: gateway-tls        # tls.crt / tls.key for the CCP endpoint
+workloadIdentity:
+  enabled: true
+  audience: <your Workload Credentials site ID>
+safes:
+  - name: wlc
+    type: workloadcreds
+    site_id: <your site ID>
+    token_file: /var/run/secrets/workload-identity/token
+    cache_ttl: 5m
+    cache_refresh_ahead: 30s
+    rate_limit_rps: 20
+callers:
+  - name: apps
+    cidrs: ["10.0.0.0/8"]
+connectors:
+  github:
+    match: {host: api.github.com}
+    provider: wlc
+    ref: {path: prod/github/token}
+    inject: {type: bearer}
+    callers: [apps]
+```
+
+```powershell
+helm install gateway ./deploy/helm/credential-gateway -n credential-gateway --create-namespace -f values.yaml
+helm test gateway -n credential-gateway
+```
+
+Applications then use the `gateway-credential-gateway` Service: proxy port `3128`, CCP port `8443`. Password Safe and Secrets Safe use an API key or OAuth secret mounted from a Secret:
+
+```yaml
+safes:
+  - name: ps
+    type: passwordsafe
+    base_url: https://passwordsafe.example.com
+    auth: apikey
+    api_key_file: /var/run/secrets/ps/api-key
+    runas: svc-gateway
+secretMounts:
+  - name: ps
+    secretName: ps-credentials
+    mountPath: /var/run/secrets/ps
+```
+
+## Scaling and the rate limit
+
+`fleet_size` tells each replica how many peers share a Safe's budget. The chart derives it: an explicit `gateway.fleetSize`, else `autoscaling.maxReplicas`, else `replicaCount`. Using the maximum means the fleet can never exceed the budget even at full scale. Set `rate_limit_rps` per Safe to the *whole fleet's* allowance.
+
+Autoscaling (`autoscaling.enabled`) scales up quickly and down slowly. Because replicas cache independently, scaling out adds cold caches, so keep `cache_ttl` generous and use `cache_refresh_ahead` for hot secrets.
+
+## Resilience
+
+- Rolling updates use `maxUnavailable: 0`. On shutdown a pod goes unready first (`shutdown_delay`), waits for the Service to drain, then finishes in-flight requests, so a restart drops no requests.
+- A PodDisruptionBudget applies once there is more than one replica; pods spread across nodes and zones.
+- Probes: startup and liveness on `/healthz`, readiness on `/readyz`, all on the ops port (`8081`).
+- A throttled Safe produces `503` plus `Retry-After` to clients (audit outcome `throttled`) rather than a retry storm.
+
+## Network and observability
+
+- `networkPolicy.enabled` denies ingress unless you list `allowFrom`; the ops port is open only to `allowMetricsFrom`. The ops port is never on the caller-facing Service.
+- `monitoring.podMonitor.enabled` creates a Prometheus Operator PodMonitor. Key metrics are in [operations](operations.md).
+- Logs are JSON on stdout, and so is the audit log (`audit_file: stdout`).
+
+## Tested in CI
+
+The `helm` workflow lints and validates the manifests, checks that every rendered config is accepted by the gateway's own loader, then runs a kind cluster test against a mock Safe: credential injection through the proxy, request caching, a rolling restart with zero failed requests, a live ConfigMap reload with pods untouched, a throttled Safe, scale-up, PDB and metrics. It has not been run against a live BeyondTrust tenant.

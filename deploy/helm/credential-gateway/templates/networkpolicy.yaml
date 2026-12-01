@@ -1,0 +1,49 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "cg.fullname" . }}
+  labels:
+    {{- include "cg.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "cg.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- with .Values.networkPolicy.allowFrom }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        {{- if $.Values.gateway.listeners.proxy.enabled }}
+        - {port: {{ $.Values.gateway.listeners.proxy.port }}, protocol: TCP}
+        {{- end }}
+        {{- if $.Values.gateway.listeners.ccp.enabled }}
+        - {port: {{ $.Values.gateway.listeners.ccp.port }}, protocol: TCP}
+        {{- end }}
+    {{- end }}
+    {{- with .Values.networkPolicy.allowMetricsFrom }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - {port: {{ $.Values.gateway.listeners.ops.port }}, protocol: TCP}
+    {{- end }}
+  {{- if .Values.networkPolicy.egress.enabled }}
+  egress:
+    # DNS
+    - ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    # The Safes and the destinations your connectors reach
+    - ports:
+        {{- range .Values.networkPolicy.egress.ports }}
+        - {port: {{ . }}, protocol: TCP}
+        {{- end }}
+    {{- with .Values.networkPolicy.egress.extra }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- else }}
+  egress:
+    - {}
+  {{- end }}
+{{- end }}

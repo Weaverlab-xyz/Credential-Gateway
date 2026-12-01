@@ -1,0 +1,472 @@
+package helm_test
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
+)
+
+// These tests render the chart with the real `helm` binary and check the result, including that
+// the config it generates is accepted by the gateway's own loader. They are skipped if helm is
+// not installed (CI installs it).
+
+const chart = "credential-gateway"
+
+type obj = map[string]any
+
+func helmBin(t *testing.T) string {
+	t.Helper()
+	if p := os.Getenv("HELM_BIN"); p != "" {
+		return p
+	}
+	p, err := exec.LookPath("helm")
+	if err != nil {
+		t.Skip("helm is not installed")
+	}
+	return p
+}
+
+// render runs `helm template` with the given values files and --set overrides.
+func render(t *testing.T, files []string, sets ...string) (map[string]obj, error) {
+	t.Helper()
+	args := []string{"template", "rel", chart, "--namespace", "gw"}
+	for _, f := range files {
+		args = append(args, "-f", f)
+	}
+	for _, s := range sets {
+		args = append(args, "--set", s)
+	}
+	cmd := exec.Command(helmBin(t), args...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return nil, errors.New(strings.TrimSpace(errb.String()))
+	}
+	docs := map[string]obj{}
+	dec := yaml.NewDecoder(&out)
+	for {
+		var d obj
+		if err := dec.Decode(&d); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			t.Fatalf("rendered YAML is invalid: %v", err)
+		}
+		if d == nil {
+			continue
+		}
+		meta := d["metadata"].(obj)
+		docs[d["kind"].(string)+"/"+meta["name"].(string)] = d
+	}
+	return docs, nil
+}
+
+func mustRender(t *testing.T, files []string, sets ...string) map[string]obj {
+	t.Helper()
+	d, err := render(t, files, sets...)
+	if err != nil {
+		t.Fatalf("render failed: %v", err)
+	}
+	return d
+}
+
+func get(t *testing.T, v any, path ...string) any {
+	t.Helper()
+	cur := v
+	for _, p := range path {
+		m, ok := cur.(obj)
+		if !ok {
+			t.Fatalf("at %q: not a map (%T) on path %v", p, cur, path)
+		}
+		cur = m[p]
+	}
+	return cur
+}
+
+func minimal() []string { return []string{filepath.Join(chart, "ci", "minimal-values.yaml")} }
+func full() []string    { return []string{filepath.Join(chart, "ci", "full-values.yaml")} }
+
+func deployment(t *testing.T, docs map[string]obj) obj {
+	t.Helper()
+	d := docs["Deployment/rel-credential-gateway"]
+	if d == nil {
+		t.Fatalf("no Deployment among %v", keys(docs))
+	}
+	return d
+}
+
+func keys(m map[string]obj) []string {
+	var k []string
+	for n := range m {
+		k = append(k, n)
+	}
+	return k
+}
+
+// writeRendered saves the rendered config.yaml and connector files like the pod sees them, then
+// loads them with the gateway's own code.
+func loadRendered(t *testing.T, docs map[string]obj) (*config.Config, map[string]any) {
+	t.Helper()
+	cm := docs["ConfigMap/rel-credential-gateway-config"]
+	raw := get(t, cm, "data", "config.yaml").(string)
+	var cfg config.Config
+	dec := yaml.NewDecoder(strings.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil {
+		t.Fatalf("the rendered config.yaml is not valid for the gateway: %v\n%s", err, raw)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("the gateway rejects the rendered config: %v\n%s", err, raw)
+	}
+	// the connectors, as files in a directory
+	dir := t.TempDir()
+	if data, ok := get(t, docs["ConfigMap/rel-credential-gateway-connectors"], "data").(obj); ok {
+		for name, content := range data {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content.(string)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	set, err := connector.Load(dir)
+	if err != nil {
+		t.Fatalf("the gateway rejects a rendered connector: %v", err)
+	}
+	safes := map[string]bool{}
+	for _, p := range cfg.Providers {
+		safes[p.Name] = true
+	}
+	for _, c := range set.All() {
+		if !safes[c.Provider] {
+			t.Fatalf("connector %s uses undefined safe %q", c.Name, c.Provider)
+		}
+		for _, n := range c.Callers {
+			if cfg.CallerByName(n) == nil {
+				t.Fatalf("connector %s uses undefined caller %q", c.Name, n)
+			}
+		}
+	}
+	var top map[string]any
+	_ = yaml.Unmarshal([]byte(raw), &top)
+	return &cfg, top
+}
+
+func TestMinimalValuesRenderAConfigTheGatewayAccepts(t *testing.T) {
+	docs := mustRender(t, minimal())
+	cfg, top := loadRendered(t, docs)
+	if cfg.AuditFile != "stdout" || cfg.LogFormat != "json" || cfg.Ops.Listen != ":8081" || cfg.WatchConfig != "10s" || cfg.ShutdownDelay != "5s" {
+		t.Fatalf("operational defaults for a cluster are wrong: %+v", cfg)
+	}
+	if cfg.FleetSize != 2 {
+		t.Fatalf("fleet_size should follow replicaCount (2), got %d", cfg.FleetSize)
+	}
+	if cfg.CCP.Listen != ":8443" || cfg.CCP.CertFile != "/etc/ccgateway-tls/tls.crt" || cfg.CCP.Insecure {
+		t.Fatalf("CCP should be TLS from the mounted Secret: %+v", cfg.CCP)
+	}
+	if cfg.Proxy.Listen != ":3128" || cfg.Connectors != "/etc/ccgateway-connectors" {
+		t.Fatalf("proxy / connectors dir: %+v %s", cfg.Proxy, cfg.Connectors)
+	}
+	if _, ok := top["admin"]; ok {
+		t.Fatal("the console must be off unless enabled")
+	}
+	if len(cfg.Providers) != 1 || cfg.Providers[0].CacheTTL != "5m" {
+		t.Fatalf("safes were not passed through: %+v", cfg.Providers)
+	}
+}
+
+func TestFullValuesRenderAConfigTheGatewayAccepts(t *testing.T) {
+	docs := mustRender(t, full())
+	cfg, _ := loadRendered(t, docs)
+	if cfg.FleetSize != 9 {
+		t.Fatalf("with autoscaling, fleet_size must be the MAXIMUM replica count (9) so the budget holds at full scale, got %d", cfg.FleetSize)
+	}
+	if !cfg.Admin.ReadOnly || cfg.Admin.TokenFile != "/etc/ccgateway-admin/token" || cfg.Admin.Listen != ":9443" {
+		t.Fatalf("the console must always be read-only in Kubernetes: %+v", cfg.Admin)
+	}
+	if cfg.CCP.ClientCA != "/etc/ccgateway-clientca/ca.crt" {
+		t.Fatalf("client CA not wired: %+v", cfg.CCP)
+	}
+	if !cfg.Proxy.MITM.Enabled() || cfg.Proxy.MITM.CAKey != "/etc/ccgateway-mitm/ca.key" {
+		t.Fatalf("mitm not wired: %+v", cfg.Proxy.MITM)
+	}
+	if cfg.Providers[0].RateLimitRPS != 20 || cfg.Providers[1].RateLimitBurst != 8 || len(cfg.Accounts) != 1 || cfg.Accounts[0].Cache.TTL != "1m" {
+		t.Fatalf("rate limits / accounts / cache overrides were lost: %+v %+v", cfg.Providers, cfg.Accounts)
+	}
+}
+
+func TestConnectorsBecomeOneFileEachWithTheirName(t *testing.T) {
+	docs := mustRender(t, minimal(), "connectors.extra.match.host=extra.example.com", "connectors.extra.provider=wlc", "connectors.extra.inject.type=bearer", "connectors.extra.callers[0]=apps")
+	data := get(t, docs["ConfigMap/rel-credential-gateway-connectors"], "data").(obj)
+	if len(data) != 2 {
+		t.Fatalf("expected a file per connector, got %v", data)
+	}
+	for _, name := range []string{"github", "extra"} {
+		var c map[string]any
+		if err := yaml.Unmarshal([]byte(data[name+".yaml"].(string)), &c); err != nil || c["name"] != name {
+			t.Fatalf("%s.yaml should carry its own name: %v %v", name, err, c)
+		}
+	}
+	loadRendered(t, docs)
+}
+
+func TestDeploymentIsHardenedAndResilient(t *testing.T) {
+	d := deployment(t, mustRender(t, minimal()))
+	spec := get(t, d, "spec").(obj)
+	ro := get(t, spec, "strategy", "rollingUpdate").(obj)
+	if ro["maxUnavailable"] != 0 {
+		t.Fatalf("a rollout must never remove a ready pod before its replacement is ready: %v", ro)
+	}
+	if spec["replicas"] != 2 {
+		t.Fatalf("replicas: %v", spec["replicas"])
+	}
+	pod := get(t, spec, "template", "spec").(obj)
+	if pod["automountServiceAccountToken"] != false {
+		t.Fatal("the gateway never talks to the Kubernetes API; do not mount a token")
+	}
+	psc := pod["securityContext"].(obj)
+	if psc["runAsNonRoot"] != true || get(t, psc, "seccompProfile", "type") != "RuntimeDefault" {
+		t.Fatalf("pod security context: %v", psc)
+	}
+	c := pod["containers"].([]any)[0].(obj)
+	sc := c["securityContext"].(obj)
+	if sc["readOnlyRootFilesystem"] != true || sc["allowPrivilegeEscalation"] != false || get(t, sc, "capabilities", "drop").([]any)[0] != "ALL" {
+		t.Fatalf("container security context: %v", sc)
+	}
+	// probes use the ops listener and the right endpoints
+	for probe, path := range map[string]string{"startupProbe": "/healthz", "livenessProbe": "/healthz", "readinessProbe": "/readyz"} {
+		if get(t, c, probe, "httpGet", "path") != path || get(t, c, probe, "httpGet", "port") != "ops" {
+			t.Fatalf("%s should hit %s on the ops port: %v", probe, path, c[probe])
+		}
+	}
+	if pod["terminationGracePeriodSeconds"].(int) < 20 {
+		t.Fatalf("the grace period must cover the shutdown delay plus the drain: %v", pod["terminationGracePeriodSeconds"])
+	}
+	if len(pod["topologySpreadConstraints"].([]any)) != 2 {
+		t.Fatal("pods should be spread across nodes and zones")
+	}
+	// ConfigMap updates only reach the pod through directory mounts: a subPath mount never updates,
+	// which would silently break automatic reload.
+	for _, m := range c["volumeMounts"].([]any) {
+		if _, has := m.(obj)["subPath"]; has {
+			t.Fatalf("subPath mounts do not receive ConfigMap updates, so config could never reload: %v", m)
+		}
+	}
+	for _, m := range c["volumeMounts"].([]any) {
+		mm := m.(obj)
+		if mm["name"] != "tmp" && mm["readOnly"] != true {
+			t.Fatalf("everything except /tmp should be mounted read-only: %v", mm)
+		}
+	}
+}
+
+func TestAutoscalingOwnsTheReplicaCount(t *testing.T) {
+	docs := mustRender(t, full())
+	if _, has := get(t, deployment(t, docs), "spec").(obj)["replicas"]; has {
+		t.Fatal("with an HPA the Deployment must not set replicas, or every upgrade would fight the autoscaler")
+	}
+	hpa := docs["HorizontalPodAutoscaler/rel-credential-gateway"]
+	if hpa == nil {
+		t.Fatal("no HPA rendered")
+	}
+	if get(t, hpa, "spec", "minReplicas") != 3 || get(t, hpa, "spec", "maxReplicas") != 9 {
+		t.Fatalf("hpa bounds: %v", get(t, hpa, "spec"))
+	}
+	if get(t, hpa, "spec", "behavior", "scaleDown", "stabilizationWindowSeconds") != 300 {
+		t.Fatal("scale down should be slow: each new pod starts with a cold cache")
+	}
+	if len(get(t, hpa, "spec", "metrics").([]any)) != 2 {
+		t.Fatal("cpu and memory targets were both configured")
+	}
+}
+
+func TestDisruptionBudgetOnlyWhereItMakesSense(t *testing.T) {
+	if _, has := mustRender(t, minimal(), "replicaCount=1")["PodDisruptionBudget/rel-credential-gateway"]; has {
+		t.Fatal("a PDB with one replica would block every node drain")
+	}
+	docs := mustRender(t, minimal(), "replicaCount=3")
+	pdb := docs["PodDisruptionBudget/rel-credential-gateway"]
+	if pdb == nil || get(t, pdb, "spec", "minAvailable") != 1 {
+		t.Fatalf("with several replicas a PDB should keep one available: %v", pdb)
+	}
+	if _, has := mustRender(t, minimal(), "podDisruptionBudget.enabled=false")["PodDisruptionBudget/rel-credential-gateway"]; has {
+		t.Fatal("the PDB must be switchable off")
+	}
+	if _, has := mustRender(t, minimal(), "replicaCount=1", "autoscaling.enabled=true")["PodDisruptionBudget/rel-credential-gateway"]; !has {
+		t.Fatal("with autoscaling there can be several pods, so a PDB is needed")
+	}
+}
+
+func TestFleetSizeDerivation(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sets []string
+		want int
+	}{
+		"replicaCount":       {[]string{"replicaCount=4"}, 4},
+		"autoscaling max":    {[]string{"autoscaling.enabled=true", "autoscaling.maxReplicas=8"}, 8},
+		"explicit wins":      {[]string{"replicaCount=4", "gateway.fleetSize=5"}, 5},
+		"explicit beats hpa": {[]string{"autoscaling.enabled=true", "autoscaling.maxReplicas=8", "gateway.fleetSize=3"}, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, _ := loadRendered(t, mustRender(t, minimal(), tc.sets...))
+			if cfg.FleetSize != tc.want {
+				t.Fatalf("fleet_size = %d, want %d", cfg.FleetSize, tc.want)
+			}
+		})
+	}
+}
+
+func checksum(t *testing.T, sets ...string) string {
+	t.Helper()
+	d := deployment(t, mustRender(t, minimal(), sets...))
+	return get(t, d, "spec", "template", "metadata", "annotations").(obj)["checksum/restart-only-settings"].(string)
+}
+
+func TestPodsRestartOnlyForSettingsThatCannotReload(t *testing.T) {
+	base := checksum(t)
+	// these reload from the ConfigMap on their own: pods must NOT restart
+	for name, sets := range map[string][]string{
+		"a new safe":         {"safes[1].name=more", "safes[1].type=workloadcreds", "safes[1].site_id=x", "safes[1].token_file=/t"},
+		"a connector":        {"connectors.extra.match.host=e.example.com", "connectors.extra.provider=wlc", "connectors.extra.inject.type=bearer"},
+		"a caller":           {"callers[1].name=more", "callers[1].cidrs[0]=10.9.0.0/16"},
+		"the watch interval": {"gateway.watchConfig=30s"},
+		"fleet size":         {"gateway.fleetSize=7"},
+	} {
+		if checksum(t, sets...) != base {
+			t.Errorf("%s reloads live, so it must not restart the pods", name)
+		}
+	}
+	// these cannot be reloaded: pods must restart
+	for name, sets := range map[string][]string{
+		"the proxy port": {"gateway.listeners.proxy.port=3129"},
+		"log format":     {"gateway.logFormat=text"},
+		"the TLS secret": {"gateway.tls.existingSecret=other-tls"},
+		"shutdown delay": {"gateway.shutdownDelay=8s"},
+		"a secret mount": {"secretMounts[0].name=x", "secretMounts[0].secretName=x", "secretMounts[0].mountPath=/x"},
+		"the image tag":  {"image.tag=9.9.9"},
+	} {
+		if checksum(t, sets...) == base {
+			t.Errorf("%s cannot be reloaded, so it must restart the pods", name)
+		}
+	}
+}
+
+func TestNetworkPolicyDefaultsToDenyAndOpensOnlyWhatIsAsked(t *testing.T) {
+	// enabled with nobody allowed: the proxy and CCP ports must not be reachable
+	np := mustRender(t, minimal(), "networkPolicy.enabled=true")["NetworkPolicy/rel-credential-gateway"]
+	if np == nil {
+		t.Fatal("no NetworkPolicy")
+	}
+	if ing := get(t, np, "spec", "ingress"); ing != nil && len(ing.([]any)) != 0 {
+		t.Fatalf("with no allowFrom there must be no ingress rule at all: %v", ing)
+	}
+	// with allowFrom: the caller ports; with allowMetricsFrom: only the ops port
+	docs := mustRender(t, full())
+	ing := get(t, docs["NetworkPolicy/rel-credential-gateway"], "spec", "ingress").([]any)
+	if len(ing) != 2 {
+		t.Fatalf("expected a callers rule and a metrics rule: %v", ing)
+	}
+	callerPorts := ing[0].(obj)["ports"].([]any)
+	if len(callerPorts) != 2 {
+		t.Fatalf("callers get the proxy and CCP ports only: %v", callerPorts)
+	}
+	opsPorts := ing[1].(obj)["ports"].([]any)
+	if len(opsPorts) != 1 || opsPorts[0].(obj)["port"] != 8081 {
+		t.Fatalf("metrics scrapers get the ops port only: %v", opsPorts)
+	}
+	eg := get(t, docs["NetworkPolicy/rel-credential-gateway"], "spec", "egress").([]any)
+	if len(eg) != 2 {
+		t.Fatalf("egress should be DNS plus the configured ports: %v", eg)
+	}
+}
+
+func TestOpsPortIsNeverOnTheCallerFacingService(t *testing.T) {
+	docs := mustRender(t, minimal())
+	for _, p := range get(t, docs["Service/rel-credential-gateway"], "spec", "ports").([]any) {
+		if p.(obj)["targetPort"] == "ops" || p.(obj)["port"] == 8081 {
+			t.Fatalf("the ops port (probes, metrics) must not be exposed to callers: %v", p)
+		}
+	}
+	ops := get(t, docs["Service/rel-credential-gateway-ops"], "spec", "ports").([]any)
+	if len(ops) != 1 || ops[0].(obj)["port"] != 8081 {
+		t.Fatalf("a separate service should carry the ops port: %v", ops)
+	}
+}
+
+func TestWorkloadIdentityIsAProjectedTokenWithTheRightAudience(t *testing.T) {
+	d := deployment(t, mustRender(t, minimal()))
+	var proj obj
+	for _, v := range get(t, d, "spec", "template", "spec", "volumes").([]any) {
+		if v.(obj)["name"] == "workload-identity" {
+			proj = v.(obj)
+		}
+	}
+	if proj == nil {
+		t.Fatal("no workload-identity volume")
+	}
+	src := get(t, proj, "projected", "sources").([]any)[0].(obj)["serviceAccountToken"].(obj)
+	if src["audience"] != "00000000-0000-0000-0000-000000000000" || src["path"] != "token" || src["expirationSeconds"] != 3600 {
+		t.Fatalf("projected token: %v", src)
+	}
+}
+
+func TestGuardrailsFailFastWithAClearMessage(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files []string
+		sets  []string
+		want  string
+	}{
+		"CCP without TLS":              {nil, nil, "gateway.tls.existingSecret is required"},
+		"console without a token":      {minimal(), []string{"gateway.admin.enabled=true"}, "tokenSecret.name is required"},
+		"workload identity w/o aud":    {minimal(), []string{"workloadIdentity.audience="}, "audience is required"},
+		"no listener at all":           {minimal(), []string{"gateway.listeners.proxy.enabled=false", "gateway.listeners.ccp.enabled=false"}, "enable at least one"},
+		"grace shorter than the drain": {minimal(), []string{"gateway.shutdownDelay=40s"}, "terminationGracePeriodSeconds"},
+		"minutes are understood":       {minimal(), []string{"gateway.shutdownDelay=1m"}, "terminationGracePeriodSeconds"},
+		"literal secret in a safe":     {minimal(), []string{"safes[0].token=literal"}, "token"},
+		"literal api key in a safe":    {minimal(), []string{"safes[0].api_key=literal"}, "api_key"},
+		"bad safe type":                {minimal(), []string{"safes[0].type=vault"}, "type"},
+		"zero replicas":                {minimal(), []string{"replicaCount=0"}, "replicaCount"},
+		"unknown log format":           {minimal(), []string{"gateway.logFormat=xml"}, "logFormat"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := render(t, tc.files, tc.sets...)
+			if err == nil {
+				t.Fatal("expected the install to be refused")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the error should mention %q:\n%v", tc.want, err)
+			}
+		})
+	}
+	// and the longer grace period makes the same delay acceptable
+	if _, err := render(t, minimal(), "gateway.shutdownDelay=1m", "terminationGracePeriodSeconds=90"); err != nil {
+		t.Fatalf("a delay that fits the grace period must be accepted: %v", err)
+	}
+}
+
+func TestChartLintsCleanly(t *testing.T) {
+	for _, f := range [][]string{minimal(), full()} {
+		cmd := exec.Command(helmBin(t), "lint", chart, "-f", f[0])
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("helm lint %v: %v\n%s", f, err, out)
+		}
+	}
+}
+
+// The kind end-to-end fixture must stay valid for the gateway, or the cluster test fails for a
+// reason that has nothing to do with the cluster.
+func TestE2EFixtureRendersAConfigTheGatewayAccepts(t *testing.T) {
+	docs := mustRender(t, []string{filepath.Join("e2e", "values.yaml")})
+	cfg, _ := loadRendered(t, docs)
+	if len(cfg.Providers) != 1 || cfg.Providers[0].Name != "mock" {
+		t.Fatalf("providers: %+v", cfg.Providers)
+	}
+}
