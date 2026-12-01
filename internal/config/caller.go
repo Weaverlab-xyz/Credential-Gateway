@@ -10,6 +10,8 @@ import (
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 
+var validHeaderName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+
 // Caller identifies an application. A request matches only when EVERY identifier set on the
 // caller matches (AND), so a weak identifier such as an AppID (a label) can be hardened by adding
 // a network range, a client certificate, or a token.
@@ -34,6 +36,10 @@ type Caller struct {
 	// JWT accepts a signed identity token from an OIDC issuer: a Kubernetes service-account token,
 	// a cloud VM or container identity token, a CI job token, a SPIFFE JWT-SVID.
 	JWT *JWTMatch `yaml:"jwt,omitempty"`
+
+	// AuditClaims names verified identity-token claims to record in the audit log with each request
+	// (for example azp, an agent id, a run id). Only claims listed here are logged.
+	AuditClaims []string `yaml:"audit_claims,omitempty"`
 
 	nets []*net.IPNet
 }
@@ -86,6 +92,9 @@ func (c *Caller) validate() error {
 	}
 	if c.TokenEnv != "" && c.TokenFile != "" {
 		return fmt.Errorf("caller %q: use token_env or token_file, not both", c.Name)
+	}
+	if len(c.AuditClaims) > 0 && c.JWT == nil {
+		return fmt.Errorf("caller %q: audit_claims needs jwt: claims come from a verified identity token", c.Name)
 	}
 	if c.JWT != nil {
 		return c.JWT.validate(c.Name)

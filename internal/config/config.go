@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -38,6 +39,11 @@ type Config struct {
 	// connections from these may supply the real client address (PROXY protocol, X-Forwarded-For).
 	// Anything else is ignored, so a client cannot claim to be someone it is not.
 	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
+
+	// AuditHeaders are request headers copied into the audit log as "asserted": what the client says
+	// about itself (an agent id, a task id), kept apart from the verified actor. A CCP request's
+	// Reason parameter is always recorded the same way.
+	AuditHeaders []string `yaml:"audit_headers,omitempty"`
 
 	trustedNets []*net.IPNet
 }
@@ -218,6 +224,14 @@ func (c *Config) Validate() error {
 			if !callers[n] {
 				return fmt.Errorf("ccp_accounts %s/%s: unknown caller %q", a.Safe, a.Object, n)
 			}
+		}
+	}
+	for _, h := range c.AuditHeaders {
+		if !validHeaderName.MatchString(h) {
+			return fmt.Errorf("audit_headers: %q is not a valid header name", h)
+		}
+		if l := strings.ToLower(h); l == "authorization" || l == "proxy-authorization" || l == "cookie" {
+			return fmt.Errorf("audit_headers: %s carries credentials and must not be logged", h)
 		}
 	}
 	c.trustedNets = nil

@@ -64,16 +64,54 @@ func NewMatcher(cfg *config.Config, logf func(format string, args ...any)) *Matc
 
 type ctxKey struct{}
 
+// Actor says who a request is, as far as the gateway could verify: not just the caller's configured
+// name but the workload behind it. It is written to the audit log so an action can be traced to a
+// specific agent, pod or job.
+type Actor struct {
+	Subject string            `json:"subject,omitempty"` // a verified token's sub, or a certificate's URI or common name
+	Issuer  string            `json:"issuer,omitempty"`  // the token issuer
+	Via     []string          `json:"via,omitempty"`     // what was checked: cidr, cert, token, jwt, app_id
+	Claims  map[string]string `json:"claims,omitempty"`  // only the claims the caller lists in audit_claims
+}
+
+// Result is a caller that matched a request, with the actor behind it.
+type Result struct {
+	Name  string
+	Actor Actor
+}
+
+// Names lists the matched callers' names.
+func Names(rs []Result) []string {
+	out := make([]string, len(rs))
+	for i, r := range rs {
+		out[i] = r.Name
+	}
+	return out
+}
+
+// Pick returns the first matched caller that is in the allowed list. An empty allowed list means
+// nobody (default deny).
+func Pick(matched []Result, allowed []string) (Result, bool) {
+	for _, m := range matched {
+		for _, a := range allowed {
+			if m.Name == a {
+				return m, true
+			}
+		}
+	}
+	return Result{}, false
+}
+
 // WithMatched remembers who a connection was identified as, so requests carried inside a CONNECT
 // tunnel keep the identity established when the tunnel was opened (clients do not repeat their
 // proxy credentials inside it).
-func WithMatched(ctx context.Context, matched []string) context.Context {
+func WithMatched(ctx context.Context, matched []Result) context.Context {
 	return context.WithValue(ctx, ctxKey{}, matched)
 }
 
 // Remembered returns the identity stored by WithMatched.
-func Remembered(ctx context.Context) ([]string, bool) {
-	v, ok := ctx.Value(ctxKey{}).([]string)
+func Remembered(ctx context.Context) ([]Result, bool) {
+	v, ok := ctx.Value(ctxKey{}).([]Result)
 	return v, ok
 }
 
@@ -88,22 +126,33 @@ type presented struct {
 // Match returns the names of all callers whose configured identifiers all match. appID comes from
 // the CCP query string (empty for the proxy).
 func (m *Matcher) Match(r *http.Request, appID string, kind Kind) []string {
+	return Names(m.Identify(r, appID, kind))
+}
+
+// Identify is Match with the actor behind each matched caller.
+func (m *Matcher) Identify(r *http.Request, appID string, kind Kind) []Result {
 	p := &presented{ip: m.ClientIP(r), token: bearer(r, kind), jwtDone: map[string]*jwtResult{}}
 	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 && len(r.TLS.PeerCertificates) > 0 {
 		p.cert = r.TLS.PeerCertificates[0]
 	}
-	var out []string
+	var out []Result
 	for i := range m.callers {
-		if m.matches(&m.callers[i], p, appID) {
-			out = append(out, m.callers[i].Name)
+		if actor, ok := m.matches(&m.callers[i], p, appID); ok {
+			out = append(out, Result{Name: m.callers[i].Name, Actor: actor})
 		}
 	}
 	return out
 }
 
-func (m *Matcher) matches(c *config.Caller, p *presented, appID string) bool {
-	if c.AppID != "" && appID != c.AppID {
-		return false
+const maxClaimLen = 128
+
+func (m *Matcher) matches(c *config.Caller, p *presented, appID string) (Actor, bool) {
+	var a Actor
+	if c.AppID != "" {
+		if appID != c.AppID {
+			return a, false
+		}
+		a.Via = append(a.Via, "app_id")
 	}
 	if len(c.Nets()) > 0 {
 		in := false
@@ -114,23 +163,87 @@ func (m *Matcher) matches(c *config.Caller, p *presented, appID string) bool {
 			}
 		}
 		if !in {
-			return false
+			return a, false
 		}
+		a.Via = append(a.Via, "cidr")
 	}
 	if !certMatches(c, p.cert) {
-		return false
+		return a, false
+	}
+	if p.cert != nil && (c.CertCN != "" || len(c.CertDNS) > 0 || len(c.CertURI) > 0 || len(c.CertURIPrefix) > 0) {
+		a.Via = append(a.Via, "cert")
+		switch {
+		case len(p.cert.URIs) > 0:
+			a.Subject = p.cert.URIs[0].String()
+		case p.cert.Subject.CommonName != "":
+			a.Subject = p.cert.Subject.CommonName
+		}
 	}
 	if c.TokenEnv != "" || c.TokenFile != "" {
 		if !tokenMatches(c, p.token) {
-			return false
+			return a, false
 		}
+		a.Via = append(a.Via, "token")
 	}
 	if c.JWT != nil {
-		if !m.jwtMatches(c.JWT, p) {
-			return false
+		res := m.jwtResultFor(c.JWT, p)
+		if res == nil || !subjectAndClaimsMatch(c.JWT, res) {
+			return a, false
+		}
+		a.Via = append(a.Via, "jwt")
+		a.Subject, a.Issuer = res.sub, c.JWT.Issuer
+		for _, k := range c.AuditClaims {
+			if v, ok := res.claims[k].(string); ok && v != "" {
+				if a.Claims == nil {
+					a.Claims = map[string]string{}
+				}
+				a.Claims[k] = clip(v, maxClaimLen)
+			}
 		}
 	}
-	return true
+	return a, true
+}
+
+// Clean shortens s to n bytes and removes control characters, for text a client supplied that is
+// about to be written to a log.
+func Clean(s string, n int) string {
+	return clip(strings.Map(func(c rune) rune {
+		if c < 0x20 || c == 0x7f {
+			return -1
+		}
+		return c
+	}, s), n)
+}
+
+func clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+// Asserted collects the request headers an operator listed in audit_headers (for example an agent
+// or task id). They are what the client SAYS, not what the gateway verified, so the audit log keeps
+// them apart from the actor. Values are shortened and stripped of control characters.
+func Asserted(r *http.Request, names []string) map[string]string {
+	var out map[string]string
+	for _, n := range names {
+		v := strings.TrimSpace(r.Header.Get(n))
+		if v == "" {
+			continue
+		}
+		v = strings.Map(func(c rune) rune {
+			if c < 0x20 || c == 0x7f {
+				return -1
+			}
+			return c
+		}, v)
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[http.CanonicalHeaderKey(n)] = clip(v, maxClaimLen)
+	}
+	return out
 }
 
 func certMatches(c *config.Caller, cert *x509.Certificate) bool {

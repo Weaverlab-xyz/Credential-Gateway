@@ -339,6 +339,7 @@ function callersView() {
         field('Subjects (exact)', jwtList('subject', 'system:serviceaccount:billing:api')),
         field('Subject prefixes', jwtList('subject_prefix', 'system:serviceaccount:billing:')),
         field('Other claims (key=value)', claims),
+        field('Claims to record in the audit log', list('audit_claims', 'azp\nrun_id', c, 2), 'Names of verified token claims (an agent id, a run id) written to the audit log with every request this caller makes. Only the claims listed here are logged.'),
         field('Key set URL (optional)', jwtText('jwks_url', 'https://.../keys'), 'Default: the issuer\'s discovery document.'),
         field('Key set FILE (optional)', jwtText('jwks_file', '/etc/ccgateway/jwks.json'), 'For private clusters: export the key set into a mounted file.'),
         field('CA file for the issuer (optional)', jwtText('ca_file', '')),

@@ -42,6 +42,9 @@ gateway:
   # gateway who the real client is (PROXY protocol, X-Forwarded-For). Without it the client address
   # is the TCP peer, which behind a load balancer is the balancer itself.
   trustedProxies: []      # e.g. ["10.0.0.0/16"]
+  # Request headers copied into the audit log as "asserted": what a client says about itself (an agent
+  # id, a task id). Kept apart from the verified actor and never used to decide anything.
+  auditHeaders: []        # e.g. ["X-Agent-Id", "X-Task-Id"]
   # Optional HTTPS interception for clients that use CONNECT. The Secret holds ca.crt and ca.key
   # (make them with: ccgateway gen-ca -permit <domains>). Clients must trust ca.crt.
   mitm:

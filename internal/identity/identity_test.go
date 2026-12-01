@@ -337,8 +337,8 @@ func TestRememberedIdentityTravelsWithTheContext(t *testing.T) {
 	if _, ok := Remembered(r.Context()); ok {
 		t.Fatal("nothing remembered yet")
 	}
-	r = r.WithContext(WithMatched(r.Context(), []string{"ci"}))
-	if got, ok := Remembered(r.Context()); !ok || names(got) != `["ci"]` {
+	r = r.WithContext(WithMatched(r.Context(), []Result{{Name: "ci"}}))
+	if got, ok := Remembered(r.Context()); !ok || names(Names(got)) != `["ci"]` {
 		t.Fatalf("remembered: %v %v", got, ok)
 	}
 }

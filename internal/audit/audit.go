@@ -29,8 +29,21 @@ type Event struct {
 	// destination's own logs.
 	RequestID string `json:"request_id,omitempty"`
 	TraceID   string `json:"trace_id,omitempty"`
-	Prev      string `json:"prev"`
-	Hash      string `json:"hash"`
+	// Actor is who the gateway verified the request to be (a token's subject and chosen claims, a
+	// certificate's identity); Asserted is what the client claimed about itself and the gateway did
+	// not check (configured headers, a CCP Reason). Never trust Asserted for authorization.
+	Actor    *Actor            `json:"actor,omitempty"`
+	Asserted map[string]string `json:"asserted,omitempty"`
+	Prev     string            `json:"prev"`
+	Hash     string            `json:"hash"`
+}
+
+// Actor is the workload behind a request, as far as the gateway could verify.
+type Actor struct {
+	Subject string            `json:"subject,omitempty"`
+	Issuer  string            `json:"issuer,omitempty"`
+	Via     []string          `json:"via,omitempty"`
+	Claims  map[string]string `json:"claims,omitempty"`
 }
 
 type Logger struct {

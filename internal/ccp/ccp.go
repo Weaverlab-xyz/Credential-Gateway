@@ -59,6 +59,26 @@ type Handler struct {
 	id   *identity.Matcher
 }
 
+// asserted is what the client claims about itself (configured headers and the CCP Reason
+// parameter). It is logged apart from the verified actor and never used to decide anything.
+func (h *Handler) asserted(r *http.Request, reason string) map[string]string {
+	m := identity.Asserted(r, h.Cfg.AuditHeaders)
+	if reason = strings.TrimSpace(reason); reason != "" {
+		if m == nil {
+			m = map[string]string{}
+		}
+		m["Reason"] = identity.Clean(reason, 256)
+	}
+	return m
+}
+
+func actorOf(a identity.Actor) *audit.Actor {
+	if a.Subject == "" && a.Issuer == "" && len(a.Via) == 0 && len(a.Claims) == 0 {
+		return nil
+	}
+	return &audit.Actor{Subject: a.Subject, Issuer: a.Issuer, Via: a.Via, Claims: a.Claims}
+}
+
 func (h *Handler) matcher() *identity.Matcher {
 	if h.Identity != nil {
 		return h.Identity
@@ -147,7 +167,7 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	rid := reqid.ID(r)
 	_, traceID := reqid.Trace(r.Header.Get("Traceparent"))
 	w.Header().Set(reqid.Header, rid)
-	ev := audit.Event{Kind: "ccp", RequestID: rid, TraceID: traceID, Ref: map[string]string{"app_id": appID}}
+	ev := audit.Event{Kind: "ccp", RequestID: rid, TraceID: traceID, Ref: map[string]string{"app_id": appID}, Asserted: h.asserted(r, q.Get("Reason"))}
 	metrics.Default.AddGauge("ccgateway_inflight_requests", 1, "endpoint", "ccp")
 	defer func() {
 		metrics.Default.AddGauge("ccgateway_inflight_requests", -1, "endpoint", "ccp")
@@ -177,11 +197,13 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	}
 	// Unknown account and unauthorized caller get the same answer so callers
 	// cannot enumerate what exists.
-	matched := h.matcher().Match(r, appID, identity.CCP)
+	matched := h.matcher().Identify(r, appID, identity.CCP)
 	var caller string
+	var picked identity.Result
 	allowed := false
 	if acct != nil {
-		caller, allowed = identity.Allowed(matched, acct.Callers)
+		picked, allowed = identity.Pick(matched, acct.Callers)
+		caller = picked.Name
 	}
 	if !allowed {
 		ev.Outcome, ev.Detail = "denied", "unknown account or caller not permitted"
@@ -190,6 +212,7 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Caller, ev.Provider = caller, acct.Provider
+	ev.Actor = actorOf(picked.Actor)
 	if h.CallerLimit != nil {
 		release, d := h.CallerLimit.Acquire(caller)
 		if !d.OK {
