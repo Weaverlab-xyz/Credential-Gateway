@@ -291,6 +291,7 @@ function connectorsView() {
       h('label', {}, 'Safe *'), provSel, refBox, testRef,
       h('label', {}, 'How to inject'), injSel, injBox,
       cacheBox(o, () => provByName(o.provider)),
+      approvalBox(o),
       limitsBox(o),
       h('label', {}, 'Allowed callers *', h('div', { class: 'help' }, 'Default deny: only the callers ticked here can use this connector.')),
       (S.callers || []).length ? checks : h('p', { class: 'warn' }, 'Define callers first (Callers tab).'),
@@ -381,7 +382,7 @@ function acctCard(a, i, redraw) {
   }));
   return h('div', { class: 'card' }, h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Safe'), safe), h('div', {}, h('label', {}, 'Object'), obj), h('div', {}, h('label', {}, 'Safe'), sel),
     h('div', { class: 'fit' }, h('button', { class: 'btn danger', 'data-write': true, onclick: () => { S.ccp_accounts.splice(i, 1); redraw(); } }, 'Remove'))),
-    refBox, cacheBox(a, () => provByName(a.provider)), h('label', {}, 'Allowed callers'), checks);
+    refBox, cacheBox(a, () => provByName(a.provider)), approvalBox(a), h('label', {}, 'Allowed callers'), checks);
 }
 
 // ---------- audit ----------
@@ -403,7 +404,35 @@ function auditView() {
 
 // ---------- shell ----------
 // startView and helpView live in guide.js.
-const TABS = { start: ['Get started', startView], safes: ['Safes', safesView], integrations: ['Integrations', integrationsView], cache: ['Cache', cacheView], connectors: ['Connectors', connectorsView], callers: ['Callers & CCP', callersView], audit: ['Audit', auditView], help: ['Help', helpView] };
+// ---------- approvals ----------
+function approvalsView() {
+  const root = h('div'); const msg = h('div');
+  const ago = t => { const s = Math.max(0, Math.round((Date.now() - new Date(t).getTime()) / 1000)); return s < 90 ? s + 's ago' : Math.round(s / 60) + 'm ago'; };
+  const until = t => { const m = Math.round((new Date(t).getTime() - Date.now()) / 60000); return m < 1 ? 'under a minute' : m + ' min'; };
+  const act = async (method, path, body) => { try { await api(method, path, body); await draw(); } catch (e) { flash(msg, false, e.message); } };
+  const draw = async () => {
+    let d; try { d = await api('GET', '/api/approvals'); } catch (e) { return flash(msg, false, e.message); }
+    const pend = d.pending.map(p => h('tr', {},
+      h('td', {}, p.info.caller), h('td', {}, p.info.subject || ''), h('td', {}, p.info.target), h('td', {}, p.info.reason || ''), h('td', {}, ago(p.created)),
+      h('td', {}, h('button', { class: 'btn pri', 'data-write': true, onclick: () => act('POST', '/api/approvals/' + p.id + '/approve', {}) }, 'Approve up to ' + p.max_grant), ' ',
+        h('button', { class: 'btn danger', 'data-write': true, onclick: () => act('POST', '/api/approvals/' + p.id + '/deny') }, 'Deny'))));
+    const gr = d.grants.map(g => h('tr', {},
+      h('td', {}, g.info.caller), h('td', {}, g.info.subject || ''), h('td', {}, g.info.target), h('td', {}, g.approver), h('td', {}, until(g.expires) + (g.uses_left ? ', ' + g.uses_left + ' use(s) left' : '')),
+      h('td', {}, h('button', { class: 'btn danger', 'data-write': true, onclick: () => act('DELETE', '/api/approvals/grants/' + g.id) }, 'Revoke'))));
+    root.replaceChildren(
+      h('p', { class: 'sub' }, 'Some connectors and CCP accounts need a person to approve before a credential is handed out. A request waits here; approve it for a limited time and the caller\'s next request goes through. Requests nobody answers are dropped after an hour. Approvals live in this gateway\'s memory: a restart forgets them.'),
+      h('h2', {}, 'Waiting for a decision'),
+      h('div', { class: 'card' }, d.pending.length ? h('table', {}, h('tr', {}, ['Caller', 'Actor', 'What', 'Reason (as stated, unchecked)', 'Asked', ''].map(t => h('th', {}, t))), ...pend) : h('p', { class: 'help' }, 'Nothing is waiting.')),
+      h('h2', {}, 'Approved'),
+      h('div', { class: 'card' }, d.grants.length ? h('table', {}, h('tr', {}, ['Caller', 'Actor', 'What', 'Approved by', 'Ends in', ''].map(t => h('th', {}, t))), ...gr) : h('p', { class: 'help' }, 'No approvals in force.')),
+      msg);
+  };
+  draw();
+  const timer = setInterval(() => { if (!root.isConnected) return clearInterval(timer); draw(); }, 5000);
+  return root;
+}
+
+const TABS = { start: ['Get started', startView], safes: ['Safes', safesView], integrations: ['Integrations', integrationsView], cache: ['Cache', cacheView], connectors: ['Connectors', connectorsView], callers: ['Callers & CCP', callersView], approvals: ['Approvals', approvalsView], audit: ['Audit', auditView], help: ['Help', helpView] };
 
 function render() {
   if (typeof stopTimers === 'function') stopTimers(); // the Cache tab polls while it is open

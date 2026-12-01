@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"sync/atomic"
 
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/approval"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/ccp"
@@ -80,6 +81,22 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 			}
 		}
 	}
+	for _, c := range conns.All() {
+		if c.Approval.Required {
+			if err := approvalsPossible(cfg, "connector "+c.Name); err != nil {
+				br.Close()
+				return nil, err
+			}
+		}
+	}
+	for _, a := range cfg.Accounts {
+		if a.Approval.Required {
+			if err := approvalsPossible(cfg, "ccp account "+a.Safe+"/"+a.Object); err != nil {
+				br.Close()
+				return nil, err
+			}
+		}
+	}
 	var ca *mitm.CA
 	if m := cfg.Proxy.MITM; m.Enabled() {
 		var err error
@@ -116,6 +133,15 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al, Policies: acctPol, Identity: ident, CallerLimit: ccpLimit}).Routes(),
 		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca, Policies: connPol, Identity: ident, Limits: connLimits},
 	}, nil
+}
+
+// approvalsPossible refuses a configuration that asks for approval when no one could give it: an
+// approver acts in the console, and in read-only mode the console cannot approve.
+func approvalsPossible(cfg *config.Config, who string) error {
+	if cfg.Admin.Listen == "" || cfg.Admin.ReadOnly {
+		return fmt.Errorf("%s: approval.required needs the web console (admin.listen) in writable mode, because that is where an approver acts; it is not available in read-only mode", who)
+	}
+	return nil
 }
 
 // ConnectorLimits builds the limiter of every connector that has limits, keyed by connector name.
@@ -267,6 +293,10 @@ func (a *App) RegisterMetrics(r *metrics.Registry) {
 	r.Describe("ccgateway_upstream_responses_total", "Responses from destinations, by connector and status class (2xx, 4xx, 5xx).")
 	r.DescribeHistogram("ccgateway_request_duration_seconds", "Time to serve a request, from arrival to the last byte, by endpoint and connector.")
 	r.DescribeGauge("ccgateway_inflight_requests", "Requests being served right now, by endpoint.")
+	r.Gauge("ccgateway_approvals", "Requests waiting for approval and approvals in force, by state.", func() []metrics.Sample {
+		p, g := approval.Shared.Counts()
+		return []metrics.Sample{{Labels: map[string]string{"state": "pending"}, Value: float64(p)}, {Labels: map[string]string{"state": "granted"}, Value: float64(g)}}
+	})
 	r.Describe("ccgateway_limited_total", "Requests refused by a gateway limit (not the Safe's), by endpoint, connector and reason: rate, caller_rate, concurrency, body_size.")
 	r.Describe("ccgateway_config_loads_total", "Configuration loads, by result.")
 	r.Describe("ccgateway_safe_limiter_events_total", "Rate-limit protection events per Safe: waited, throttled, upstream_429.")

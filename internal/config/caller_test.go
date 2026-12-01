@@ -97,3 +97,29 @@ func TestTimeBoxSettingsAreValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovalSettingsAreValidated(t *testing.T) {
+	for name, tc := range map[string]struct {
+		a    Approval
+		want string
+	}{
+		"off":            {Approval{}, ""},
+		"required":       {Approval{Required: true}, ""},
+		"with ttl":       {Approval{Required: true, GrantTTL: "30m", Uses: 3}, ""},
+		"ttl without it": {Approval{GrantTTL: "30m"}, "only apply with approval.required"},
+		"bad ttl":        {Approval{Required: true, GrantTTL: "soon"}, "grant_ttl"},
+		"ttl too long":   {Approval{Required: true, GrantTTL: "48h"}, "between 1s and 24h"},
+		"negative uses":  {Approval{Required: true, Uses: -1}, "uses"},
+	} {
+		err := tc.a.Validate("x")
+		switch {
+		case tc.want == "" && err != nil:
+			t.Fatalf("%s: %v", name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Fatalf("%s: %v should mention %q", name, err, tc.want)
+		}
+	}
+	if d, _ := (Approval{Required: true}).TTL(); d != 15*60*1e9 {
+		t.Fatalf("default grant is 15 minutes, got %v", d)
+	}
+}

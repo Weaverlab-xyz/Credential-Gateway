@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/app"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/approval"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
@@ -27,12 +28,13 @@ import (
 )
 
 type tunnelRig struct {
-	gw       *httptest.Server
-	upstream *httptest.Server
-	host     string // upstream host:port, the connector key
-	ca       *mitm.CA
-	caPool   *x509.CertPool
-	seen     chan http.Header
+	gw        *httptest.Server
+	upstream  *httptest.Server
+	host      string // upstream host:port, the connector key
+	ca        *mitm.CA
+	caPool    *x509.CertPool
+	seen      chan http.Header
+	approvals *approval.Store
 }
 
 func newTunnelRig(t *testing.T, withCA bool, callerCIDR string) *tunnelRig {
@@ -123,7 +125,8 @@ func buildRig(t *testing.T, o rigOpts) *tunnelRig {
 	}
 	al, _ := audit.Open("")
 
-	h := &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, Limits: app.ConnectorLimits(conns, cfg.FleetSize)}
+	r.approvals = approval.New()
+	h := &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, Limits: app.ConnectorLimits(conns, cfg.FleetSize), Approvals: r.approvals}
 	if !o.realTransport {
 		h.Transport = r.upstream.Client().Transport
 	}

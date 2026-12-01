@@ -1,0 +1,42 @@
+# Human approval for sensitive credentials
+
+Some credentials should not go to an agent just because it asked: a production database login, a payments key. A connector or CCP account can require **a person to approve first**. The agent's first request is refused and shown to an approver; once approved, the agent's next requests go through for a limited time.
+
+```yaml
+# a connector
+name: prod-payments
+match: {host: payments.example.com}
+provider: wlc
+ref: {path: prod/payments/key}
+inject: {type: bearer}
+callers: [agents]
+approval:
+  required: true
+  grant_ttl: 15m     # the longest an approval lasts (default 15m, at most 24h)
+  uses: 0            # 0 = any number of requests within the time; 3 = three requests
+```
+
+The same `approval` block works on a CCP account. In the console it is the **Approval** section of the connector and account forms.
+
+## What the agent sees
+
+- **CCP:** `403` with `ErrorCode: CCGW006` and a message with a request id, plus `Retry-After: 30`.
+- **Proxy:** `403` with the text `a person must approve this request first (request <id>)`, plus `X-Approval-Request: <id>` and `Retry-After: 30`.
+
+The agent (or its framework) should retry after the delay. Polling does not pile up requests: while one is waiting, the same request id is returned.
+
+## What the approver does
+
+Open the **Approvals** tab. It shows each waiting request: the caller, the verified actor (for example a token's subject), what it wants, and the reason the agent gave (the CCP `Reason` parameter; this is what the client *says*, unchecked). **Approve** grants it for up to the connector's `grant_ttl`; **Deny** drops it. Under **Approved** you can **Revoke** a grant at once.
+
+An approval is specific to the caller, the verified actor (so approving one agent run does not approve the next) and the target. A request nobody answers is dropped after an hour.
+
+## Audit
+
+Every step is in the audit log: `approval_required` when a request is refused (with the request id), `approved`, `denied` and `revoked` with the approver's console identity, and `approved_by` and `grant` on the requests that went through. The metric `ccgateway_approvals{state="pending|granted"}` shows the queue.
+
+## Limits you need to know
+
+- **Single instance.** Pending requests and grants live in one gateway's memory. A restart forgets every approval (it fails closed: the agent asks again). In a fleet, the agent and the approver would have to reach the same instance, so approvals are meant for a single gateway for now.
+- **Writable console required.** An approver acts in the console, so the gateway refuses to start with `approval.required` if the console is off or read-only. That includes the Helm chart, whose console is always read-only: approvals are not available in Kubernetes yet.
+- Approval controls who gets a *new* credential. It does not recall one already handed out.

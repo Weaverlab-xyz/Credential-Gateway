@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/admin"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/app"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/approval"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/passwordsafe"
 	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/workloadcreds"
@@ -509,5 +511,41 @@ func TestPreviewRendersValidYAMLAndWritesNothing(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(e.conns); len(entries) != 0 {
 		t.Fatal("a preview must not create files")
+	}
+}
+
+func TestApprovalsAPIApproveDenyRevokeAreAuditedAndNeedTheHeader(t *testing.T) {
+	e := setup(t)
+	e.login(t)
+	approval.Shared = approval.New()
+	d := approval.Shared.Check(approval.Info{Caller: "agents", Subject: "run-1", Target: "connector:x", Reason: "because", Policy: approval.Policy{GrantTTL: time.Hour}})
+	if code, body := e.do("GET", "/api/approvals", nil, false); code != 200 || len(body["pending"].([]any)) != 1 {
+		t.Fatalf("list: %d %v", code, body)
+	}
+	if code, _ := e.do("POST", "/api/approvals/"+d.PendingID+"/approve", map[string]any{}, false); code == 200 {
+		t.Fatal("approving must need the anti-CSRF header like any other change")
+	}
+	if code, _ := e.do("POST", "/api/approvals/zzzz/approve", map[string]any{}, true); code != 400 {
+		t.Fatalf("bad ids are refused: %d", code)
+	}
+	code, body := e.do("POST", "/api/approvals/"+d.PendingID+"/approve", map[string]any{"minutes": 5}, true)
+	if code != 200 || body["approver"] == nil {
+		t.Fatalf("approve: %d %v", code, body)
+	}
+	if code, _ := e.do("POST", "/api/approvals/"+d.PendingID+"/approve", map[string]any{}, true); code != 404 {
+		t.Fatalf("approving twice: %d", code)
+	}
+	if !approval.Shared.Check(approval.Info{Caller: "agents", Subject: "run-1", Target: "connector:x"}).Allowed {
+		t.Fatal("the grant should be in force")
+	}
+	if code, _ := e.do("DELETE", "/api/approvals/grants/"+body["id"].(string), nil, true); code != 200 {
+		t.Fatalf("revoke: %d", code)
+	}
+	if approval.Shared.Check(approval.Info{Caller: "agents", Subject: "run-1", Target: "connector:x"}).Allowed {
+		t.Fatal("a revoked grant must stop working")
+	}
+	d2 := approval.Shared.Check(approval.Info{Caller: "agents", Subject: "run-2", Target: "connector:x"})
+	if code, _ := e.do("POST", "/api/approvals/"+d2.PendingID+"/deny", nil, true); code != 200 {
+		t.Fatalf("deny: %d", code)
 	}
 }

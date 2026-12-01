@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/approval"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
@@ -47,6 +48,8 @@ type Handler struct {
 	Identity *identity.Matcher
 	// Limits holds the limiter of each connector that has limits, keyed by connector name.
 	Limits map[string]*limits.Limiter
+	// Approvals holds pending requests and grants for connectors that need approval; nil = approval.Shared.
+	Approvals *approval.Store
 
 	once     sync.Once
 	shared   *http.Transport // refuses internal upstream addresses
@@ -221,6 +224,28 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, max) // also stops a body that lies about its length
+	}
+
+	if c.Approval.Required {
+		ttl, _ := c.Approval.TTL()
+		store := h.Approvals
+		if store == nil {
+			store = approval.Shared
+		}
+		dec := store.Check(approval.Info{Caller: caller, Subject: picked.Actor.Subject, Target: "connector:" + c.Name,
+			Reason: ev.Asserted["Reason"], Policy: approval.Policy{GrantTTL: ttl, Uses: c.Approval.Uses}})
+		if !dec.Allowed {
+			ev.Outcome, ev.Detail = "approval_required", "request "+dec.PendingID
+			if dec.Full {
+				ev.Detail = "too many requests are waiting for approval"
+			}
+			h.Audit.Log(ev)
+			w.Header().Set("Retry-After", "30")
+			w.Header().Set("X-Approval-Request", dec.PendingID)
+			deny(w, http.StatusForbidden, "a person must approve this request first (request "+dec.PendingID+"); retry once it is approved")
+			return
+		}
+		ev.Ref["approved_by"], ev.Ref["grant"] = dec.Approver, dec.GrantID
 	}
 
 	fields, err := h.read(r.Context(), c)
