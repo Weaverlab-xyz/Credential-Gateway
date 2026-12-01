@@ -61,7 +61,7 @@ jobs:
           # curlimages/curl is pulled by the cluster itself: importing a multi-arch image fails in kind
           kind load docker-image ccgw:e2e ccgw-mocksafe:e2e
       - name: End-to-end
-        run: deploy/helm/e2e/run.sh
+        run: bash deploy/helm/e2e/run.sh
       - name: Diagnostics
         if: failure()
         run: |
