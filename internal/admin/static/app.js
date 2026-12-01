@@ -39,18 +39,38 @@ async function saveConfig() {
 }
 
 // ---------- login ----------
+// Fixed messages for the ?error= codes the server redirects with (never echo IdP text).
+const SSO_ERRORS = {
+  denied: 'Your account signed in, but it is not authorized to administer this gateway. Ask an administrator to add you.',
+  failed: 'Single sign-on could not be completed. Try again, and check the audit log if it keeps failing.',
+  cancelled: 'Single sign-on was cancelled.',
+};
+
 function loginView() {
   const msg = h('div');
-  const tok = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Admin token' });
-  const go = async () => {
-    try { await api('POST', '/api/login', { token: tok.value }); tok.value = ''; await load(); render(); }
-    catch (e) { flash(msg, false, e.message); }
-  };
-  tok.addEventListener('keydown', e => e.key === 'Enter' && go());
-  return h('div', { id: 'login', class: 'card' },
-    h('h2', {}, 'Credential Gateway'),
-    h('p', { class: 'sub' }, 'Sign in with the admin token configured for this gateway (admin.token_env or admin.token_file).'),
-    tok, h('p'), h('button', { class: 'btn pri', onclick: go }, 'Sign in'), msg);
+  const card = h('div', { id: 'login', class: 'card' },
+    h('h2', {}, 'Credential Gateway'));
+  const code = new URLSearchParams(location.search).get('error');
+  if (code && SSO_ERRORS[code]) msg.replaceChildren(h('div', { class: 'msg bad' }, SSO_ERRORS[code]));
+  api('GET', '/api/login-options').then(o => {
+    const parts = [];
+    if (o.sso) {
+      parts.push(h('p', { class: 'sub' }, 'Sign in with your organization account.'),
+        h('button', { class: 'btn pri', onclick: () => { location.href = '/auth/login'; } }, 'Sign in with SSO'));
+    }
+    if (o.token) {
+      const tok = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Admin token' });
+      const go = async () => {
+        try { await api('POST', '/api/login', { token: tok.value }); tok.value = ''; await load(); render(); }
+        catch (e) { flash(msg, false, e.message); }
+      };
+      tok.addEventListener('keydown', e => e.key === 'Enter' && go());
+      parts.push(h('p', { class: 'sub' }, o.sso ? 'Or use the break-glass admin token.' : 'Sign in with the admin token configured for this gateway (admin.token_env or admin.token_file).'),
+        tok, h('p'), h('button', { class: o.sso ? 'btn' : 'btn pri', onclick: go }, 'Sign in with token'));
+    }
+    card.append(...parts, msg);
+  }).catch(e => card.append(h('div', { class: 'msg bad' }, e.message)));
+  return card;
 }
 
 // ---------- shared form pieces ----------
@@ -333,6 +353,7 @@ function render() {
   body.append(TABS[tab][1]());
   $app.replaceChildren(
     h('header', {}, h('h1', {}, 'Credential Gateway'),
+      h('span', { class: 'help' }, S.me ? 'Signed in as ' + S.me : ''),
       h('button', { class: 'btn', onclick: async () => { await api('POST', '/api/logout'); S = null; render(); } }, 'Sign out')),
     h('nav', {}, Object.entries(TABS).map(([k, [t]]) => h('button', { class: k === tab ? 'on' : '', onclick: () => { tab = k; render(); } }, t))),
     body);

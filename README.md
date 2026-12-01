@@ -49,7 +49,7 @@ copy config.example.yaml config.yaml   # edit providers, callers, accounts
 
 ## Known limits / next steps
 
-- Workload Credentials authenticates with workload identity (a platform-issued OIDC token read from a file, no provisioned secret) or, as a fallback, a Pathfinder PAT. Password Safe/Secrets Safe use an API Key Policy registration (key + RunAs user, plus an extra `token=` PAT factor if required) or an OAuth client. OIDC/SSO login for the console is planned; for now it uses a bootstrap admin token supplied by reference.
+- Workload Credentials authenticates with workload identity (a platform-issued OIDC token read from a file, no provisioned secret) or, as a fallback, a Pathfinder PAT. Password Safe/Secrets Safe use an API Key Policy registration (key + RunAs user, plus an extra `token=` PAT factor if required) or an OAuth client. The console signs admins in with OIDC SSO (authorization code + PKCE, no client secret, default-deny authorization) and/or a break-glass admin token supplied by reference.
 - If check-in fails after a successful read, the broker currently fails the request (fail closed).
 - Verified against mock safes only. A live run against real Password Safe/Secrets Safe and Workload Credentials tenants has not been done.
 # Credential-Gateway

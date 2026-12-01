@@ -6,10 +6,8 @@ package admin
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"crypto/subtle"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -33,23 +31,35 @@ import (
 //go:embed static
 var staticFS embed.FS
 
+type session struct {
+	exp time.Time
+	who string
+}
+
 type Server struct {
-	App *app.App
+	App  *app.App
+	oidc *oidcAuth
 
 	mu       sync.Mutex // serializes config writes
 	sessMu   sync.Mutex
-	sessions map[string]time.Time
+	sessions map[string]session
 	fails    map[string][]time.Time
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 func (s *Server) Routes() http.Handler {
-	s.sessions = map[string]time.Time{}
+	s.sessions = map[string]session{}
 	s.fails = map[string][]time.Time{}
+	if cfg := s.App.State().Cfg.Admin; cfg.OIDC.Issuer != "" {
+		s.oidc = newOIDC(cfg.OIDC, !cfg.Insecure)
+	}
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(staticFS, "static")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
+	mux.HandleFunc("GET /api/login-options", s.loginOptions)
+	mux.HandleFunc("GET /auth/login", s.oidcLogin)
+	mux.HandleFunc("GET /auth/callback", s.oidcCallback)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.auth(s.logout))
 	mux.HandleFunc("GET /api/state", s.auth(s.state))
@@ -127,8 +137,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.fails[ip] = recent
 	}
-	for id, exp := range s.sessions { // drop expired sessions
-		if time.Now().After(exp) {
+	for id, sess := range s.sessions { // drop expired sessions
+		if time.Now().After(sess.exp) {
 			delete(s.sessions, id)
 		}
 	}
@@ -149,18 +159,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 401, "invalid token")
 		return
 	}
-	b := make([]byte, 32)
-	rand.Read(b)
-	id := hex.EncodeToString(b)
-	s.sessMu.Lock()
-	s.sessions[id] = time.Now().Add(8 * time.Hour)
-	s.sessMu.Unlock()
-	cookie := &http.Cookie{ //nolint:gosec // Secure is true unless admin.insecure_http (loopback lab only)
-		Name: "ccgw_session", Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 8 * 3600,
-		// Secure is always on except when admin.insecure_http is set (loopback lab use only).
-		Secure: !s.App.State().Cfg.Admin.Insecure,
-	}
-	http.SetCookie(w, cookie)
+	s.startSession(w, "admin-token")
 	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "login", Caller: ip})
 	jsonOut(w, 200, map[string]bool{"ok": true})
 }
@@ -172,12 +171,33 @@ func (s *Server) valid(r *http.Request) bool {
 	}
 	s.sessMu.Lock()
 	defer s.sessMu.Unlock()
-	exp, ok := s.sessions[c.Value]
-	if !ok || time.Now().After(exp) {
+	sess, ok := s.sessions[c.Value]
+	if !ok || time.Now().After(sess.exp) {
 		delete(s.sessions, c.Value)
 		return false
 	}
 	return true
+}
+
+// startSession creates an admin session and sets its cookie.
+func (s *Server) startSession(w http.ResponseWriter, who string) {
+	id := randToken(32)
+	s.sessMu.Lock()
+	s.sessions[id] = session{exp: time.Now().Add(8 * time.Hour), who: who}
+	s.sessMu.Unlock()
+	http.SetCookie(w, s.cookieFor("ccgw_session", id, "/", 8*3600, http.SameSiteStrictMode))
+}
+
+// who names the signed-in admin for audit records, falling back to the client address.
+func (s *Server) who(r *http.Request) string {
+	if c, err := r.Cookie("ccgw_session"); err == nil {
+		s.sessMu.Lock()
+		defer s.sessMu.Unlock()
+		if sess, ok := s.sessions[c.Value]; ok && time.Now().Before(sess.exp) {
+			return sess.who
+		}
+	}
+	return clientIP(r)
 }
 
 func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
@@ -243,8 +263,8 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOut(w, 200, map[string]any{
 		"providers": prov, "callers": callers, "ccp_accounts": accts, "connectors": conns,
-		"listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "admin": cfg.Admin.Listen},
-		"schema":    Schema, "audit_enabled": cfg.AuditFile != "",
+		"me": s.who(r), "listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "admin": cfg.Admin.Listen},
+		"schema": Schema, "audit_enabled": cfg.AuditFile != "",
 	})
 }
 
@@ -340,7 +360,7 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 500, "reload failed, rolled back: "+err.Error())
 		return
 	}
-	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "config updated", Caller: clientIP(r)})
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "config updated", Caller: s.who(r)})
 	jsonOut(w, 200, map[string]bool{"ok": true})
 }
 
@@ -405,7 +425,7 @@ func (s *Server) putConnector(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, err.Error())
 		return
 	}
-	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "connector saved: " + name, Caller: clientIP(r)})
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "connector saved: " + name, Caller: s.who(r)})
 	jsonOut(w, 200, map[string]bool{"ok": true})
 }
 
@@ -435,7 +455,7 @@ func (s *Server) deleteConnector(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 500, err.Error())
 		return
 	}
-	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "connector deleted: " + name, Caller: clientIP(r)})
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "connector deleted: " + name, Caller: s.who(r)})
 	jsonOut(w, 200, map[string]bool{"ok": true})
 }
 
@@ -499,7 +519,7 @@ func (s *Server) testRef(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	fields, err := st.Broker.Get(ctx, in.Provider, provider.Ref(in.Ref))
-	s.App.Audit.Log(audit.Event{Kind: "admin", Provider: in.Provider, Ref: in.Ref, Caller: clientIP(r),
+	s.App.Audit.Log(audit.Event{Kind: "admin", Provider: in.Provider, Ref: in.Ref, Caller: s.who(r),
 		Outcome: map[bool]string{true: "ok", false: "error"}[err == nil], Detail: "test secret reference"})
 	if err != nil {
 		jsonOut(w, 200, map[string]any{"ok": false, "error": err.Error()})

@@ -42,11 +42,65 @@ $env:CCGW_ADMIN_TOKEN = [Convert]::ToBase64String((1..32 | % { Get-Random -Max 2
 .\ccgateway.exe -config config.yaml
 ```
 
-4. Browse to `https://127.0.0.1:9443` and sign in with the token. (SSO login is planned.)
+4. Browse to `https://127.0.0.1:9443` and sign in with the token (or set up single sign-on, next section).
 
 The console saves changes back to `config.yaml` (previous version kept as `config.yaml.bak`) and applies them
 immediately, with no restart. A change that fails validation is refused and the running configuration is untouched.
 Listener addresses and certificates are read-only in the console and need a restart.
+
+## 2a. Single sign-on (OIDC) for the console
+
+Admins can sign in with your identity provider (Microsoft Entra ID, Okta, Keycloak, Google Workspace, or any OpenID Connect provider)
+instead of, or alongside, the admin token. The gateway is a **public client** using the authorization-code flow with **PKCE**, so
+there is **no client secret** to create, store or rotate.
+
+### 1. Register the gateway at your identity provider
+- Create an application of type **public client** (Entra: *Mobile and desktop / SPA*; Okta: *SPA* or *Native* with PKCE; Keycloak: client authentication **off**).
+- Redirect URI: `https://<gateway-host>:9443/auth/callback` (exactly the value you put in `redirect_url`).
+- Scopes: `openid profile email` (the gateway always adds `openid`).
+- If you authorize by group, make the IdP include a **groups** claim in the ID token (Entra: *Token configuration → groups claim*; Okta: add a groups claim to the authorization server).
+
+### 2. Configure the gateway
+
+```yaml
+admin:
+  listen: 127.0.0.1:9443
+  tls_cert: ./certs/server.crt
+  tls_key: ./certs/server.key
+  token_env: CCGW_ADMIN_TOKEN          # optional break-glass fallback; omit for SSO only
+  oidc:
+    issuer: https://login.example.com/realms/corp
+    client_id: credential-gateway
+    redirect_url: https://gateway.example.com:9443/auth/callback
+    # Who may administer. DEFAULT DENY: at least one rule is required.
+    group_claim: groups
+    admin_group: gateway-admins          # a group name or id, depending on the IdP
+    # allowed_subjects: ["00u1abc..."]   # immutable IdP user ids ("sub"): the most robust allowlist
+    # allowed_emails: ["ann@example.com"]  # only honored when the IdP says email_verified
+```
+
+Restart the gateway. The login page then shows **Sign in with SSO**.
+
+### Who is allowed in
+Having an account at your IdP is **not** enough; the user must match a rule:
+
+| Rule | Matches |
+|---|---|
+| `admin_group` + `group_claim` | the claim equals the group, or is a list containing it |
+| `allowed_subjects` | the user's immutable `sub` id |
+| `allowed_emails` | the email (case-insensitive) **and** `email_verified: true` |
+
+Prefer groups or `allowed_subjects`. Email addresses can be changed or unverified at some providers, which is why `allowed_emails`
+is ignored unless the IdP asserts the email is verified. (`allow_unverified_email: true` overrides this; only use it with an IdP you
+fully control.) **Microsoft Entra** does not send `email_verified`: use a group (object id) or `allowed_subjects`. Entra also stops
+including groups in the token for users in very many groups (use *groups assigned to the application*).
+
+### Safeguards
+State and nonce are random and single use; the state is bound to the browser that started the login (a cookie), so a callback link
+opened in a different browser is refused; the ID token's signature, issuer, audience and expiry are verified; the redirect after login
+is fixed (no open redirect); error text from the IdP is never shown. Every sign-in, denial and failure is in the audit log with the
+admin's identity, and the console records which admin made each change. If the IdP is unreachable the gateway still runs and the
+admin token (if configured) still works. Sessions last 8 hours; **Sign out** ends the gateway session but not your IdP session.
 
 ## 3. How the gateway authenticates to each safe
 
@@ -177,7 +231,7 @@ Add CCP accounts to serve `GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=`
 
 ## 9. Security notes
 
-- Run the console on loopback or an admin network with TLS; the token is the only credential protecting it. Five failed sign-ins per minute from one address locks that address out for a minute.
+- Run the console on loopback or an admin network with TLS; the token is the only credential protecting it. Five failed token sign-ins per minute from one address lock that address out for a minute. Prefer SSO and keep the token only as break-glass (or omit it).
 - Give the gateway's safe identities least privilege; the gateway can read every secret its connectors and accounts reference.
 - Plain-HTTP destinations require an explicit per-connector opt-in.
 
