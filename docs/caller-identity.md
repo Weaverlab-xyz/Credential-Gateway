@@ -1,0 +1,112 @@
+# Who is calling? Caller identity
+
+A **caller** is an application the gateway serves. A request is allowed only when a caller matches it **and** that caller is listed on the connector or CCP account being used. Everything is default deny.
+
+A caller can carry several identifiers, and **every identifier you set must match** (AND). Use more than one for anything you care about.
+
+| Identifier | What it proves | Works on | Strength |
+|---|---|---|---|
+| Identity token (`jwt`) | a signed token from your cluster, cloud or CI says who the workload is | CCP and proxy | strong |
+| Client certificate (`cert_cn`, `cert_dns`, `cert_uri`, `cert_uri_prefix`) | the caller holds a key your CA issued | CCP (mutual TLS) | strong |
+| Shared token (`token_env`, `token_file`) | the caller knows a secret | CCP and proxy | medium: only as safe as where the secret is kept |
+| Network range (`cidrs`) | where the connection came from | CCP and proxy | weak alone: shared addresses, NAT, and a load balancer all blur it |
+| `app_id` | a label the application sends | CCP | none on its own: anyone can send any label |
+
+Pair a network range with a token, certificate, or identity token. Never rely on `app_id` alone.
+
+## Network range, and where the address comes from
+
+The address is the TCP peer. Behind a load balancer that is the balancer, not your application. Two safe ways to see the real client, both only from addresses you list in `trusted_proxies`:
+
+- **PROXY protocol** (`ccp.proxy_protocol` / `proxy.proxy_protocol: true`). For TCP/TLS pass-through balancers that send the header (for example AWS NLB with the option on, HAProxy, NGINX stream). The balancer should not also terminate TLS, or a client certificate cannot reach the gateway.
+- **X-Forwarded-For**, for HTTP balancers that end TLS (for example AWS ALB, Google and Azure application gateways). The gateway reads the header from the right and stops at the first address that is not a trusted proxy, so a client cannot forge an address by adding its own entries. A malformed header means no network rule matches.
+
+```yaml
+trusted_proxies: ["10.0.0.0/16"]   # your load balancers' addresses, not your clients'
+ccp:
+  proxy_protocol: true
+```
+
+From any other peer, a PROXY header is refused and X-Forwarded-For is ignored. If the balancer ends TLS, the gateway listens on plain HTTP (`insecure_http: true`) on a private network only, and because the certificate cannot reach it, use a token or identity token for the caller.
+
+## Client certificate
+
+Needs mutual TLS on the CCP endpoint (`ccp.client_ca`). Match the common name, a DNS name in the certificate's subject alternative names, an exact URI (a SPIFFE ID), or a URI **prefix**. A prefix must end in `/`, so `spiffe://example.org/ns/billing/` cannot match `spiffe://example.org/ns/billing-admin/...`.
+
+```yaml
+callers:
+  - name: billing
+    cert_uri_prefix: ["spiffe://example.org/ns/billing/"]
+    cidrs: ["10.0.0.0/8"]
+```
+
+## Shared token
+
+```powershell
+ccgateway gen-token        # prints a random 256-bit secret
+```
+
+Give the secret to the application's secret store and to the gateway **by reference**: an environment variable name or a file path. The config rejects a pasted token, and the gateway never writes it anywhere.
+
+```yaml
+callers:
+  - name: ci
+    token_env: CI_TOKEN          # the NAME of the variable
+    cidrs: ["10.2.0.0/16"]
+```
+
+- **CCP:** send `Authorization: Bearer <token>`.
+- **Proxy:** send it as proxy credentials: `curl -x http://ci:<token>@gateway:3128 ...` (any username, token as password) or `Proxy-Authorization: Bearer <token>`. The gateway removes it before the request leaves, so the upstream never sees it. Over a CONNECT tunnel it is sent once, when the tunnel opens, and covers everything inside.
+- **Rotation:** `token_file` holds one token per line (or the env var holds several, comma-separated). Add the new one, move applications over, remove the old one. The file is re-read on every request, so there is nothing to reload.
+- Secrets shorter than 20 characters never match.
+
+On the proxy this travels in clear over plain HTTP unless the path to the gateway is private, so keep the proxy on a private network, or use an identity token (it is short-lived).
+
+## Identity token (jwt)
+
+The workload presents a signed token from an OpenID Connect issuer. The gateway checks the signature, issuer, audience and expiry, then your `subject`, `subject_prefix` and `claims` rules. At least one such rule is required: otherwise every token the issuer signs would match.
+
+```yaml
+callers:
+  - name: billing-pods
+    jwt:
+      issuer: https://oidc.eks.example.com/id/ABC123
+      audience: ccgateway
+      subject_prefix: ["system:serviceaccount:billing:"]
+```
+
+The token goes in the same headers as a shared token (CCP: `Authorization`, proxy: `Proxy-Authorization`). Keys come from the issuer's discovery document by default. If the issuer is not reachable from the gateway, use `jwks_url`, or `jwks_file` with an exported key set (re-read when the file changes), and `ca_file` for a private CA.
+
+| Where the application runs | Token | Issuer |
+|---|---|---|
+| Kubernetes | a projected service-account token with `audience: ccgateway` | the cluster's OIDC issuer; subject is `system:serviceaccount:<namespace>:<name>` |
+| Cloud VM | the cloud's instance identity token for an audience you choose | the cloud's issuer |
+| Cloud container service | the same, from the service's identity | the cloud's issuer |
+| CI | the job's OIDC token | the CI system's issuer |
+| On-premises | a SPIFFE JWT-SVID, or your own OIDC provider | your issuer |
+
+For a Kubernetes pod, project the token and send it:
+
+```yaml
+volumes:
+  - name: gw-token
+    projected:
+      sources:
+        - serviceAccountToken: {audience: ccgateway, expirationSeconds: 600, path: token}
+```
+
+If the issuer is not public (a private or on-premises cluster), export its keys with `kubectl get --raw /openid/v1/jwks`, mount the result, and set `jwks_file`.
+
+## What has been tested
+
+Tested in this repository: network ranges, trusted proxies and X-Forwarded-For (including forged and malformed headers), the PROXY protocol listener, certificate name matching, shared tokens (rotation, short secrets, the proxy forms, the header never reaching the upstream), tokens carried through CONNECT tunnels, and identity tokens against a local OIDC issuer (discovery, key URL, key file, wrong audience, issuer, signer, subject, claim and expiry).
+
+**Not yet tried with the real thing:** each cloud's and cluster's actual issuer, and each load balancer's exact behavior. The table above and the balancer notes come from general knowledge of those products; check your provider's documentation for the issuer URL and the token's claims, and tell us what you find so this page can be corrected.
+
+## Choosing, by environment
+
+- **On-premises:** a client certificate (CCP) or a shared token plus a network range. Add an identity token if you run an OIDC provider or SPIFFE.
+- **Cloud VMs:** the instance identity token. A shared token plus the VM's private range works too.
+- **Kubernetes:** a projected service-account token. NetworkPolicy still limits who can reach the gateway at all (see [kubernetes.md](kubernetes.md)).
+- **Cloud containers behind a balancer:** an identity token or shared token, with `trusted_proxies` if you also use a network range.
+- **Always:** keep the gateway on a private network or private endpoint where you can, and never expose the proxy to the internet.

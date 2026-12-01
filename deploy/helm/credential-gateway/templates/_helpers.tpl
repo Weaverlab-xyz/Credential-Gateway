@@ -79,6 +79,9 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- if and .Values.workloadIdentity.enabled (not .Values.workloadIdentity.audience) -}}
 {{- fail "workloadIdentity.audience is required (your Workload Credentials site ID)" -}}
 {{- end -}}
+{{- if and (or .Values.gateway.listeners.proxy.proxyProtocol .Values.gateway.listeners.ccp.proxyProtocol) (not .Values.gateway.trustedProxies) -}}
+{{- fail "gateway.trustedProxies is required when proxyProtocol is on: only your load balancer may supply the client address" -}}
+{{- end -}}
 {{- if and (not .Values.gateway.listeners.proxy.enabled) (not .Values.gateway.listeners.ccp.enabled) -}}
 {{- fail "enable at least one of gateway.listeners.proxy and gateway.listeners.ccp" -}}
 {{- end -}}
@@ -109,9 +112,11 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- if $v.gateway.watchConfig -}}{{- $_ := set $c "watch_config" $v.gateway.watchConfig -}}{{- end -}}
 {{- $_ := set $c "fleet_size" (include "cg.fleetSize" . | int) -}}
 {{- $_ := set $c "connectors_dir" "/etc/ccgateway-connectors" -}}
+{{- with $v.gateway.trustedProxies -}}{{- $_ := set $c "trusted_proxies" . -}}{{- end -}}
 {{- $_ := set $c "ops" (dict "listen" (printf ":%d" (int $v.gateway.listeners.ops.port))) -}}
 {{- if $v.gateway.listeners.proxy.enabled -}}
 {{- $proxy := dict "listen" (printf ":%d" (int $v.gateway.listeners.proxy.port)) -}}
+{{- if $v.gateway.listeners.proxy.proxyProtocol -}}{{- $_ := set $proxy "proxy_protocol" true -}}{{- end -}}
 {{- if $v.gateway.mitm.existingSecret -}}
 {{- $_ := set $proxy "mitm" (dict "ca_cert" "/etc/ccgateway-mitm/ca.crt" "ca_key" "/etc/ccgateway-mitm/ca.key") -}}
 {{- end -}}
@@ -119,6 +124,7 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- end -}}
 {{- if $v.gateway.listeners.ccp.enabled -}}
 {{- $ccp := dict "listen" (printf ":%d" (int $v.gateway.listeners.ccp.port)) -}}
+{{- if $v.gateway.listeners.ccp.proxyProtocol -}}{{- $_ := set $ccp "proxy_protocol" true -}}{{- end -}}
 {{- if $v.gateway.insecureHTTP -}}
 {{- $_ := set $ccp "insecure_http" true -}}
 {{- else -}}

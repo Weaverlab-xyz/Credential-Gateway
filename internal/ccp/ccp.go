@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
@@ -45,6 +46,19 @@ type Handler struct {
 	Audit  *audit.Logger
 	// Policies holds each account's effective cache policy, keyed by AccountKey; missing = the Safe default.
 	Policies map[string]broker.Policy
+	// Identity decides which callers a request belongs to. nil = built from Cfg.
+	Identity *identity.Matcher
+
+	once sync.Once
+	id   *identity.Matcher
+}
+
+func (h *Handler) matcher() *identity.Matcher {
+	if h.Identity != nil {
+		return h.Identity
+	}
+	h.once.Do(func() { h.id = identity.NewMatcher(h.Cfg, nil) })
+	return h.id
 }
 
 // AccountKey identifies a CCP account in Policies.
@@ -148,7 +162,7 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	}
 	// Unknown account and unauthorized caller get the same answer so callers
 	// cannot enumerate what exists.
-	matched := identity.Match(h.Cfg.Callers, r, appID)
+	matched := h.matcher().Match(r, appID, identity.CCP)
 	var caller string
 	allowed := false
 	if acct != nil {

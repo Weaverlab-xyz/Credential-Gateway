@@ -198,6 +198,17 @@ func TestFullValuesRenderAConfigTheGatewayAccepts(t *testing.T) {
 	if !cfg.Proxy.MITM.Enabled() || cfg.Proxy.MITM.CAKey != "/etc/ccgateway-mitm/ca.key" {
 		t.Fatalf("mitm not wired: %+v", cfg.Proxy.MITM)
 	}
+	if len(cfg.TrustedProxies) != 1 || !cfg.CCP.ProxyProtocol || cfg.Proxy.ProxyProtocol {
+		t.Fatalf("trusted proxies / PROXY protocol not wired: %v %+v %+v", cfg.TrustedProxies, cfg.CCP, cfg.Proxy)
+	}
+	var jwtCaller, tokenCaller bool
+	for _, c := range cfg.Callers {
+		jwtCaller = jwtCaller || (c.JWT != nil && c.JWT.Audience == "ccgateway" && c.JWT.Claims["namespace"] == "billing")
+		tokenCaller = tokenCaller || c.TokenFile == "/var/run/secrets/ps/pipeline-token"
+	}
+	if !jwtCaller || !tokenCaller {
+		t.Fatalf("caller identity settings were lost in rendering: %+v", cfg.Callers)
+	}
 	if cfg.Providers[0].RateLimitRPS != 20 || cfg.Providers[1].RateLimitBurst != 8 || len(cfg.Accounts) != 1 || cfg.Accounts[0].Cache.TTL != "1m" {
 		t.Fatalf("rate limits / accounts / cache overrides were lost: %+v %+v", cfg.Providers, cfg.Accounts)
 	}
@@ -424,17 +435,18 @@ func TestGuardrailsFailFastWithAClearMessage(t *testing.T) {
 		sets  []string
 		want  string
 	}{
-		"CCP without TLS":              {nil, nil, "gateway.tls.existingSecret is required"},
-		"console without a token":      {minimal(), []string{"gateway.admin.enabled=true"}, "tokenSecret.name is required"},
-		"workload identity w/o aud":    {minimal(), []string{"workloadIdentity.audience="}, "audience is required"},
-		"no listener at all":           {minimal(), []string{"gateway.listeners.proxy.enabled=false", "gateway.listeners.ccp.enabled=false"}, "enable at least one"},
-		"grace shorter than the drain": {minimal(), []string{"gateway.shutdownDelay=40s"}, "terminationGracePeriodSeconds"},
-		"minutes are understood":       {minimal(), []string{"gateway.shutdownDelay=1m"}, "terminationGracePeriodSeconds"},
-		"literal secret in a safe":     {minimal(), []string{"safes[0].token=literal"}, "token"},
-		"literal api key in a safe":    {minimal(), []string{"safes[0].api_key=literal"}, "api_key"},
-		"bad safe type":                {minimal(), []string{"safes[0].type=vault"}, "type"},
-		"zero replicas":                {minimal(), []string{"replicaCount=0"}, "replicaCount"},
-		"unknown log format":           {minimal(), []string{"gateway.logFormat=xml"}, "logFormat"},
+		"CCP without TLS":                {nil, nil, "gateway.tls.existingSecret is required"},
+		"console without a token":        {minimal(), []string{"gateway.admin.enabled=true"}, "tokenSecret.name is required"},
+		"workload identity w/o aud":      {minimal(), []string{"workloadIdentity.audience="}, "audience is required"},
+		"no listener at all":             {minimal(), []string{"gateway.listeners.proxy.enabled=false", "gateway.listeners.ccp.enabled=false"}, "enable at least one"},
+		"grace shorter than the drain":   {minimal(), []string{"gateway.shutdownDelay=40s"}, "terminationGracePeriodSeconds"},
+		"minutes are understood":         {minimal(), []string{"gateway.shutdownDelay=1m"}, "terminationGracePeriodSeconds"},
+		"literal secret in a safe":       {minimal(), []string{"safes[0].token=literal"}, "token"},
+		"literal api key in a safe":      {minimal(), []string{"safes[0].api_key=literal"}, "api_key"},
+		"bad safe type":                  {minimal(), []string{"safes[0].type=vault"}, "type"},
+		"zero replicas":                  {minimal(), []string{"replicaCount=0"}, "replicaCount"},
+		"unknown log format":             {minimal(), []string{"gateway.logFormat=xml"}, "logFormat"},
+		"PROXY protocol, nobody trusted": {minimal(), []string{"gateway.listeners.ccp.proxyProtocol=true"}, "trustedProxies is required"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := render(t, tc.files, tc.sets...)

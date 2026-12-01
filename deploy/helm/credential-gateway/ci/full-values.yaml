@@ -11,6 +11,9 @@ gateway:
   logFormat: json
   shutdownDelay: 10s
   watchConfig: 15s
+  trustedProxies: ["10.0.0.0/16"]
+  listeners:
+    ccp: {proxyProtocol: true}
   tls:
     existingSecret: gateway-tls
     clientCA:
@@ -50,6 +53,16 @@ secretMounts:
 callers:
   - name: apps
     cidrs: ["10.0.0.0/8"]
+  - name: pipelines
+    token_file: /var/run/secrets/ps/pipeline-token
+    cidrs: ["10.2.0.0/16"]
+  - name: cluster-workloads
+    cert_uri_prefix: ["spiffe://example.org/ns/billing/"]
+    jwt:
+      issuer: https://oidc.example.com/id/ABC
+      audience: ccgateway
+      subject_prefix: ["system:serviceaccount:billing:"]
+      claims: {namespace: billing}
   - name: billing
     app_id: billing
     cidrs: ["10.1.0.0/16"]

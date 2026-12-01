@@ -294,20 +294,46 @@ function callersView() {
   const root = h('div'); const msg = h('div');
   const draw = () => {
     S.callers = S.callers || [];
-    const rows = S.callers.map((c, i) => {
-      const cidrs = h('input', { value: (c.cidrs || []).join(', '), placeholder: '10.0.0.0/24, 10.1.0.5/32' });
-      const bind = (k, el) => el.addEventListener('input', () => { if (el.value.trim()) c[k] = el.value.trim(); else delete c[k]; });
+    const cards = S.callers.map((c, i) => {
+      const text = (k, ph, obj = c) => { const el = h('input', { value: obj[k] || '', placeholder: ph || '' }); el.addEventListener('input', () => { if (el.value.trim()) obj[k] = el.value.trim(); else delete obj[k]; }); return el; };
+      const list = (k, ph, obj = c, rows = 2) => { const el = h('textarea', { rows: String(rows), placeholder: ph || '' }); el.value = (obj[k] || []).join('\n'); el.addEventListener('input', () => { const v = el.value.split(/[\n,]/).map(s => s.trim()).filter(Boolean); if (v.length) obj[k] = v; else delete obj[k]; }); return el; };
+      const field = (label, el, help) => h('label', {}, label, help ? h('div', { class: 'help' }, help) : null, el);
       const nm = h('input', { value: c.name || '' }); nm.addEventListener('input', () => c.name = nm.value.trim());
-      const ai = h('input', { value: c.app_id || '' }); bind('app_id', ai);
-      const cn = h('input', { value: c.cert_cn || '' }); bind('cert_cn', cn);
-      cidrs.addEventListener('input', () => { const v = cidrs.value.split(',').map(s => s.trim()).filter(Boolean); if (v.length) c.cidrs = v; else delete c.cidrs; });
-      return h('tr', {}, h('td', {}, nm), h('td', {}, cidrs), h('td', {}, cn), h('td', {}, ai),
-        h('td', {}, h('button', { class: 'btn danger', 'data-write': true, onclick: () => { S.callers.splice(i, 1); draw(); } }, '✕')));
+      const j = () => { c.jwt = c.jwt || {}; return c.jwt; };
+      const jwtText = (k, ph) => { const el = h('input', { value: (c.jwt || {})[k] || '', placeholder: ph || '' }); el.addEventListener('input', () => { if (el.value.trim()) j()[k] = el.value.trim(); else if (c.jwt) { delete c.jwt[k]; if (!Object.keys(c.jwt).length) delete c.jwt; } }); return el; };
+      const jwtList = (k, ph) => { const el = h('textarea', { rows: '2', placeholder: ph || '' }); el.value = ((c.jwt || {})[k] || []).join('\n'); el.addEventListener('input', () => { const v = el.value.split(/[\n,]/).map(s => s.trim()).filter(Boolean); if (v.length) j()[k] = v; else if (c.jwt) { delete c.jwt[k]; if (!Object.keys(c.jwt).length) delete c.jwt; } }); return el; };
+      const claims = h('textarea', { rows: '2', placeholder: 'namespace=billing' });
+      claims.value = Object.entries((c.jwt || {}).claims || {}).map(([k, v]) => k + '=' + v).join('\n');
+      claims.addEventListener('input', () => { const o = {}; claims.value.split('\n').forEach(l => { const p = l.indexOf('='); if (p > 0) o[l.slice(0, p).trim()] = l.slice(p + 1).trim(); }); if (Object.keys(o).length) j().claims = o; else if (c.jwt) { delete c.jwt.claims; if (!Object.keys(c.jwt).length) delete c.jwt; } });
+      return h('div', { class: 'card' },
+        h('div', { class: 'row' }, field('Name', nm), h('button', { class: 'btn danger fit', 'data-write': true, onclick: () => { S.callers.splice(i, 1); draw(); } }, 'Remove')),
+        h('p', { class: 'sub' }, 'Every identifier you fill in must match. Leave the sections you do not need empty.'),
+        h('h3', {}, 'Network'),
+        field('Source CIDRs', list('cidrs', '10.0.0.0/24\n10.1.0.5/32'), 'The client address. Behind a load balancer this is the balancer unless it is listed in trusted_proxies in config.yaml (see the caller identity guide).'),
+        h('h3', {}, 'Client certificate (mutual TLS, CCP endpoint)'),
+        field('Common name', text('cert_cn', 'billing-app')),
+        field('DNS names (SAN)', list('cert_dns', 'billing.internal.example.com')),
+        field('URIs (SAN, e.g. SPIFFE IDs)', list('cert_uri', 'spiffe://example.org/ns/billing/sa/api')),
+        field('URI prefixes (must end in /)', list('cert_uri_prefix', 'spiffe://example.org/ns/billing/')),
+        h('h3', {}, 'Shared token'),
+        field('Environment variable NAME', text('token_env', 'BILLING_TOKEN'), 'The name of a variable on the gateway that holds the token, never the token itself. Create one with: ccgateway gen-token. The application sends it as a Bearer token (proxy: as the proxy password).'),
+        field('or token FILE path', text('token_file', '/run/secrets/billing-token'), 'One token per line, so you can rotate without downtime.'),
+        h('h3', {}, 'Identity token (JWT): Kubernetes, cloud VM or container, CI'),
+        field('Issuer', jwtText('issuer', 'https://oidc.eks.example/id/ABC...'), 'Must equal the token\'s iss claim.'),
+        field('Audience', jwtText('audience', 'ccgateway'), 'The value the workload requests for its token.'),
+        field('Subjects (exact)', jwtList('subject', 'system:serviceaccount:billing:api')),
+        field('Subject prefixes', jwtList('subject_prefix', 'system:serviceaccount:billing:')),
+        field('Other claims (key=value)', claims),
+        field('Key set URL (optional)', jwtText('jwks_url', 'https://.../keys'), 'Default: the issuer\'s discovery document.'),
+        field('Key set FILE (optional)', jwtText('jwks_file', '/etc/ccgateway/jwks.json'), 'For private clusters: export the key set into a mounted file.'),
+        field('CA file for the issuer (optional)', jwtText('ca_file', '')),
+        h('h3', {}, 'AppID (CCP only)'),
+        field('AppID', text('app_id', 'billing'), 'A label the application sends. Never enough on its own: add a network range, certificate or token.'));
     });
     root.replaceChildren(
-      h('p', { class: 'sub' }, 'A caller is an application. Every identifier you set must match (AND). An AppID is only a label, so pair it with a network range or client certificate. AppID applies to the CCP endpoint only.'),
-      h('div', { class: 'card' }, h('table', {}, h('tr', {}, ['Name', 'Source CIDRs', 'Client cert CN', 'AppID (CCP only)', ''].map(t => h('th', {}, t))), ...rows),
-        h('p'), h('button', { class: 'btn', 'data-write': true, onclick: () => { S.callers.push({ name: '' }); draw(); } }, '+ Add caller')),
+      h('p', { class: 'sub' }, 'A caller is an application. Every identifier you set must match (AND). Strongest first: client certificate, identity token, shared token, then network range. See the caller identity guide in the docs.'),
+      ...cards,
+      h('p'), h('button', { class: 'btn', 'data-write': true, onclick: () => { S.callers.push({ name: '' }); draw(); } }, '+ Add caller'),
       h('h2', {}, 'CCP accounts'),
       h('p', { class: 'sub' }, 'Maps a CCP request (AppID, Safe, Object) to a safe secret.'),
       ...(S.ccp_accounts = S.ccp_accounts || []).map((a, i) => acctCard(a, i, draw)),

@@ -22,9 +22,11 @@ gateway:
     proxy:
       enabled: true
       port: 3128
+      proxyProtocol: false   # read the PROXY protocol header from a TCP load balancer (needs trustedProxies)
     ccp:
       enabled: true
       port: 8443
+      proxyProtocol: false
     ops:
       port: 8081          # /healthz /readyz /metrics (never exposed by the Service; see networkPolicy)
   tls:
@@ -35,7 +37,11 @@ gateway:
     clientCA:
       existingSecret: ""
       key: ca.crt
-  insecureHTTP: false     # lab only: serve the CCP endpoint and console over plain HTTP
+  insecureHTTP: false     # lab only: serve the CCP endpoint and console over plain HTTP (or behind a load balancer that ends TLS)
+  # Addresses of the load balancers / proxies in front of the gateway. Only these may tell the
+  # gateway who the real client is (PROXY protocol, X-Forwarded-For). Without it the client address
+  # is the TCP peer, which behind a load balancer is the balancer itself.
+  trustedProxies: []      # e.g. ["10.0.0.0/16"]
   # Optional HTTPS interception for clients that use CONNECT. The Secret holds ca.crt and ca.key
   # (make them with: ccgateway gen-ca -permit <domains>). Clients must trust ca.crt.
   mitm:

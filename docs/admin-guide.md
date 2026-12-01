@@ -226,7 +226,7 @@ Every entry has a page in [`integrations/docs/`](../integrations/README.md) list
 
 ## 6. Callers and CCP accounts
 
-**Callers & CCP**: add callers with source CIDRs, client certificate CN and/or AppID. *All* identifiers you set must match.
+**Callers & CCP**: add callers with source CIDRs, a client certificate (name, DNS name or URI), a shared token, an identity token (Kubernetes, cloud, CI) and/or AppID. *All* identifiers you set must match. See [caller-identity.md](caller-identity.md) for which to choose on-premises, in cloud VMs, in Kubernetes and in cloud containers, and for load balancers.
 An AppID is only a label (anyone can type it), so always pair it with a CIDR or client certificate. AppID only exists on the CCP endpoint, so use a separate caller for proxy-only apps.
 
 Add CCP accounts to serve `GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=` from any safe. The response contains `Content` (password), `UserName`, `Address`, `Name`, `Folder`.

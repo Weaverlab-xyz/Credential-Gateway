@@ -81,7 +81,7 @@ Full walkthrough: [docs/getting-started.md](docs/getting-started.md). To run it 
 ## Security model
 
 - **Default deny.** No matching connector/account, or caller not permitted, gives 403, and the two cases are indistinguishable to the caller.
-- **Callers**: every identifier configured on a caller must match (AND): mTLS cert CN, source CIDR, and, on the CCP endpoint only, `AppID`. `AppID` is a label, not a secret; pair it with CIDR or mTLS. `X-Forwarded-For` is ignored.
+- **Callers**: every identifier configured on a caller must match (AND): source CIDR, client certificate (CN, DNS or URI SAN), a shared token, an identity token (Kubernetes service account, cloud or CI OIDC token), and, on the CCP endpoint only, `AppID`. `AppID` is a label, not a secret; pair it with something stronger. The client address is the TCP peer: `X-Forwarded-For` and the PROXY protocol count only from `trusted_proxies`. See [docs/caller-identity.md](docs/caller-identity.md).
 - **Proxy**: client-supplied `Authorization`/`Proxy-Authorization` are stripped before injection; redirects are not followed (credentials never follow a redirect to another host); `CONNECT` is refused unless `proxy.mitm` is configured (then only for hosts with a connector the caller may use, with a per-host certificate from a customer-supplied, name-constrained CA); a plaintext upstream requires `allow_plaintext: true` per connector.
 - **Secrets** live only in memory, are zeroed after use, and never appear in logs or the audit trail. Safe hold (Password Safe request) is released right after the read; failures also release.
 - **Caching** is per provider (`cache_ttl`, default off). Leave Password Safe uncached unless rotation on check-in is not in play.

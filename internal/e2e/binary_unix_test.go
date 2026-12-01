@@ -72,6 +72,8 @@ func TestBinaryReloadsOnSIGHUPAndKeepsRunningOnBadConfig(t *testing.T) {
 	if !waitFor(`"kind":"reload","outcome":"error"`) {
 		t.Fatalf("bad config reload was not reported; output:\n%s", g.out.String())
 	}
-	g.waitHealthy(t) // still serving
+	if !g.waitHealthy(t) { // still serving
+		t.Fatal("the gateway stopped serving")
+	}
 	_ = os.WriteFile(g.cfgPath, good, 0o600)
 }

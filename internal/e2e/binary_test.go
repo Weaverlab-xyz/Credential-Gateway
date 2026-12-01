@@ -20,7 +20,7 @@ type gateway struct {
 	dir     string // config directory
 	cfgPath string
 	port    int
-	out     *strings.Builder
+	out     *lockedBuf // written by the process while the test reads it
 }
 
 func freePort(t *testing.T) int {
@@ -76,7 +76,26 @@ func buildBinary(t *testing.T) string {
 func startGateway(t *testing.T) *gateway {
 	t.Helper()
 	bin := buildBinary(t)
-	g := &gateway{dir: t.TempDir(), port: freePort(t), out: &strings.Builder{}}
+	// freePort can lose a race with another test binary taking the same port before the gateway
+	// binds it; that is a flaw of the test, so try again with a new port.
+	for attempt := 0; attempt < 3; attempt++ {
+		g := launchGateway(t, bin)
+		if g.waitHealthy(t) {
+			return g
+		}
+		if !strings.Contains(g.out.String(), "address already in use") {
+			break
+		}
+		_ = g.cmd.Process.Kill()
+		_ = g.cmd.Wait()
+	}
+	t.Fatal("gateway never became healthy")
+	return nil
+}
+
+func launchGateway(t *testing.T, bin string) *gateway {
+	t.Helper()
+	g := &gateway{dir: t.TempDir(), port: freePort(t), out: &lockedBuf{}}
 	g.cfgPath = filepath.Join(g.dir, "config.yaml")
 	if err := os.Mkdir(filepath.Join(g.dir, "connectors"), 0o700); err != nil {
 		t.Fatal(err)
@@ -97,11 +116,12 @@ func startGateway(t *testing.T) *gateway {
 			_ = g.cmd.Wait()
 		}
 	})
-	g.waitHealthy(t)
 	return g
 }
 
-func (g *gateway) waitHealthy(t *testing.T) {
+// waitHealthy reports whether the gateway came up. It gives up early when the process printed
+// that its port was taken, so the caller can retry on another.
+func (g *gateway) waitHealthy(t *testing.T) bool {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
@@ -109,12 +129,16 @@ func (g *gateway) waitHealthy(t *testing.T) {
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == 200 {
-				return
+				return true
 			}
+		}
+		if strings.Contains(g.out.String(), "address already in use") {
+			return false
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Fatalf("gateway never became healthy; output:\n%s", g.out.String())
+	t.Logf("gateway never became healthy; output:\n%s", g.out.String())
+	return false
 }
 
 func (g *gateway) auditText(t *testing.T) string {

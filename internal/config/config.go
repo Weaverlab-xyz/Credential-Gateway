@@ -33,7 +33,17 @@ type Config struct {
 	// WatchConfig re-reads the config when the file (or the connectors folder) changes, checked
 	// at this interval, e.g. "10s". Needed for Kubernetes ConfigMaps. Empty = off.
 	WatchConfig string `yaml:"watch_config,omitempty"`
+
+	// TrustedProxies are the addresses of load balancers or proxies in front of the gateway. Only
+	// connections from these may supply the real client address (PROXY protocol, X-Forwarded-For).
+	// Anything else is ignored, so a client cannot claim to be someone it is not.
+	TrustedProxies []string `yaml:"trusted_proxies,omitempty"`
+
+	trustedNets []*net.IPNet
 }
+
+// TrustedNets are TrustedProxies parsed by Validate.
+func (c *Config) TrustedNets() []*net.IPNet { return c.trustedNets }
 
 // OpsConfig is the operations listener for probes and metrics. It serves /healthz, /readyz and
 // /metrics with no authentication and never returns a secret; bind it to a pod or admin
@@ -47,7 +57,10 @@ type CCPConfig struct {
 	CertFile string `yaml:"tls_cert"`
 	KeyFile  string `yaml:"tls_key"`
 	ClientCA string `yaml:"client_ca"`     // enables mTLS (verify if given)
-	Insecure bool   `yaml:"insecure_http"` // lab only: serve plain HTTP
+	Insecure bool   `yaml:"insecure_http"` // lab only: serve plain HTTP (or behind a load balancer that ends TLS)
+	// ProxyProtocol reads the PROXY protocol (v1/v2) header a TCP load balancer sends so the real
+	// client address is known. Accepted only from trusted_proxies.
+	ProxyProtocol bool `yaml:"proxy_protocol,omitempty"`
 }
 
 // AdminConfig configures the web console. Until OIDC/SSO lands, admins sign
@@ -87,6 +100,8 @@ type ProxyConfig struct {
 	// MITM enables HTTPS (CONNECT) interception for hosts that have a connector.
 	// Both files are customer-supplied; clients must trust ca_cert.
 	MITM MITMConfig `yaml:"mitm"`
+	// ProxyProtocol reads the PROXY protocol header from a TCP load balancer. Accepted only from trusted_proxies.
+	ProxyProtocol bool `yaml:"proxy_protocol,omitempty"`
 }
 
 type MITMConfig struct {
@@ -111,19 +126,6 @@ type ProviderConfig struct {
 	RateLimitBurst int            `yaml:"rate_limit_burst,omitempty"`
 	Options        map[string]any `yaml:",inline"`
 }
-
-// Caller identifies an application. A request matches when ANY configured
-// identifier matches (cert CN, AppID, or source CIDR).
-type Caller struct {
-	Name   string   `yaml:"name"`
-	CertCN string   `yaml:"cert_cn,omitempty"`
-	AppID  string   `yaml:"app_id,omitempty"`
-	CIDRs  []string `yaml:"cidrs,omitempty"`
-
-	nets []*net.IPNet
-}
-
-func (c *Caller) Nets() []*net.IPNet { return c.nets }
 
 // CCPAccount maps a CCP-style (AppID, Safe, Object) query to a safe secret.
 type CCPAccount struct {
@@ -189,8 +191,8 @@ func (c *Config) Validate() error {
 		if cl.Name == "" {
 			return fmt.Errorf("every caller needs a name")
 		}
-		if cl.CertCN == "" && cl.AppID == "" && len(cl.CIDRs) == 0 {
-			return fmt.Errorf("caller %q needs cert_cn, app_id or cidrs", cl.Name)
+		if err := cl.validate(); err != nil {
+			return err
 		}
 		for _, s := range cl.CIDRs {
 			_, n, err := net.ParseCIDR(s)
@@ -213,6 +215,17 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("ccp_accounts %s/%s: unknown caller %q", a.Safe, a.Object, n)
 			}
 		}
+	}
+	c.trustedNets = nil
+	for _, t := range c.TrustedProxies {
+		n, err := parseNetOrIP(t)
+		if err != nil {
+			return fmt.Errorf("trusted_proxies: %w", err)
+		}
+		c.trustedNets = append(c.trustedNets, n)
+	}
+	if (c.CCP.ProxyProtocol || c.Proxy.ProxyProtocol) && len(c.trustedNets) == 0 {
+		return fmt.Errorf("proxy_protocol needs trusted_proxies: only your load balancer may supply the client address")
 	}
 	if c.CCP.Listen != "" && !c.CCP.Insecure && (c.CCP.CertFile == "" || c.CCP.KeyFile == "") {
 		return fmt.Errorf("ccp.listen requires tls_cert and tls_key (or insecure_http: true for lab use)")

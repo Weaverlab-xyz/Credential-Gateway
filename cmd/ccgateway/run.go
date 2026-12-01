@@ -126,11 +126,15 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 			_ = l.ln.Close()
 		}
 	}
-	add := func(name, addr string, h http.Handler, tlsCfg *tls.Config, cert, key string) error {
-		ln, err := net.Listen("tcp", addr)
+	add := func(name, addr string, h http.Handler, tlsCfg *tls.Config, cert, key string, proxyProto bool) error {
+		raw, err := net.Listen("tcp", addr)
 		if err != nil {
 			closeAll()
 			return fmt.Errorf("cannot start the %s on %s: %w", name, addr, err)
+		}
+		ln := raw
+		if proxyProto {
+			ln = proxyProtocolListener(raw, cfg.TrustedNets())
 		}
 		srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, TLSConfig: tlsCfg}
 		l := listener{name: name, ln: ln, srv: srv}
@@ -161,12 +165,12 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 				tc.ClientCAs, tc.ClientAuth = pool, tls.VerifyClientCertIfGiven
 			}
 		}
-		if err := add("CCP endpoint", cfg.CCP.Listen, a.CCPHandler(), tc, cert, key); err != nil {
+		if err := add("CCP endpoint", cfg.CCP.Listen, a.CCPHandler(), tc, cert, key, cfg.CCP.ProxyProtocol); err != nil {
 			return nil, err
 		}
 	}
 	if cfg.Proxy.Listen != "" {
-		if err := add("injecting proxy", cfg.Proxy.Listen, a.ProxyHandler(), nil, "", ""); err != nil {
+		if err := add("injecting proxy", cfg.Proxy.Listen, a.ProxyHandler(), nil, "", "", cfg.Proxy.ProxyProtocol); err != nil {
 			closeAll()
 			return nil, err
 		}
@@ -177,7 +181,7 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 			log.Printf("WARNING: admin console on plain HTTP %s (lab use only)", cfg.Admin.Listen)
 			cert, key = "", ""
 		}
-		if err := add("admin console", cfg.Admin.Listen, (&admin.Server{App: a}).Routes(), nil, cert, key); err != nil {
+		if err := add("admin console", cfg.Admin.Listen, (&admin.Server{App: a}).Routes(), nil, cert, key, false); err != nil {
 			closeAll()
 			return nil, err
 		}
@@ -193,7 +197,7 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 			http.Error(w, "not ready", http.StatusServiceUnavailable)
 		})
 		mux.Handle("/metrics", metrics.Default.Handler())
-		if err := add("operations endpoint", cfg.Ops.Listen, mux, nil, "", ""); err != nil {
+		if err := add("operations endpoint", cfg.Ops.Listen, mux, nil, "", "", false); err != nil {
 			closeAll()
 			return nil, err
 		}
