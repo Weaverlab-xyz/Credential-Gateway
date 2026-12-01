@@ -43,7 +43,8 @@ connectors:
 ```
 
 ```powershell
-helm install gateway ./deploy/helm/credential-gateway -n credential-gateway --create-namespace -f values.yaml
+# from a published release (see releasing.md), or use ./deploy/helm/credential-gateway from a checkout
+helm install gateway oci://ghcr.io/weaverlab-xyz/charts/credential-gateway --version 0.1.0 -n credential-gateway --create-namespace -f values.yaml
 helm test gateway -n credential-gateway
 ```
 
