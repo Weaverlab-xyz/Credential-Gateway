@@ -5,6 +5,7 @@ package app
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"sync/atomic"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
@@ -40,7 +41,12 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 			br.Close()
 			return nil, fmt.Errorf("provider %s: %w", pc.Name, err)
 		}
-		br.Add(p, pc.TTL())
+		def, err := ResolvePolicy(broker.Policy{Conditional: true}, pc.CachePolicy())
+		if err != nil {
+			br.Close()
+			return nil, fmt.Errorf("safe %s: %w", pc.Name, err)
+		}
+		br.Add(p, def)
 	}
 	conns, err := connector.Load(cfg.Connectors)
 	if err != nil {
@@ -67,10 +73,29 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 			return nil, err
 		}
 	}
+	// Effective cache policy per consumer: the Safe default with the consumer's overrides on top.
+	connPol := map[string]broker.Policy{}
+	for _, c := range conns.All() {
+		pol, err := ResolvePolicy(br.Default(c.Provider), c.Cache)
+		if err != nil {
+			br.Close()
+			return nil, fmt.Errorf("connector %s: %w", c.Name, err)
+		}
+		connPol[c.Name] = pol
+	}
+	acctPol := map[string]broker.Policy{}
+	for _, a := range cfg.Accounts {
+		pol, err := ResolvePolicy(br.Default(a.Provider), a.Cache)
+		if err != nil {
+			br.Close()
+			return nil, fmt.Errorf("ccp account %s/%s: %w", a.Safe, a.Object, err)
+		}
+		acctPol[ccp.AccountKey(a.Safe, a.Object)] = pol
+	}
 	return &State{
 		Cfg: cfg, Broker: br, Conns: conns,
-		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al}).Routes(),
-		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca},
+		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al, Policies: acctPol}).Routes(),
+		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca, Policies: connPol},
 	}, nil
 }
 
@@ -84,6 +109,11 @@ func (a *App) Load() error {
 	st, err := Build(cfg, a.Audit)
 	if err != nil {
 		return err
+	}
+	// Saving a change must not throw away warm caches (for Password Safe that would force new
+	// check-outs): carry over entries for every Safe whose definition did not change.
+	if old := a.state.Load(); old != nil {
+		st.Broker.Adopt(old.Broker, func(safe string) bool { return sameSafe(old.Cfg, cfg, safe) })
 	}
 	if old := a.state.Swap(st); old != nil {
 		old.Broker.Close()
@@ -106,4 +136,44 @@ func (a *App) CCPHandler() http.Handler {
 
 func (a *App) ProxyHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.State().Proxy.ServeHTTP(w, r) })
+}
+
+// ResolvePolicy layers a consumer's overrides on a base policy. Anything the consumer does
+// not set is inherited. A refresh-ahead window that would not fit inside the effective TTL
+// is shortened to half of it, so inheriting a long window under a short TTL cannot make
+// every hit trigger a refresh.
+func ResolvePolicy(base broker.Policy, over config.CachePolicy) (broker.Policy, error) {
+	pol := base
+	if d, set, err := config.ParseCacheDuration(over.TTL); err != nil {
+		return pol, err
+	} else if set {
+		pol.TTL = d
+	}
+	if d, set, err := config.ParseCacheDuration(over.RefreshAhead); err != nil {
+		return pol, err
+	} else if set {
+		pol.RefreshAhead = d
+	}
+	if over.Conditional != nil {
+		pol.Conditional = *over.Conditional
+	}
+	if pol.TTL > 0 && pol.RefreshAhead >= pol.TTL {
+		pol.RefreshAhead = pol.TTL / 2
+	}
+	return pol, nil
+}
+
+// sameSafe reports whether a Safe's connection definition is identical in both configs
+// (cache settings are deliberately ignored: they do not change what a cached value is).
+func sameSafe(oldCfg, newCfg *config.Config, name string) bool {
+	find := func(c *config.Config) *config.ProviderConfig {
+		for i := range c.Providers {
+			if c.Providers[i].Name == name {
+				return &c.Providers[i]
+			}
+		}
+		return nil
+	}
+	o, n := find(oldCfg), find(newCfg)
+	return o != nil && n != nil && o.Type == n.Type && reflect.DeepEqual(o.Options, n.Options)
 }

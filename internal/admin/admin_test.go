@@ -314,3 +314,70 @@ func TestIntegrationsCatalogEndpoint(t *testing.T) {
 		t.Fatalf("github entry shape wrong: %v", gh)
 	}
 }
+
+func TestCacheStatsAndClear(t *testing.T) {
+	e := setup(t)
+	if c, _ := e.do("GET", "/api/cache", nil, false); c != 401 {
+		t.Fatalf("cache stats must require sign-in, got %d", c)
+	}
+	e.login(t)
+	cfg := map[string]any{
+		"providers": []map[string]any{{"name": "wlc", "type": "workloadcreds", "site_id": "s1", "api_url": e.safe.URL + "/site", "token_env": "WLC_PAT", "cache_ttl": "1m", "cache_refresh_ahead": "10s"}},
+		"callers":   []map[string]any{{"name": "app", "cidrs": []string{"127.0.0.0/8"}}},
+	}
+	if c, m := e.do("PUT", "/api/config", cfg, true); c != 200 {
+		t.Fatalf("put config: %d %v", c, m)
+	}
+	// Two reads of the same secret through the Safe's default policy: one real read, one hit.
+	for i := 0; i < 2; i++ {
+		if c, m := e.do("POST", "/api/test/ref", map[string]any{"provider": "wlc", "ref": map[string]string{"path": "prod/tok"}}, true); c != 200 || m["ok"] != true {
+			t.Fatalf("test ref: %d %v", c, m)
+		}
+	}
+	req, _ := http.NewRequest("GET", e.srv.URL+"/api/cache", nil)
+	resp, err := e.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw strings.Builder
+	var out map[string]any
+	dec := json.NewDecoder(io.TeeReader(resp.Body, &raw))
+	if err := dec.Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if strings.Contains(raw.String(), "hunter2") {
+		t.Fatalf("the cache listing leaked a secret value: %s", raw.String())
+	}
+	stats := out["stats"].(map[string]any)
+	entries := stats["entries"].([]any)
+	if len(entries) != 1 || stats["hits"].(float64) != 1 || stats["misses"].(float64) != 1 {
+		t.Fatalf("expected one cached entry, one hit and one miss: %v", stats)
+	}
+	safes := out["safes"].([]any)
+	if len(safes) != 1 {
+		t.Fatalf("safes: %v", safes)
+	}
+	sp := safes[0].(map[string]any)
+	if sp["ttl"] != "1m0s" || sp["refresh_ahead"] != "10s" || sp["conditional"] != true {
+		t.Fatalf("effective policy of the Safe: %v", sp)
+	}
+
+	// Clear needs the CSRF header, rejects an unknown Safe, and reports what it dropped.
+	if c, _ := e.do("POST", "/api/cache/clear", map[string]any{}, false); c != 400 {
+		t.Fatalf("clear without the header got %d", c)
+	}
+	if c, _ := e.do("POST", "/api/cache/clear", map[string]any{"safe": "nope"}, true); c != 400 {
+		t.Fatalf("clearing an unknown safe got %d", c)
+	}
+	if c, m := e.do("POST", "/api/cache/clear", map[string]any{"safe": "wlc"}, true); c != 200 || m["cleared"].(float64) != 1 {
+		t.Fatalf("clear: %d %v", c, m)
+	}
+	req, _ = http.NewRequest("GET", e.srv.URL+"/api/cache", nil)
+	resp, _ = e.client.Do(req)
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+	if n := len(out["stats"].(map[string]any)["entries"].([]any)); n != 0 {
+		t.Fatalf("the cache should be empty after Clear, has %d", n)
+	}
+}

@@ -41,7 +41,12 @@ type Handler struct {
 	Cfg    *config.Config
 	Broker *broker.Broker
 	Audit  *audit.Logger
+	// Policies holds each account's effective cache policy, keyed by AccountKey; missing = the Safe default.
+	Policies map[string]broker.Policy
 }
+
+// AccountKey identifies a CCP account in Policies.
+func AccountKey(safe, object string) string { return fmt.Sprintf("%d:%s%s", len(safe), safe, object) }
 
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
@@ -155,7 +160,12 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	}
 	ev.Caller, ev.Provider = caller, acct.Provider
 
-	fields, err := h.Broker.Get(r.Context(), acct.Provider, provider.Ref(acct.Ref))
+	var fields map[string]string
+	if pol, ok := h.Policies[AccountKey(acct.Safe, acct.Object)]; ok {
+		fields, err = h.Broker.GetWith(r.Context(), acct.Provider, provider.Ref(acct.Ref), pol)
+	} else {
+		fields, err = h.Broker.Get(r.Context(), acct.Provider, provider.Ref(acct.Ref))
+	}
 	if err != nil {
 		ev.Outcome, ev.Detail = "error", errKind(err)
 		h.Audit.Log(ev)

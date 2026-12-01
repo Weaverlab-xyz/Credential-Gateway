@@ -14,6 +14,8 @@ import (
 	"text/template"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 )
 
 type Match struct {
@@ -44,11 +46,16 @@ type Connector struct {
 	Callers        []string          `yaml:"callers"`
 	UpstreamScheme string            `yaml:"upstream_scheme"` // https (default) | http
 	AllowPlaintext bool              `yaml:"allow_plaintext"` // required for upstream_scheme: http
+	// Cache overrides the Safe's default cache policy for this connector.
+	Cache config.CachePolicy `yaml:"cache,omitempty"`
 }
 
 func (c *Connector) validate() error {
 	if c.Name == "" || c.Match.Host == "" || c.Provider == "" {
 		return fmt.Errorf("connector needs name, match.host and provider")
+	}
+	if err := c.Cache.Validate("connector " + c.Name); err != nil {
+		return err
 	}
 	c.Match.Host = strings.ToLower(c.Match.Host)
 	if c.UpstreamScheme == "" {

@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -76,15 +75,13 @@ func (m MITMConfig) Enabled() bool { return m.CACert != "" || m.CAKey != "" }
 // ProviderConfig is one safe instance. Everything besides name/type/cache_ttl
 // is passed to the provider factory unchanged.
 type ProviderConfig struct {
-	Name     string         `yaml:"name"`
-	Type     string         `yaml:"type"`
-	CacheTTL string         `yaml:"cache_ttl,omitempty"`
-	Options  map[string]any `yaml:",inline"`
-}
-
-func (p ProviderConfig) TTL() time.Duration {
-	d, _ := time.ParseDuration(p.CacheTTL)
-	return d
+	Name     string `yaml:"name"`
+	Type     string `yaml:"type"`
+	CacheTTL string `yaml:"cache_ttl,omitempty"`
+	// Optional extras for the Safe default: background refresh and conditional revalidation.
+	CacheRefreshAhead string         `yaml:"cache_refresh_ahead,omitempty"`
+	CacheConditional  *bool          `yaml:"cache_conditional,omitempty"`
+	Options           map[string]any `yaml:",inline"`
 }
 
 // Caller identifies an application. A request matches when ANY configured
@@ -107,6 +104,8 @@ type CCPAccount struct {
 	Provider string            `yaml:"provider"`
 	Ref      map[string]string `yaml:"ref"`
 	Callers  []string          `yaml:"callers"`
+	// Cache overrides the Safe's default cache policy for this account.
+	Cache CachePolicy `yaml:"cache,omitempty"`
 }
 
 func Load(path string) (*Config, error) {
@@ -130,6 +129,9 @@ func (c *Config) Validate() error {
 		if names[p.Name] {
 			return fmt.Errorf("duplicate provider name %q", p.Name)
 		}
+		if err := p.CachePolicy().Validate("safe " + p.Name); err != nil {
+			return err
+		}
 		names[p.Name] = true
 	}
 	callers := map[string]bool{}
@@ -151,6 +153,9 @@ func (c *Config) Validate() error {
 		callers[cl.Name] = true
 	}
 	for _, a := range c.Accounts {
+		if err := a.Cache.Validate("ccp account " + a.Safe + "/" + a.Object); err != nil {
+			return err
+		}
 		if !names[a.Provider] {
 			return fmt.Errorf("ccp_accounts %s/%s: unknown provider %q", a.Safe, a.Object, a.Provider)
 		}

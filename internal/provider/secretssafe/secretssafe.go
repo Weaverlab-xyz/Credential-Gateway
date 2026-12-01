@@ -150,6 +150,24 @@ func (p *Provider) find(ctx context.Context, ref provider.Ref, decrypt bool) (ma
 	return hit, nil
 }
 
+// Revalidate reports whether the secret is unchanged since marker. It lists the secret
+// WITHOUT asking the vault to decrypt, so no value is read; the item's
+// SecretValueModifiedOn (or ModifiedOn on older servers) is the marker.
+func (p *Provider) Revalidate(ctx context.Context, ref provider.Ref, want string) (bool, error) {
+	if want == "" || ref["title"] == "" {
+		return false, nil
+	}
+	item, err := p.find(ctx, ref, false)
+	if err != nil {
+		return false, err
+	}
+	cur := str(item["SecretValueModifiedOn"])
+	if cur == "" {
+		cur = str(item["ModifiedOn"])
+	}
+	return cur != "" && cur == want, nil
+}
+
 func str(v any) string { s, _ := v.(string); return s }
 
 func lower(m map[string]any) map[string]string {

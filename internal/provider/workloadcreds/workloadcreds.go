@@ -73,17 +73,9 @@ func (p *Provider) Type() string { return Type }
 // Get reads a static secret. Ref keys: name (required), folder (optional).
 // A single "path" key like "prod/db/password" is split into folder+name.
 func (p *Provider) Get(ctx context.Context, ref provider.Ref) (*provider.Secret, error) {
-	name, folder := ref["name"], ref["folder"]
-	if path := ref["path"]; path != "" && name == "" {
-		path = strings.Trim(path, "/")
-		if i := strings.LastIndex(path, "/"); i >= 0 {
-			folder, name = path[:i], path[i+1:]
-		} else {
-			name = path
-		}
-	}
-	if name == "" {
-		return nil, fmt.Errorf("workloadcreds ref needs name or path")
+	name, folder, err := splitRef(ref)
+	if err != nil {
+		return nil, err
 	}
 	q := ""
 	if folder != "" {
@@ -277,4 +269,62 @@ func (p *Provider) Ping(ctx context.Context) error {
 		return fmt.Errorf("%w", provider.ErrForbidden)
 	}
 	return fmt.Errorf("workloadcreds HTTP %d", resp.StatusCode)
+}
+
+// splitRef turns a ref ({name, folder} or a single {path}) into the secret's name and folder.
+func splitRef(ref provider.Ref) (name, folder string, err error) {
+	name, folder = ref["name"], ref["folder"]
+	if path := ref["path"]; path != "" && name == "" {
+		path = strings.Trim(path, "/")
+		if i := strings.LastIndex(path, "/"); i >= 0 {
+			folder, name = path[:i], path[i+1:]
+		} else {
+			name = path
+		}
+	}
+	if name == "" {
+		return "", "", fmt.Errorf("workloadcreds ref needs name or path")
+	}
+	return name, folder, nil
+}
+
+// Revalidate reports whether a static secret is unchanged since marker (its version),
+// using GET /static/{name}/metadata, which never returns the secret value. Dynamic
+// secrets are never "unchanged": every read generates a new lease.
+func (p *Provider) Revalidate(ctx context.Context, ref provider.Ref, want string) (bool, error) {
+	if want == "" || ref["kind"] == "dynamic" {
+		return false, nil
+	}
+	name, folder, err := splitRef(ref)
+	if err != nil {
+		return false, err
+	}
+	u := p.base + "/static/" + url.PathEscape(name) + "/metadata"
+	if folder != "" {
+		u += "?folder=" + url.QueryEscape(folder)
+	}
+	tok, err := httpx.Secret(p.cfg, "token")
+	if err != nil {
+		return false, err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("bt-wlc-api-version", p.version)
+	req.Header.Set("Accept", "application/json")
+	resp, err := p.hc.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("workloadcreds request: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("workloadcreds metadata HTTP %d: %s", resp.StatusCode, apiMessage(body))
+	}
+	var meta struct {
+		Version json.Number `json:"version"`
+	}
+	if err := json.Unmarshal(body, &meta); err != nil || meta.Version.String() == "" {
+		return false, nil // unreadable: do a full fetch
+	}
+	return meta.Version.String() == want, nil
 }

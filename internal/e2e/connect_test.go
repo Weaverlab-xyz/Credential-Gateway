@@ -61,7 +61,7 @@ func newTunnelRig(t *testing.T, withCA bool, callerCIDR string) *tunnelRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	br.Add(p, 0)
+	br.Add(p, broker.Policy{})
 	conns, err := connector.Load(dir)
 	if err != nil {
 		t.Fatal(err)

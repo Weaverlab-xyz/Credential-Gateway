@@ -57,6 +57,15 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
+// Revalidator is optionally implemented by safes that can say whether a secret has changed
+// without reading it. marker is the Secret.ChangeMarker captured when the value was cached.
+// Implementations must use a metadata-only request: no secret value is fetched and, for
+// Password Safe, no request is created or checked out. A false result (or an error) makes
+// the broker do a full fetch, so an implementation must never report unchanged when unsure.
+type Revalidator interface {
+	Revalidate(ctx context.Context, ref Ref, marker string) (unchanged bool, err error)
+}
+
 // InlineSecretKeys are config keys that must never hold a literal value; they
 // must use the _env or _file form. Enforced by the admin console.
 var InlineSecretKeys = []string{"api_key", "client_secret", "token", "runas_password", "pat"}
