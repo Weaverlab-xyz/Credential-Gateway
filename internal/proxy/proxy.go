@@ -1,4 +1,4 @@
-// Package proxy is an HTTP forward proxy that injects vault credentials into
+// Package proxy is an HTTP forward proxy that injects safe credentials into
 // outbound requests according to connectors.
 //
 // Clients send plain-HTTP proxy requests (absolute-URI form). The connector
@@ -12,17 +12,20 @@ import (
 	"crypto/tls"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/beyondtrust-se/ccgateway/internal/audit"
-	"github.com/beyondtrust-se/ccgateway/internal/broker"
-	"github.com/beyondtrust-se/ccgateway/internal/config"
-	"github.com/beyondtrust-se/ccgateway/internal/connector"
-	"github.com/beyondtrust-se/ccgateway/internal/identity"
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/identity"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 )
 
 type Handler struct {
@@ -30,8 +33,12 @@ type Handler struct {
 	Connectors *connector.Set
 	Broker     *broker.Broker
 	Audit      *audit.Logger
+	CA         *mitm.CA // nil = CONNECT refused
 	// Transport is used for upstream calls; nil gives a verifying default.
 	Transport http.RoundTripper
+
+	once   sync.Once
+	shared *http.Transport
 }
 
 var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
@@ -41,24 +48,37 @@ func (h *Handler) transport() http.RoundTripper {
 	if h.Transport != nil {
 		return h.Transport
 	}
-	return &http.Transport{
-		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
-		Proxy:               nil, // never chain through env proxies (would loop / leak creds)
-		TLSHandshakeTimeout: 10 * time.Second,
-	}
+	// One shared transport so upstream connections are pooled and reused.
+	h.once.Do(func() {
+		h.shared = &http.Transport{
+			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+			Proxy:                 nil, // never chain through env proxies (would loop / leak creds)
+			TLSHandshakeTimeout:   10 * time.Second,
+			ResponseHeaderTimeout: 60 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+			MaxIdleConnsPerHost:   16,
+		}
+	})
+	return h.shared
 }
 
 func deny(w http.ResponseWriter, status int, msg string) { http.Error(w, msg, status) }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
-		deny(w, http.StatusNotImplemented, "CONNECT not supported: send http:// requests; the gateway upgrades to HTTPS per connector")
+		h.connect(w, r)
 		return
 	}
 	if !r.URL.IsAbs() || r.URL.Host == "" {
 		deny(w, http.StatusBadRequest, "this is a forward proxy: use absolute-URI requests")
 		return
 	}
+	h.forward(w, r)
+}
+
+// forward applies connector, caller and injection rules to an absolute-URI
+// request (from a plain proxy request or decrypted inside a CONNECT tunnel).
+func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	ev := audit.Event{Kind: "proxy", Ref: map[string]string{"host": r.URL.Host, "path": r.URL.Path, "method": r.Method}}
 
 	c := h.Connectors.Find(r.URL.Host, r.URL)
@@ -139,3 +159,118 @@ func kind(err error) string {
 	}
 	return "error"
 }
+
+// ---------- CONNECT interception ----------
+
+func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
+	hostport := r.Host
+	ev := audit.Event{Kind: "proxy", Ref: map[string]string{"host": hostport, "method": "CONNECT"}}
+	if h.CA == nil {
+		ev.Outcome, ev.Detail = "denied", "CONNECT without proxy.mitm"
+		h.Audit.Log(ev)
+		deny(w, http.StatusNotImplemented, "CONNECT is not enabled on this gateway; send http:// requests instead")
+		return
+	}
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host, port = hostport, "443"
+	}
+	host = strings.ToLower(host)
+	key := host // connectors match "host", or "host:port" for non-default ports
+	if port != "443" {
+		key = net.JoinHostPort(host, port)
+	}
+
+	// Only tunnel to a host that has a connector this caller may use. Unknown
+	// host and unauthorized caller get the same answer.
+	caller, ok := "", false
+	matched := identity.Match(h.Cfg.Callers, r, "")
+	for _, c := range h.Connectors.All() {
+		if c.Match.Host != key {
+			continue
+		}
+		if who, allowed := identity.Allowed(matched, c.Callers); allowed {
+			caller, ok = who, true
+			break
+		}
+	}
+	if !ok {
+		ev.Outcome, ev.Detail = "denied", "no connector for host or caller not permitted"
+		h.Audit.Log(ev)
+		deny(w, http.StatusForbidden, "no connector permits this destination")
+		return
+	}
+	ev.Caller = caller
+
+	hj, canHijack := w.(http.Hijacker)
+	if !canHijack {
+		deny(w, http.StatusInternalServerError, "connection cannot be taken over")
+		return
+	}
+	conn, _, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	conn.SetDeadline(time.Now().Add(15 * time.Second))
+	if _, err := conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+		conn.Close()
+		return
+	}
+	tc := tls.Server(conn, h.CA.TLSConfig(host))
+	if err := tc.Handshake(); err != nil {
+		ev.Outcome, ev.Detail = "error", "tunnel TLS handshake failed (does the client trust the gateway CA?)"
+		h.Audit.Log(ev)
+		conn.Close()
+		return
+	}
+	conn.SetDeadline(time.Time{})
+	ev.Outcome, ev.Detail = "ok", "tunnel established"
+	h.Audit.Log(ev)
+
+	inner := &http.Server{
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, ir *http.Request) {
+			// The tunnel's host is authoritative: ignore whatever Host the client sends.
+			ir.URL.Scheme, ir.URL.Host, ir.Host = "https", key, key
+			h.forward(w, ir)
+		}),
+	}
+	inner.Serve(newOneShot(tc)) // returns once the client closes the tunnel
+}
+
+// oneShot is a listener that yields a single, already-established connection
+// and reports closed once that connection is closed.
+type oneShot struct {
+	ch   chan net.Conn
+	done chan struct{}
+	addr net.Addr
+}
+
+type notifyConn struct {
+	net.Conn
+	once sync.Once
+	done chan struct{}
+}
+
+func (c *notifyConn) Close() error {
+	c.once.Do(func() { close(c.done) })
+	return c.Conn.Close()
+}
+
+func newOneShot(c net.Conn) *oneShot {
+	l := &oneShot{ch: make(chan net.Conn, 1), done: make(chan struct{}), addr: c.LocalAddr()}
+	l.ch <- &notifyConn{Conn: c, done: l.done}
+	return l
+}
+
+func (l *oneShot) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.ch:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+func (l *oneShot) Close() error   { return nil }
+func (l *oneShot) Addr() net.Addr { return l.addr }

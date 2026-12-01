@@ -1,18 +1,18 @@
 # Credential Gateway: Administrator Guide
 
-This guide takes you from nothing to an application receiving a vault credential through the gateway,
-using the web console. You do not need to write YAML or call vault APIs yourself.
+This guide takes you from nothing to an application receiving a safe credential through the gateway,
+using the web console. You do not need to write YAML or call safe APIs yourself.
 
 ## 1. Concepts
 
 | Term | Meaning |
 |---|---|
-| **Vault** | A BeyondTrust source of secrets: Workload Credentials, Password Safe (managed accounts) or Secrets Safe. |
+| **Safe** | A BeyondTrust source of secrets that the gateway reads from: Workload Credentials, Password Safe (managed accounts) or Secrets Safe. You can add several of each. |
 | **Connector** | A rule for the injecting proxy: *requests to this host get this secret injected this way, for these callers*. |
 | **Caller** | An application allowed to use the gateway, identified by network range, client certificate and/or AppID. |
-| **CCP account** | A mapping from a CCP request (`AppID`, `Safe`, `Object`) to a vault secret, for apps already using a CCP-style API. |
+| **CCP account** | A mapping from a CCP request (`AppID`, `Safe`, `Object`) to a safe secret, for apps already using a CCP-style API. |
 
-The gateway **never stores secrets**. It holds one bootstrap credential per vault, supplied by your platform (section 3), and fetches everything else from the vaults on demand.
+The gateway **never stores secrets**. For Workload Credentials it can authenticate with **workload identity** (a short-lived token your platform issues, so no secret is provisioned at all). Password Safe and Secrets Safe need one credential per safe, supplied by your platform (section 3). Everything else is fetched from the safes on demand.
 
 ## 2. Install and first start
 
@@ -42,37 +42,100 @@ $env:CCGW_ADMIN_TOKEN = [Convert]::ToBase64String((1..32 | % { Get-Random -Max 2
 .\ccgateway.exe -config config.yaml
 ```
 
-4. Browse to `https://127.0.0.1:9443` and sign in with the token. (SSO login is planned.)
+4. Browse to `https://127.0.0.1:9443` and sign in with the token (or set up single sign-on, next section).
 
 The console saves changes back to `config.yaml` (previous version kept as `config.yaml.bak`) and applies them
 immediately, with no restart. A change that fails validation is refused and the running configuration is untouched.
 Listener addresses and certificates are read-only in the console and need a restart.
 
-## 3. Giving the gateway its vault credentials
+## 2a. Single sign-on (OIDC) for the console
 
-The console asks for the **name of an environment variable** or the **path to a file**, never the secret itself. If you try to submit a literal key or token, it is rejected.
+Admins can sign in with your identity provider (Microsoft Entra ID, Okta, Keycloak, Google Workspace, or any OpenID Connect provider)
+instead of, or alongside, the admin token. The gateway is a **public client** using the authorization-code flow with **PKCE**, so
+there is **no client secret** to create, store or rotate.
 
-| Platform | How to supply the value |
+### 1. Register the gateway at your identity provider
+- Create an application of type **public client** (Entra: *Mobile and desktop / SPA*; Okta: *SPA* or *Native* with PKCE; Keycloak: client authentication **off**).
+- Redirect URI: `https://<gateway-host>:9443/auth/callback` (exactly the value you put in `redirect_url`).
+- Scopes: `openid profile email` (the gateway always adds `openid`).
+- If you authorize by group, make the IdP include a **groups** claim in the ID token (Entra: *Token configuration → groups claim*; Okta: add a groups claim to the authorization server).
+
+### 2. Configure the gateway
+
+```yaml
+admin:
+  listen: 127.0.0.1:9443
+  tls_cert: ./certs/server.crt
+  tls_key: ./certs/server.key
+  token_env: CCGW_ADMIN_TOKEN          # optional break-glass fallback; omit for SSO only
+  oidc:
+    issuer: https://login.example.com/realms/corp
+    client_id: credential-gateway
+    redirect_url: https://gateway.example.com:9443/auth/callback
+    # Who may administer. DEFAULT DENY: at least one rule is required.
+    group_claim: groups
+    admin_group: gateway-admins          # a group name or id, depending on the IdP
+    # allowed_subjects: ["00u1abc..."]   # immutable IdP user ids ("sub"): the most robust allowlist
+    # allowed_emails: ["ann@example.com"]  # only honored when the IdP says email_verified
+```
+
+Restart the gateway. The login page then shows **Sign in with SSO**.
+
+### Who is allowed in
+Having an account at your IdP is **not** enough; the user must match a rule:
+
+| Rule | Matches |
+|---|---|
+| `admin_group` + `group_claim` | the claim equals the group, or is a list containing it |
+| `allowed_subjects` | the user's immutable `sub` id |
+| `allowed_emails` | the email (case-insensitive) **and** `email_verified: true` |
+
+Prefer groups or `allowed_subjects`. Email addresses can be changed or unverified at some providers, which is why `allowed_emails`
+is ignored unless the IdP asserts the email is verified. (`allow_unverified_email: true` overrides this; only use it with an IdP you
+fully control.) **Microsoft Entra** does not send `email_verified`: use a group (object id) or `allowed_subjects`. Entra also stops
+including groups in the token for users in very many groups (use *groups assigned to the application*).
+
+### Safeguards
+State and nonce are random and single use; the state is bound to the browser that started the login (a cookie), so a callback link
+opened in a different browser is refused; the ID token's signature, issuer, audience and expiry are verified; the redirect after login
+is fixed (no open redirect); error text from the IdP is never shown. Every sign-in, denial and failure is in the audit log with the
+admin's identity, and the console records which admin made each change. If the IdP is unreachable the gateway still runs and the
+admin token (if configured) still works. Sessions last 8 hours; **Sign out** ends the gateway session but not your IdP session.
+
+## 3. How the gateway authenticates to each safe
+
+| Safe | Preferred | Needs a provisioned secret? |
+|---|---|---|
+| **Workload Credentials** | **Workload identity**: the platform issues a short-lived OIDC token (Kubernetes projected service-account token, CI/cloud identity token) whose audience is your site ID. The gateway reads that token from a file and sends it as the bearer token. | **No** |
+| Workload Credentials (fallback) | Pathfinder Personal Access Token | Yes (a PAT) |
+| **Password Safe / Secrets Safe** | API Key Policy registration (key + RunAs user, + PAT if the registration requires it), or OAuth client credentials | Yes (one per safe) |
+
+Where a secret is needed, the console asks for the **name of an environment variable** or the **path to a file**, never the secret itself. If you try to submit a literal key or token, it is rejected.
+
+| Platform | How to supply a value or token file |
 |---|---|
 | Docker / Compose | `secrets:` mounted at `/run/secrets/<name>`, then choose **File path** |
-| Kubernetes | Secret mounted as a file or `env.valueFrom.secretKeyRef` |
+| Kubernetes | Projected service-account token (workload identity) or a Secret mounted as a file / `secretKeyRef` |
 | Windows service | Machine-level environment variable, or a file readable only by the service account |
 | systemd | `LoadCredential=` or `EnvironmentFile=` with mode 0600 |
 
-Files are re-read on every use, so rotating the token needs no restart.
+Token files are re-read on every use, so a rotating workload-identity token or a rotated PAT needs no restart.
 
-## 4. Vault setup checklists
+## 4. Safe setup checklists
 
 ### Workload Credentials
-1. In Pathfinder, create a **Personal Access Token** for an identity that can read only the secrets the gateway should serve. (PATs may need to be enabled for your site; contact BeyondTrust if you do not see them.)
-2. Note your **Site ID**.
-3. In the console: **Vaults → + Workload Credentials**. Enter the site ID and the token reference, then **Test connection**.
+**Workload identity (recommended, no secret):**
+1. In Pathfinder, register your platform's **OIDC issuer** and grant the gateway's identity read access to only the secrets it should serve. The token's audience must be your **Site ID**.
+2. Make the platform write the gateway's identity token to a file (for Kubernetes, a projected service-account token with that audience).
+3. In the console: **Safes → + Workload Credentials**. Enter the site ID, choose **File path**, and enter the token file's path. **Test connection**.
+
+**Personal Access Token (fallback):** create the PAT in Pathfinder for an identity limited to the secrets the gateway should serve (PATs may need enabling for your site), supply it as an environment variable or file, and enter that reference instead.
 
 ### Password Safe
 1. In BeyondInsight (**Configuration → General → API Registrations**), create an **API Key Policy** registration for the gateway with an authentication rule for the gateway's source IP, and note its key. Activate it.
 2. Optional hardening: tick **Personal access token required** on that registration and create the PAT for the RunAs user in the BeyondInsight console. A PAT is an *additional factor* alongside the key and RunAs user; it cannot be used alone, and it is not available on API Access Policy (OAuth) registrations.
 3. Give the RunAs user the least access it needs: request/check-out on the specific managed accounts.
-4. In the console: **Vaults → + Password Safe**. Choose `apikey` (key + RunAs user, plus PAT if the registration requires it) or `oauth` (an API Access Policy registration: client ID + secret reference, no PAT). **Test connection**.
+4. In the console: **Safes → + Password Safe**. Choose `apikey` (key + RunAs user, plus PAT if the registration requires it) or `oauth` (an API Access Policy registration: client ID + secret reference, no PAT). **Test connection**.
 
 Each read of a managed account is a *request → credential → check-in*. Password Safe may rotate the password on check-in
 (per your account policy); do not enable caching for such accounts.
@@ -80,28 +143,80 @@ Each read of a managed account is a *request → credential → check-in*. Passw
 ### Secrets Safe
 Same API registration and access as Password Safe; grant the RunAs user read access to the folders involved.
 
+All three Secrets Safe secret types are supported. The gateway looks up the secret's type first, then reads it:
+
+| Type | Fields available to connectors/templates | Default injection |
+|---|---|---|
+| Credential | `username`, `password` | as before |
+| Text (up to 4096 characters) | `text` | used automatically where `password` is expected (bearer, header, query, CCP `Content`) |
+| File (up to 5 MB) | `content` (the file's bytes), `filename`, `filehash` | `content` is used automatically; useful for PEM keys or certificates |
+
+Text and file values are only decrypted for the one exact secret you reference; other secrets matching the title are never read.
+
 ## 5. Create a connector (proxy injection)
 
 **Connectors → + New connector**
 
 1. **Destination host** (and optional path prefix): the service the app calls, e.g. `api.example.com`, `/v1`.
-2. **Vault** and the **secret reference** (path, or system + account, or folder + title). Use **Test secret reference**; it confirms the secret exists and lists its *field names* (values are never shown).
+2. **Safe** and the **secret reference** (path, or system + account, or folder + title). Use **Test secret reference**; it confirms the secret exists and lists its *field names* (values are never shown).
 3. **How to inject**: Basic, Bearer, custom header, query parameter, or a header template (e.g. `Token {{.password}}`).
 4. **Allowed callers**: tick who may use it. Nobody is allowed by default.
 5. Save. The page shows the exact `curl` an application would use.
 
 Applications then use the gateway as an HTTP proxy for `http://api.example.com/...`. The gateway connects to the destination over HTTPS and adds the credential. Any credentials the application sent are removed, and redirects are not followed.
 
+### Dynamic secrets (Workload Credentials)
+
+For a Workload Credentials connector set **Secret type** to `dynamic` and the path to the dynamic secret (for example `prod/aws-role`).
+Each use generates a short-lived credential (a *lease*). The gateway reuses a lease until 30 seconds before it expires, then generates
+a new one, and revokes outstanding leases on shutdown or config reload. Some leases (for example AWS STS assumed roles) cannot be
+revoked and simply expire.
+
+The credential's fields keep the names the safe returns (for example `accessKeyId`, `secretAccessKey`, `sessionToken`, `client_id`, `client_secret`),
+so inject them with a **header template**, e.g. `{{.client_secret}}`. The proxy cannot sign AWS (SigV4) requests, so AWS dynamic credentials are
+not useful for proxy injection yet.
+
+### HTTPS proxy settings (CONNECT interception)
+
+Most applications simply set an HTTP proxy and call `http://host/...`, which needs nothing extra. Some clients can only speak
+HTTPS through a proxy (they send `CONNECT host:443`). To support them the gateway terminates the tunnel, injects the credential,
+and re-encrypts to the destination. This needs a **CA that your clients trust**:
+
+1. Create a CA that can only ever issue for the hosts you list (name constraints limit the damage if its key leaks):
+
+```powershell
+.\ccgateway.exe gen-ca -out .\certs -permit "api.example.com,*.corp.example"
+```
+
+   Or issue a CA from your own PKI. It must be a CA certificate that can sign certificates.
+2. Point the proxy at the files (the key is read from disk by path, never stored in the config):
+
+```yaml
+proxy:
+  listen: :3128
+  mitm:
+    ca_cert: ./certs/ca.crt
+    ca_key: ./certs/ca.key      # protect like any CA key: service account read-only access
+```
+
+3. Install **only `ca.crt`** in the trust store of the applications that use the proxy. Never distribute `ca.key`.
+4. Restart the gateway (the CA is read at startup and on config reload).
+
+Safeguards: a tunnel is accepted only for a host that has a connector the caller may use (anything else gets 403); the certificate is
+issued for exactly that host (a client asking for another name is refused); leaf certificates last 24 hours and live only in memory;
+and every request inside the tunnel is checked against the connector's host, path prefix and callers like any other request.
+Applications that pin certificates will reject the gateway's certificate and must use plain-HTTP proxying instead.
+
 ## 6. Callers and CCP accounts
 
 **Callers & CCP**: add callers with source CIDRs, client certificate CN and/or AppID. *All* identifiers you set must match.
 An AppID is only a label (anyone can type it), so always pair it with a CIDR or client certificate. AppID only exists on the CCP endpoint, so use a separate caller for proxy-only apps.
 
-Add CCP accounts to serve `GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=` from any vault. The response contains `Content` (password), `UserName`, `Address`, `Name`, `Folder`.
+Add CCP accounts to serve `GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=` from any safe. The response contains `Content` (password), `UserName`, `Address`, `Name`, `Folder`.
 
 ## 7. Audit
 
-**Audit** shows the newest events: who asked for what, allowed or denied, and which vault. Secret values are never logged.
+**Audit** shows the newest events: who asked for what, allowed or denied, and which safe. Secret values are never logged.
 **Verify hash chain** detects edited or truncated logs. Also available from the command line: `ccgateway -verify-audit audit.jsonl`.
 
 ## 8. Troubleshooting
@@ -112,10 +227,12 @@ Add CCP accounts to serve `GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=`
 | *env var … is empty* | The variable is not set in the gateway **process** environment (services need a restart to see new machine variables). |
 | Proxy returns 403 | No connector matches the host/path, or the caller is not in the connector's allowed list (the two look identical on purpose). |
 | Proxy returns 502 *credential unavailable* | Open **Audit**, see the detail; use **Test secret reference** on the connector. |
-| Saving is refused | The message names the problem (unknown vault or caller, bad name, literal secret). |
+| Saving is refused | The message names the problem (unknown safe or caller, bad name, literal secret). |
 
 ## 9. Security notes
 
-- Run the console on loopback or an admin network with TLS; the token is the only credential protecting it. Five failed sign-ins per minute from one address locks that address out for a minute.
-- Give the gateway's vault identities least privilege; the gateway can read every secret its connectors and accounts reference.
+- Run the console on loopback or an admin network with TLS; the token is the only credential protecting it. Five failed token sign-ins per minute from one address lock that address out for a minute. Prefer SSO and keep the token only as break-glass (or omit it).
+- Give the gateway's safe identities least privilege; the gateway can read every secret its connectors and accounts reference.
 - Plain-HTTP destinations require an explicit per-connector opt-in.
+
+> **Terminology:** *Safe* in this guide means a BeyondTrust source you connect (an instance of Workload Credentials, Password Safe or Secrets Safe). It is unrelated to the `Safe` parameter of CCP requests, which is just a label your CCP account maps to a secret.

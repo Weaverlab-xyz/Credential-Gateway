@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"time"
 
@@ -38,13 +39,41 @@ type AdminConfig struct {
 	Insecure  bool   `yaml:"insecure_http"` // lab only
 	TokenEnv  string `yaml:"token_env"`
 	TokenFile string `yaml:"token_file"`
+	// OIDC enables SSO (authorization code + PKCE, public client: no client secret).
+	// The admin token above may stay configured as a break-glass fallback.
+	OIDC OIDCConfig `yaml:"oidc"`
 }
+
+type OIDCConfig struct {
+	Issuer      string   `yaml:"issuer"`       // https://login.example.com/...
+	ClientID    string   `yaml:"client_id"`    // public client registered at the IdP
+	RedirectURL string   `yaml:"redirect_url"` // https://gateway:9443/auth/callback
+	Scopes      []string `yaml:"scopes"`       // openid is always added; default profile email
+	// Admin authorization is default deny: at least one rule is required.
+	GroupClaim           string   `yaml:"group_claim"` // e.g. groups
+	AdminGroup           string   `yaml:"admin_group"`
+	AllowedSubjects      []string `yaml:"allowed_subjects"` // immutable IdP user ids (the "sub" claim): preferred
+	AllowedEmails        []string `yaml:"allowed_emails"`   // requires email_verified unless allow_unverified_email
+	AllowUnverifiedEmail bool     `yaml:"allow_unverified_email"`
+}
+
+func (o OIDCConfig) Enabled() bool { return o.Issuer != "" }
 
 type ProxyConfig struct {
 	Listen string `yaml:"listen"` // empty = disabled
+	// MITM enables HTTPS (CONNECT) interception for hosts that have a connector.
+	// Both files are customer-supplied; clients must trust ca_cert.
+	MITM MITMConfig `yaml:"mitm"`
 }
 
-// ProviderConfig is one vault instance. Everything besides name/type/cache_ttl
+type MITMConfig struct {
+	CACert string `yaml:"ca_cert"`
+	CAKey  string `yaml:"ca_key"`
+}
+
+func (m MITMConfig) Enabled() bool { return m.CACert != "" || m.CAKey != "" }
+
+// ProviderConfig is one safe instance. Everything besides name/type/cache_ttl
 // is passed to the provider factory unchanged.
 type ProviderConfig struct {
 	Name     string         `yaml:"name"`
@@ -71,7 +100,7 @@ type Caller struct {
 
 func (c *Caller) Nets() []*net.IPNet { return c.nets }
 
-// CCPAccount maps a CCP-style (AppID, Safe, Object) query to a vault secret.
+// CCPAccount maps a CCP-style (AppID, Safe, Object) query to a safe secret.
 type CCPAccount struct {
 	Safe     string            `yaml:"safe"`
 	Object   string            `yaml:"object"`
@@ -81,7 +110,7 @@ type CCPAccount struct {
 }
 
 func Load(path string) (*Config, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // operator-supplied config path
 	if err != nil {
 		return nil, err
 	}
@@ -134,9 +163,15 @@ func (c *Config) Validate() error {
 	if c.CCP.Listen != "" && !c.CCP.Insecure && (c.CCP.CertFile == "" || c.CCP.KeyFile == "") {
 		return fmt.Errorf("ccp.listen requires tls_cert and tls_key (or insecure_http: true for lab use)")
 	}
+	if m := c.Proxy.MITM; m.Enabled() && (m.CACert == "" || m.CAKey == "") {
+		return fmt.Errorf("proxy.mitm needs both ca_cert and ca_key")
+	}
 	if c.Admin.Listen != "" {
-		if c.Admin.TokenEnv == "" && c.Admin.TokenFile == "" {
-			return fmt.Errorf("admin.listen requires admin.token_env or admin.token_file")
+		if c.Admin.TokenEnv == "" && c.Admin.TokenFile == "" && !c.Admin.OIDC.Enabled() {
+			return fmt.Errorf("admin.listen requires admin.token_env / admin.token_file and/or admin.oidc")
+		}
+		if err := c.Admin.OIDC.validate(c.Admin.Insecure); err != nil {
+			return err
 		}
 		if !c.Admin.Insecure && (c.Admin.CertFile == "" || c.Admin.KeyFile == "") {
 			return fmt.Errorf("admin.listen requires tls_cert and tls_key (or insecure_http: true for lab use)")
@@ -151,6 +186,33 @@ func (c *Config) CallerByName(n string) *Caller {
 		if c.Callers[i].Name == n {
 			return &c.Callers[i]
 		}
+	}
+	return nil
+}
+
+func (o OIDCConfig) validate(insecure bool) error {
+	if !o.Enabled() {
+		return nil
+	}
+	if o.ClientID == "" || o.RedirectURL == "" {
+		return fmt.Errorf("admin.oidc needs issuer, client_id and redirect_url")
+	}
+	for name, raw := range map[string]string{"issuer": o.Issuer, "redirect_url": o.RedirectURL} {
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" {
+			return fmt.Errorf("admin.oidc.%s is not a valid URL", name)
+		}
+		loopback := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"
+		allowed := u.Scheme == "https" || (u.Scheme == "http" && (loopback || insecure))
+		if !allowed {
+			return fmt.Errorf("admin.oidc.%s must be https (http only for localhost or admin.insecure_http lab use)", name)
+		}
+	}
+	if o.AdminGroup == "" && len(o.AllowedSubjects) == 0 && len(o.AllowedEmails) == 0 {
+		return fmt.Errorf("admin.oidc needs admin_group, allowed_subjects or allowed_emails: refusing to let every SSO user administer the gateway")
+	}
+	if o.AdminGroup != "" && o.GroupClaim == "" {
+		return fmt.Errorf("admin.oidc.admin_group requires group_claim")
 	}
 	return nil
 }

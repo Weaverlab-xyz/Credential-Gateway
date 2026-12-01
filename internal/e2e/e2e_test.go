@@ -12,20 +12,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/beyondtrust-se/ccgateway/internal/audit"
-	"github.com/beyondtrust-se/ccgateway/internal/broker"
-	"github.com/beyondtrust-se/ccgateway/internal/ccp"
-	"github.com/beyondtrust-se/ccgateway/internal/config"
-	"github.com/beyondtrust-se/ccgateway/internal/connector"
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
-	_ "github.com/beyondtrust-se/ccgateway/internal/provider/passwordsafe"
-	_ "github.com/beyondtrust-se/ccgateway/internal/provider/secretssafe"
-	_ "github.com/beyondtrust-se/ccgateway/internal/provider/workloadcreds"
-	"github.com/beyondtrust-se/ccgateway/internal/proxy"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/ccp"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/passwordsafe"
+	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/secretssafe"
+	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/workloadcreds"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/proxy"
 )
 
-// mockVault speaks enough of Password Safe, Secrets Safe and Workload Credentials.
-func mockVault() *httptest.Server {
+// mockSafe speaks enough of Password Safe, Secrets Safe and Workload Credentials.
+func mockSafe() *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		const b = "/BeyondTrust/api/public/v3"
 		switch r.URL.Path {
@@ -64,7 +64,7 @@ type rig struct {
 }
 
 func setup(t *testing.T) *rig {
-	v := mockVault()
+	v := mockSafe()
 	t.Cleanup(v.Close)
 	rg := &rig{seen: make(chan http.Header, 8), log: filepath.Join(t.TempDir(), "audit.jsonl")}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +142,7 @@ func viaProxy(t *testing.T, rg *rig, target string) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
-func TestProxyInjectsFromAllVaults(t *testing.T) {
+func TestProxyInjectsFromAllSafes(t *testing.T) {
 	rg := setup(t)
 	check := func(path string, verify func(h http.Header)) {
 		code, body := viaProxy(t, rg, "http://"+rg.host+path)
@@ -215,7 +215,9 @@ func TestAuditChainAndNoSecrets(t *testing.T) {
 	viaProxy(t, rg, "http://"+rg.host+"/basic/x")
 	rg.next(t)
 	viaProxy(t, rg, "http://"+rg.host+"/other/x")
-	http.Get(rg.ccp.URL + "/AIMWebService/api/Accounts?AppID=billing&Safe=Prod&Object=db")
+	if resp, err := http.Get(rg.ccp.URL + "/AIMWebService/api/Accounts?AppID=billing&Safe=Prod&Object=db"); err == nil {
+		resp.Body.Close()
+	}
 	n, err := audit.Verify(rg.log)
 	if err != nil || n < 3 {
 		t.Fatalf("verify n=%d err=%v", n, err)

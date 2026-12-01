@@ -22,8 +22,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
-	"github.com/beyondtrust-se/ccgateway/internal/provider/httpx"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/httpx"
 )
 
 const (
@@ -85,14 +85,20 @@ func (p *Provider) Get(ctx context.Context, ref provider.Ref) (*provider.Secret,
 	if name == "" {
 		return nil, fmt.Errorf("workloadcreds ref needs name or path")
 	}
-	u := p.base + "/static/" + url.PathEscape(name)
+	q := ""
 	if folder != "" {
-		u += "?folder=" + url.QueryEscape(folder)
+		q = "?folder=" + url.QueryEscape(folder)
+	}
+	method, u := http.MethodGet, p.base+"/static/"+url.PathEscape(name)+q
+	if ref["kind"] == "dynamic" {
+		// Dynamic secrets: each call generates a new lease; the broker caches it
+		// until it expires and revokes it on shutdown.
+		method, u = http.MethodPost, p.base+"/dynamic/"+url.PathEscape(name)+"/generate"+q
 	}
 
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
-		sec, retryAfter, err := p.fetch(ctx, u)
+		sec, retryAfter, err := p.fetch(ctx, method, u)
 		if err == nil {
 			return sec, nil
 		}
@@ -109,12 +115,12 @@ func (p *Provider) Get(ctx context.Context, ref provider.Ref) (*provider.Secret,
 	return nil, lastErr
 }
 
-func (p *Provider) fetch(ctx context.Context, u string) (*provider.Secret, time.Duration, error) {
+func (p *Provider) fetch(ctx context.Context, method, u string) (*provider.Secret, time.Duration, error) {
 	tok, err := httpx.Secret(p.cfg, "token")
 	if err != nil {
 		return nil, 0, err
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, _ := http.NewRequestWithContext(ctx, method, u, nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("bt-wlc-api-version", p.version)
 	req.Header.Set("Accept", "application/json")
@@ -126,13 +132,20 @@ func (p *Provider) fetch(ctx context.Context, u string) (*provider.Secret, time.
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 
 	switch resp.StatusCode {
-	case http.StatusOK:
+	case http.StatusOK, http.StatusCreated:
 	case http.StatusNotFound:
 		return nil, 0, fmt.Errorf("%w: %s", provider.ErrNotFound, apiMessage(body))
 	case http.StatusUnauthorized:
 		return nil, 0, fmt.Errorf("%w: %s", provider.ErrUnauthorized, apiMessage(body))
 	case http.StatusForbidden:
 		return nil, 0, fmt.Errorf("%w: %s", provider.ErrForbidden, apiMessage(body))
+	case http.StatusBadRequest:
+		// aws_permission_denied / azure_permission_denied are access problems, not malformed requests
+		m := apiMessage(body)
+		if strings.Contains(m, "permission_denied") {
+			return nil, 0, fmt.Errorf("%w: %s", provider.ErrForbidden, m)
+		}
+		return nil, 0, fmt.Errorf("workloadcreds HTTP 400: %s", m)
 	case http.StatusTooManyRequests:
 		ra := time.Second
 		if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 && s <= 10 {
@@ -164,7 +177,71 @@ func (p *Provider) fetch(ctx context.Context, u string) (*provider.Secret, time.
 			fields[k] = string(b)
 		}
 	}
-	return &provider.Secret{Fields: fields, ChangeMarker: out.Metadata.Version.String(), Release: provider.NopRelease}, 0, nil
+	sec := &provider.Secret{Fields: fields, ChangeMarker: out.Metadata.Version.String(), Release: provider.NopRelease}
+	if method == http.MethodPost { // dynamic: lease details live in the secret fields
+		sec.CacheUntil = leaseExpiry(fields["expiration"])
+		if id := fields["leaseId"]; id != "" {
+			sec.Revoke = func(ctx context.Context) error { return p.revokeLease(ctx, id) }
+		}
+	}
+	return sec, 0, nil
+}
+
+// leaseExpiry parses a lease expiration and returns when the broker should stop
+// reusing it (30s early so callers never receive a nearly-dead credential). An
+// unparseable or already-near expiry returns the zero time: the secret is then
+// not cached and the lease is left to expire.
+func leaseExpiry(v string) time.Time {
+	if v == "" {
+		return time.Time{}
+	}
+	var t time.Time
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if pt, err := time.Parse(layout, v); err == nil {
+			t = pt
+			break
+		}
+	}
+	if t.IsZero() {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 1e9 {
+			if n > 1e12 { // milliseconds
+				n /= 1000
+			}
+			t = time.Unix(n, 0)
+		}
+	}
+	if t.IsZero() {
+		return time.Time{}
+	}
+	t = t.Add(-30 * time.Second)
+	if !t.After(time.Now()) {
+		return time.Time{}
+	}
+	return t
+}
+
+// revokeLease calls DELETE /leases/id/{id}. lease_not_revocable (AWS STS) is expected and ignored.
+func (p *Provider) revokeLease(ctx context.Context, id string) error {
+	tok, err := httpx.Secret(p.cfg, "token")
+	if err != nil {
+		return err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, p.base+"/leases/id/"+url.PathEscape(id), nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("bt-wlc-api-version", p.version)
+	resp, err := p.hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if strings.Contains(apiMessage(body), "lease_not_revocable") {
+		return nil
+	}
+	return fmt.Errorf("revoke lease: HTTP %d", resp.StatusCode)
 }
 
 // apiMessage extracts {"message","code"} without ever echoing secret material.

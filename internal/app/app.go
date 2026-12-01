@@ -7,13 +7,14 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"github.com/beyondtrust-se/ccgateway/internal/audit"
-	"github.com/beyondtrust-se/ccgateway/internal/broker"
-	"github.com/beyondtrust-se/ccgateway/internal/ccp"
-	"github.com/beyondtrust-se/ccgateway/internal/config"
-	"github.com/beyondtrust-se/ccgateway/internal/connector"
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
-	"github.com/beyondtrust-se/ccgateway/internal/proxy"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/ccp"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/proxy"
 )
 
 type State struct {
@@ -58,10 +59,18 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 			}
 		}
 	}
+	var ca *mitm.CA
+	if m := cfg.Proxy.MITM; m.Enabled() {
+		var err error
+		if ca, err = mitm.Load(m.CACert, m.CAKey); err != nil {
+			br.Close()
+			return nil, err
+		}
+	}
 	return &State{
 		Cfg: cfg, Broker: br, Conns: conns,
 		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al}).Routes(),
-		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al},
+		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca},
 	}, nil
 }
 

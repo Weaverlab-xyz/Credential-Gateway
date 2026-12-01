@@ -1,0 +1,222 @@
+package e2e
+
+import (
+	"bufio"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/proxy"
+)
+
+type tunnelRig struct {
+	gw       *httptest.Server
+	upstream *httptest.Server
+	host     string // upstream host:port, the connector key
+	ca       *mitm.CA
+	caPool   *x509.CertPool
+	seen     chan http.Header
+}
+
+func newTunnelRig(t *testing.T, withCA bool, callerCIDR string) *tunnelRig {
+	t.Helper()
+	v := mockSafe()
+	t.Cleanup(v.Close)
+	r := &tunnelRig{seen: make(chan http.Header, 8)}
+	r.upstream = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.seen <- req.Header.Clone()
+		fmt.Fprint(w, "upstream-ok "+req.URL.Path)
+	}))
+	t.Cleanup(r.upstream.Close)
+	r.host = strings.TrimPrefix(r.upstream.URL, "https://")
+
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "key.yaml"), []byte("name: key\nmatch: {host: "+r.host+", path_prefix: /key}\nprovider: wlc\nref: {path: prod/token}\ninject: {type: header, header: X-Api-Key}\ncallers: [app]\n"), 0o600)
+
+	cfg := &config.Config{
+		Callers:   []config.Caller{{Name: "app", CIDRs: []string{callerCIDR}}},
+		Providers: []config.ProviderConfig{{Name: "wlc", Type: "workloadcreds"}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	br := broker.New()
+	p, err := provider.New("workloadcreds", "wlc", map[string]any{"site_id": "site1", "api_url": v.URL + "/site", "token": "pat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	br.Add(p, 0)
+	conns, err := connector.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	al, _ := audit.Open("")
+
+	h := &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, Transport: r.upstream.Client().Transport}
+	if withCA {
+		certPEM, keyPEM, err := mitm.Generate([]string{"example.test"}, 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp, kp, err := mitm.WriteFiles(t.TempDir(), certPEM, keyPEM)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.ca, err = mitm.Load(cp, kp); err != nil {
+			t.Fatal(err)
+		}
+		h.CA = r.ca
+		r.caPool = x509.NewCertPool()
+		r.caPool.AppendCertsFromPEM(certPEM)
+	}
+	r.gw = httptest.NewServer(h)
+	t.Cleanup(r.gw.Close)
+	return r
+}
+
+// client speaks HTTPS through the gateway using CONNECT and trusts only the gateway CA.
+func (r *tunnelRig) client() *http.Client {
+	pu, _ := url.Parse(r.gw.URL)
+	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+		Proxy: http.ProxyURL(pu), TLSClientConfig: &tls.Config{RootCAs: r.caPool}, DisableKeepAlives: true,
+	}}
+}
+
+// rawConnect sends a CONNECT and returns the status line.
+func (r *tunnelRig) rawConnect(t *testing.T, target string) (string, net.Conn) {
+	c, err := net.Dial("tcp", strings.TrimPrefix(r.gw.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetDeadline(time.Now().Add(10 * time.Second))
+	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+	line, _ := bufio.NewReader(c).ReadString('\n')
+	return strings.TrimSpace(line), c
+}
+
+func TestConnectInjectsCredentialIntoHTTPS(t *testing.T) {
+	r := newTunnelRig(t, true, "127.0.0.0/8")
+	req, _ := http.NewRequest("GET", r.upstream.URL+"/key/things", nil)
+	req.Header.Set("Authorization", "Bearer client-smuggled")
+	resp, err := r.client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || string(body) != "upstream-ok /key/things" {
+		t.Fatalf("status %d body %q", resp.StatusCode, body)
+	}
+	h := <-r.seen
+	if h.Get("X-Api-Key") != "wlc-key" {
+		t.Fatalf("credential not injected: %v", h)
+	}
+	if h.Get("Authorization") != "" {
+		t.Fatalf("client-supplied credential reached the upstream: %v", h)
+	}
+}
+
+func TestConnectRefusedWithoutMITM(t *testing.T) {
+	r := newTunnelRig(t, false, "127.0.0.0/8")
+	if line, c := r.rawConnect(t, r.host); !strings.Contains(line, "501") {
+		t.Fatalf("want 501, got %q", line)
+	} else {
+		c.Close()
+	}
+}
+
+func TestConnectDeniedForUnknownHostAndUnauthorizedCaller(t *testing.T) {
+	r := newTunnelRig(t, true, "127.0.0.0/8")
+	if line, c := r.rawConnect(t, "nothing.example.test:443"); !strings.Contains(line, "403") {
+		t.Fatalf("unknown host: %q", line)
+	} else {
+		c.Close()
+	}
+	bad := newTunnelRig(t, true, "10.9.9.0/24") // loopback caller is not in the allowed range
+	line, c := bad.rawConnect(t, bad.host)
+	defer c.Close()
+	if !strings.Contains(line, "403") {
+		t.Fatalf("unauthorized caller: %q", line)
+	}
+}
+
+func TestConnectRejectsMismatchedSNI(t *testing.T) {
+	r := newTunnelRig(t, true, "127.0.0.0/8")
+	line, c := r.rawConnect(t, r.host)
+	defer c.Close()
+	if !strings.Contains(line, "200") {
+		t.Fatalf("tunnel not established: %q", line)
+	}
+	tc := tls.Client(c, &tls.Config{ServerName: "other.example.test", RootCAs: r.caPool})
+	if err := tc.Handshake(); err == nil {
+		t.Fatal("handshake for a different host's SNI must fail")
+	}
+}
+
+func TestConnectEnforcesConnectorPathInsideTunnel(t *testing.T) {
+	r := newTunnelRig(t, true, "127.0.0.0/8")
+	resp, err := r.client().Get(r.upstream.URL + "/not-the-prefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("path outside connector prefix got %d", resp.StatusCode)
+	}
+	select {
+	case h := <-r.seen:
+		t.Fatalf("request reached upstream without a connector: %v", h)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestNameConstrainedCALimitsWhatItCanIssue(t *testing.T) {
+	certPEM, keyPEM, err := mitm.Generate([]string{"*.example.test"}, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cp, kp, _ := mitm.WriteFiles(dir, certPEM, keyPEM)
+	ca, err := mitm.Load(cp, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(certPEM)
+	verify := func(host string) error {
+		lc, err := ca.Leaf(host)
+		if err != nil {
+			return err
+		}
+		_, err = lc.Leaf.Verify(x509.VerifyOptions{Roots: pool, DNSName: host, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
+		return err
+	}
+	if err := verify("api.example.test"); err != nil {
+		t.Fatalf("permitted host should verify: %v", err)
+	}
+	if err := verify("evil.com"); err == nil {
+		t.Fatal("CA issued a certificate that verifies for a host outside its name constraints")
+	}
+	if _, _, err := mitm.WriteFiles(dir, certPEM, keyPEM); err == nil {
+		t.Fatal("WriteFiles must refuse to overwrite an existing CA")
+	}
+	if _, _, err := mitm.Generate(nil, 30); err == nil {
+		t.Fatal("a CA with no permitted domains must be refused")
+	}
+}

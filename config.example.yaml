@@ -15,12 +15,21 @@ admin:                             # web console (changes here are written back 
   listen: 127.0.0.1:9443
   tls_cert: ./certs/server.crt
   tls_key: ./certs/server.key
-  token_env: CCGW_ADMIN_TOKEN      # or token_file; OIDC/SSO login is planned
+  token_env: CCGW_ADMIN_TOKEN      # or token_file; optional break-glass when SSO is configured
+  # oidc:                          # single sign-on (authorization code + PKCE; no client secret)
+  #   issuer: https://login.example.com/realms/corp
+  #   client_id: credential-gateway
+  #   redirect_url: https://gateway.example.com:9443/auth/callback
+  #   group_claim: groups          # default deny: set admin_group, allowed_subjects or allowed_emails
+  #   admin_group: gateway-admins
 
 proxy:                             # injecting forward proxy (omit listen to disable)
   listen: ":3128"
+  # mitm:                          # optional: accept HTTPS CONNECT for hosts that have a connector
+  #   ca_cert: ./certs/ca.crt      # make one with: ccgateway gen-ca -permit api.example.com
+  #   ca_key: ./certs/ca.key       # clients must trust ca_cert
 
-# One entry per vault instance. Add as many as you like, of any mix of types.
+# One entry per safe instance. Add as many as you like, of any mix of types.
 providers:
   - name: wlc-prod
     type: workloadcreds            # preferred for non-human / workload credentials
@@ -57,7 +66,7 @@ callers:
   - name: ci-runners
     cidrs: ["10.30.0.0/16"]
 
-# CCP-style mappings: (AppID, Safe, Object) -> vault secret
+# CCP-style mappings: (AppID, Safe, Object) -> safe secret
 ccp_accounts:
   - safe: Prod
     object: db-reader

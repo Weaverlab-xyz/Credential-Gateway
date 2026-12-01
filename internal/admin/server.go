@@ -1,15 +1,13 @@
 // Package admin is the embedded web console. It edits the gateway's
-// non-secret configuration and never stores or accepts secret values: vault
+// non-secret configuration and never stores or accepts secret values: safe
 // credentials are references (environment variable or file).
 package admin
 
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"crypto/subtle"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -24,32 +22,44 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/beyondtrust-se/ccgateway/internal/app"
-	"github.com/beyondtrust-se/ccgateway/internal/audit"
-	"github.com/beyondtrust-se/ccgateway/internal/config"
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/app"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 )
 
 //go:embed static
 var staticFS embed.FS
 
+type session struct {
+	exp time.Time
+	who string
+}
+
 type Server struct {
-	App *app.App
+	App  *app.App
+	oidc *oidcAuth
 
 	mu       sync.Mutex // serializes config writes
 	sessMu   sync.Mutex
-	sessions map[string]time.Time
+	sessions map[string]session
 	fails    map[string][]time.Time
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 func (s *Server) Routes() http.Handler {
-	s.sessions = map[string]time.Time{}
+	s.sessions = map[string]session{}
 	s.fails = map[string][]time.Time{}
+	if cfg := s.App.State().Cfg.Admin; cfg.OIDC.Issuer != "" {
+		s.oidc = newOIDC(cfg.OIDC, !cfg.Insecure)
+	}
 	mux := http.NewServeMux()
 	sub, _ := fs.Sub(staticFS, "static")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
+	mux.HandleFunc("GET /api/login-options", s.loginOptions)
+	mux.HandleFunc("GET /auth/login", s.oidcLogin)
+	mux.HandleFunc("GET /auth/callback", s.oidcCallback)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.auth(s.logout))
 	mux.HandleFunc("GET /api/state", s.auth(s.state))
@@ -122,7 +132,16 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			recent = append(recent, t)
 		}
 	}
-	s.fails[ip] = recent
+	if len(recent) == 0 {
+		delete(s.fails, ip)
+	} else {
+		s.fails[ip] = recent
+	}
+	for id, sess := range s.sessions { // drop expired sessions
+		if time.Now().After(sess.exp) {
+			delete(s.sessions, id)
+		}
+	}
 	locked := len(recent) >= 5
 	s.sessMu.Unlock()
 	if locked {
@@ -130,7 +149,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct{ Token string }
-	json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) // a bad body just yields an empty token below
 	want, err := s.adminToken()
 	if err != nil || body.Token == "" || subtle.ConstantTimeCompare([]byte(body.Token), []byte(want)) != 1 {
 		s.sessMu.Lock()
@@ -140,14 +159,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 401, "invalid token")
 		return
 	}
-	b := make([]byte, 32)
-	rand.Read(b)
-	id := hex.EncodeToString(b)
-	s.sessMu.Lock()
-	s.sessions[id] = time.Now().Add(8 * time.Hour)
-	s.sessMu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: "ccgw_session", Value: id, Path: "/", HttpOnly: true,
-		Secure: !s.App.State().Cfg.Admin.Insecure, SameSite: http.SameSiteStrictMode, MaxAge: 8 * 3600})
+	s.startSession(w, "admin-token")
 	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "login", Caller: ip})
 	jsonOut(w, 200, map[string]bool{"ok": true})
 }
@@ -159,12 +171,33 @@ func (s *Server) valid(r *http.Request) bool {
 	}
 	s.sessMu.Lock()
 	defer s.sessMu.Unlock()
-	exp, ok := s.sessions[c.Value]
-	if !ok || time.Now().After(exp) {
+	sess, ok := s.sessions[c.Value]
+	if !ok || time.Now().After(sess.exp) {
 		delete(s.sessions, c.Value)
 		return false
 	}
 	return true
+}
+
+// startSession creates an admin session and sets its cookie.
+func (s *Server) startSession(w http.ResponseWriter, who string) {
+	id := randToken(32)
+	s.sessMu.Lock()
+	s.sessions[id] = session{exp: time.Now().Add(8 * time.Hour), who: who}
+	s.sessMu.Unlock()
+	http.SetCookie(w, s.cookieFor("ccgw_session", id, "/", 8*3600, http.SameSiteStrictMode))
+}
+
+// who names the signed-in admin for audit records, falling back to the client address.
+func (s *Server) who(r *http.Request) string {
+	if c, err := r.Cookie("ccgw_session"); err == nil {
+		s.sessMu.Lock()
+		defer s.sessMu.Unlock()
+		if sess, ok := s.sessions[c.Value]; ok && time.Now().Before(sess.exp) {
+			return sess.who
+		}
+	}
+	return clientIP(r)
 }
 
 func (s *Server) auth(h http.HandlerFunc) http.HandlerFunc {
@@ -230,8 +263,8 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOut(w, 200, map[string]any{
 		"providers": prov, "callers": callers, "ccp_accounts": accts, "connectors": conns,
-		"listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "admin": cfg.Admin.Listen},
-		"schema":    Schema, "audit_enabled": cfg.AuditFile != "",
+		"me": s.who(r), "listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "admin": cfg.Admin.Listen},
+		"schema": Schema, "audit_enabled": cfg.AuditFile != "",
 	})
 }
 
@@ -251,7 +284,7 @@ func checkNoInlineSecrets(opts map[string]any) error {
 
 func (s *Server) writeAtomic(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if err := os.WriteFile(tmp, data, 0o600); err != nil { //nolint:gosec // path is the operator-configured config/connector location, not request input
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -288,7 +321,8 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	prev, _ := os.ReadFile(s.App.Path)
 	next := *cur
 	next.Providers, next.Callers, next.Accounts = in.Providers, in.Callers, in.Accounts
-	data, err := yaml.Marshal(&next)
+	// Edit only the console-managed sections; comments and everything else stay.
+	data, err := config.MergeSections(prev, &next)
 	if err != nil {
 		jerr(w, 500, err.Error())
 		return
@@ -310,17 +344,23 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	cand.Broker.Close()
 
-	os.WriteFile(s.App.Path+".bak", prev, 0o600)
+	if err := os.WriteFile(s.App.Path+".bak", prev, 0o600); err != nil { //nolint:gosec // operator-configured config path, not request input
+		jerr(w, 500, "cannot write backup, config not changed: "+err.Error())
+		return
+	}
 	if err := s.writeAtomic(s.App.Path, data); err != nil {
 		jerr(w, 500, err.Error())
 		return
 	}
 	if err := s.App.Load(); err != nil {
-		s.writeAtomic(s.App.Path, prev) // roll back
+		if rerr := s.writeAtomic(s.App.Path, prev); rerr != nil { // roll back
+			jerr(w, 500, "reload failed AND rollback failed (restore config.yaml.bak by hand): "+rerr.Error())
+			return
+		}
 		jerr(w, 500, "reload failed, rolled back: "+err.Error())
 		return
 	}
-	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "config updated", Caller: clientIP(r)})
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "config updated", Caller: s.who(r)})
 	jsonOut(w, 200, map[string]bool{"ok": true})
 }
 
@@ -366,21 +406,26 @@ func (s *Server) putConnector(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prev, hadPrev := os.ReadFile(path)
+	prev, readErr := os.ReadFile(path)
 	if err := s.writeAtomic(path, data); err != nil {
 		jerr(w, 500, err.Error())
 		return
 	}
 	if err := s.App.Load(); err != nil {
-		if hadPrev == nil {
-			s.writeAtomic(path, prev)
-		} else {
-			os.Remove(path)
+		var rerr error
+		if readErr == nil { // there was a previous version: restore it
+			rerr = s.writeAtomic(path, prev)
+		} else { // brand new connector: remove it
+			rerr = os.Remove(path)
+		}
+		if rerr != nil {
+			jerr(w, 500, "connector rejected ("+err.Error()+") AND rollback failed: "+rerr.Error())
+			return
 		}
 		jerr(w, 400, err.Error())
 		return
 	}
-	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "connector saved: " + name, Caller: clientIP(r)})
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "connector saved: " + name, Caller: s.who(r)})
 	jsonOut(w, 200, map[string]bool{"ok": true})
 }
 
@@ -398,13 +443,19 @@ func (s *Server) deleteConnector(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 404, "connector not found (it may live in a differently named file)")
 		return
 	}
-	os.Remove(path)
-	if err := s.App.Load(); err != nil {
-		s.writeAtomic(path, prev)
+	if err := os.Remove(path); err != nil {
 		jerr(w, 500, err.Error())
 		return
 	}
-	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "connector deleted: " + name, Caller: clientIP(r)})
+	if err := s.App.Load(); err != nil {
+		if rerr := s.writeAtomic(path, prev); rerr != nil {
+			jerr(w, 500, err.Error()+" AND restoring the connector failed: "+rerr.Error())
+			return
+		}
+		jerr(w, 500, err.Error())
+		return
+	}
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "connector deleted: " + name, Caller: s.who(r)})
 	jsonOut(w, 200, map[string]bool{"ok": true})
 }
 
@@ -468,7 +519,7 @@ func (s *Server) testRef(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	fields, err := st.Broker.Get(ctx, in.Provider, provider.Ref(in.Ref))
-	s.App.Audit.Log(audit.Event{Kind: "admin", Provider: in.Provider, Ref: in.Ref, Caller: clientIP(r),
+	s.App.Audit.Log(audit.Event{Kind: "admin", Provider: in.Provider, Ref: in.Ref, Caller: s.who(r),
 		Outcome: map[bool]string{true: "ok", false: "error"}[err == nil], Detail: "test secret reference"})
 	if err != nil {
 		jsonOut(w, 200, map[string]any{"ok": false, "error": err.Error()})

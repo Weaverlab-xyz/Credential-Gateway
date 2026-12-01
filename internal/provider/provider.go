@@ -1,5 +1,5 @@
-// Package provider defines the vault-agnostic interface the gateway uses to
-// fetch credentials. Concrete vaults (Password Safe, Secrets Safe, Workload
+// Package provider defines the safe-agnostic interface the gateway uses to
+// fetch credentials. Concrete safes (Password Safe, Secrets Safe, Workload
 // Credentials) live in sub-packages and register through a Factory.
 package provider
 
@@ -8,19 +8,26 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 )
 
-// Ref identifies a credential inside a vault. Keys are provider specific, e.g.
+// Ref identifies a credential inside a safe. Keys are provider specific, e.g.
 // passwordsafe: system, account; secretssafe: path, title; workloadcreds: folder, name.
 type Ref map[string]string
 
-// Secret is a fetched credential. Fields hold every value the vault returned
+// Secret is a fetched credential. Fields hold every value the safe returned
 // (commonly "username" and "password"). Release must be called when the caller
 // is finished (e.g. Password Safe check-in); it is never nil.
 type Secret struct {
 	Fields       map[string]string
 	ChangeMarker string
 	Release      func(context.Context) error
+	// CacheUntil, when set, lets the broker reuse this secret until then even if
+	// the provider has no cache_ttl (dynamic secrets: one lease serves many calls).
+	CacheUntil time.Time
+	// Revoke, when set, is called once when the broker drops the secret
+	// (eviction or shutdown), e.g. to revoke a dynamic-secret lease. Best effort.
+	Revoke func(context.Context) error
 }
 
 // Field returns a field value and whether it exists.
@@ -37,7 +44,7 @@ func (s *Secret) Zero() {
 	}
 }
 
-// Provider fetches secrets from one vault instance.
+// Provider fetches secrets from one safe instance.
 type Provider interface {
 	Name() string
 	Type() string
@@ -57,9 +64,9 @@ var InlineSecretKeys = []string{"api_key", "client_secret", "token", "runas_pass
 // Sentinel errors providers should wrap so callers can map to HTTP statuses.
 var (
 	ErrNotFound     = errors.New("secret not found")
-	ErrForbidden    = errors.New("vault denied access")
-	ErrUnauthorized = errors.New("vault authentication failed")
-	ErrRateLimited  = errors.New("vault rate limited")
+	ErrForbidden    = errors.New("safe denied access")
+	ErrUnauthorized = errors.New("safe authentication failed")
+	ErrRateLimited  = errors.New("safe rate limited")
 )
 
 // Factory builds a provider from its raw config block.

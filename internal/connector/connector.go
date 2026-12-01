@@ -1,5 +1,5 @@
 // Package connector loads declarative connector definitions: which outbound
-// requests to match, which vault secret to use, and how to inject it.
+// requests to match, which safe secret to use, and how to inject it.
 package connector
 
 import (
@@ -86,10 +86,19 @@ func (c *Connector) validate() error {
 func (c *Connector) Apply(r *http.Request, fields map[string]string) error {
 	in := &c.Inject
 	get := func(name, def string) (string, error) {
+		explicit := name
 		if name == "" {
 			name = def
 		}
 		v, ok := fields[name]
+		if (!ok || v == "") && name == "password" && explicit == "" {
+			// Text and File secrets have no password: use their value.
+			for _, alt := range []string{"text", "content"} {
+				if v2 := fields[alt]; v2 != "" {
+					return v2, nil
+				}
+			}
+		}
 		if !ok || v == "" {
 			return "", fmt.Errorf("secret has no field %q", name)
 		}

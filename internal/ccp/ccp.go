@@ -1,5 +1,5 @@
 // Package ccp serves a CCP-compatible REST endpoint so apps already integrated
-// with CyberArk/Idira CCP can fetch credentials from any configured vault.
+// with CyberArk/Idira CCP can fetch credentials from any configured safe.
 //
 //	GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=
 //	-> {"Content","UserName","Address","Name","Folder","PolicyID":...}
@@ -10,11 +10,11 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/beyondtrust-se/ccgateway/internal/audit"
-	"github.com/beyondtrust-se/ccgateway/internal/broker"
-	"github.com/beyondtrust-se/ccgateway/internal/config"
-	"github.com/beyondtrust-se/ccgateway/internal/identity"
-	"github.com/beyondtrust-se/ccgateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/identity"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 )
 
 type Handler struct {
@@ -93,8 +93,14 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	content := fields["password"]
+	if content == "" { // Secrets Safe text / file secrets
+		if content = fields["text"]; content == "" {
+			content = fields["content"]
+		}
+	}
 	json.NewEncoder(w).Encode(map[string]any{
-		"Content":  fields["password"],
+		"Content":  content,
 		"UserName": fields["username"],
 		"Address":  fields["address"],
 		"Name":     object,
@@ -106,13 +112,13 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 func errKind(err error) string {
 	switch {
 	case errors.Is(err, provider.ErrNotFound):
-		return "not found in vault"
+		return "not found in safe"
 	case errors.Is(err, provider.ErrForbidden):
-		return "vault denied gateway"
+		return "safe denied gateway"
 	case errors.Is(err, provider.ErrUnauthorized):
-		return "gateway auth to vault failed"
+		return "gateway auth to safe failed"
 	case errors.Is(err, provider.ErrRateLimited):
-		return "vault rate limited"
+		return "safe rate limited"
 	}
-	return "vault error"
+	return "safe error"
 }

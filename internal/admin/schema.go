@@ -48,12 +48,15 @@ var Schema = []TypeSchema{
 		Blurb: "BeyondTrust Workload Credentials. Best fit for non-human credentials.",
 		Fields: append([]Field{
 			{Key: "site_id", Label: "Site ID", Kind: "text", Required: true, Help: "From your Pathfinder platform site."},
-			{Key: "token", Label: "Personal Access Token", Kind: "secretref", Required: true},
+			{Key: "token", Label: "Workload identity token file (or PAT)", Kind: "secretref", Required: true,
+				Help: "Recommended: path to the short-lived workload-identity token your platform writes (audience = site ID); re-read on every call, so no secret is provisioned. Fallback: a Personal Access Token."},
 			{Key: "api_url", Label: "API URL", Kind: "text", Help: "Default https://api.beyondtrust.io/site"},
 			{Key: "api_version", Label: "API version", Kind: "text", Default: "2026-04-28"},
 		}, common...),
 		Ref: []Field{
-			{Key: "path", Label: "Secret path", Kind: "text", Help: "e.g. prod/db/password (folder prod/db, secret password)"},
+			{Key: "kind", Label: "Secret type", Kind: "select", Options: []string{"static", "dynamic"}, Default: "static",
+				Help: "static: read a stored secret. dynamic: generate a short-lived credential (lease) on demand; the gateway reuses it until it expires and revokes it on shutdown."},
+			{Key: "path", Label: "Secret path", Kind: "text", Help: "e.g. prod/db/password (folder prod/db, secret password). For dynamic: folder/name of the dynamic secret."},
 		},
 	},
 	{

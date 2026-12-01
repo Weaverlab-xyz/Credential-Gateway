@@ -12,11 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/beyondtrust-se/ccgateway/internal/admin"
-	"github.com/beyondtrust-se/ccgateway/internal/app"
-	"github.com/beyondtrust-se/ccgateway/internal/audit"
-	_ "github.com/beyondtrust-se/ccgateway/internal/provider/passwordsafe"
-	_ "github.com/beyondtrust-se/ccgateway/internal/provider/workloadcreds"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/admin"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/app"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/passwordsafe"
+	_ "github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/workloadcreds"
 )
 
 type env struct {
@@ -24,7 +24,7 @@ type env struct {
 	client *http.Client
 	cfg    string
 	conns  string
-	vault  *httptest.Server
+	safe   *httptest.Server
 	psAuth chan string
 }
 
@@ -34,7 +34,7 @@ func setup(t *testing.T) *env {
 	t.Setenv("PS_PAT", "ps-pat-456")
 	t.Setenv("PS_KEY", "key")
 	e := &env{psAuth: make(chan string, 4)}
-	e.vault = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	e.safe = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/Auth/SignAppin"):
 			select {
@@ -54,7 +54,7 @@ func setup(t *testing.T) *env {
 			w.WriteHeader(404)
 		}
 	}))
-	t.Cleanup(e.vault.Close)
+	t.Cleanup(e.safe.Close)
 
 	dir := t.TempDir()
 	e.conns = filepath.Join(dir, "connectors")
@@ -143,7 +143,7 @@ func TestRejectsInlineSecrets(t *testing.T) {
 func TestEndToEndConfigAndHotReload(t *testing.T) {
 	e := setup(t)
 	e.login(t)
-	opts := map[string]any{"site_id": "s1", "api_url": e.vault.URL + "/site", "token_env": "WLC_PAT"}
+	opts := map[string]any{"site_id": "s1", "api_url": e.safe.URL + "/site", "token_env": "WLC_PAT"}
 
 	c, m := e.do("POST", "/api/test/provider", map[string]any{"type": "workloadcreds", "name": "w", "options": opts}, true)
 	if c != 200 || m["ok"] != true {
@@ -157,7 +157,7 @@ func TestEndToEndConfigAndHotReload(t *testing.T) {
 	opts["token_env"] = "WLC_PAT"
 
 	cfg := map[string]any{
-		"providers": []map[string]any{{"name": "wlc", "type": "workloadcreds", "site_id": "s1", "api_url": e.vault.URL + "/site", "token_env": "WLC_PAT"}},
+		"providers": []map[string]any{{"name": "wlc", "type": "workloadcreds", "site_id": "s1", "api_url": e.safe.URL + "/site", "token_env": "WLC_PAT"}},
 		"callers":   []map[string]any{{"name": "app", "cidrs": []string{"127.0.0.0/8"}}},
 	}
 	if c, m := e.do("PUT", "/api/config", cfg, true); c != 200 {
@@ -169,7 +169,7 @@ func TestEndToEndConfigAndHotReload(t *testing.T) {
 		t.Fatalf("config file wrong:\n%s", b)
 	}
 
-	// Hot reload: the new vault is usable immediately for a secret test.
+	// Hot reload: the new safe is usable immediately for a secret test.
 	c, m = e.do("POST", "/api/test/ref", map[string]any{"provider": "wlc", "ref": map[string]string{"path": "prod/tok"}}, true)
 	if c != 200 || m["ok"] != true || len(m["fields"].([]any)) != 1 {
 		t.Fatalf("test ref: %d %v", c, m)
@@ -198,7 +198,7 @@ func TestEndToEndConfigAndHotReload(t *testing.T) {
 		t.Fatalf("delete connector: %d", c)
 	}
 
-	// Config that references a missing vault is rejected and the old config survives.
+	// Config that references a missing safe is rejected and the old config survives.
 	bad := map[string]any{"providers": []any{}, "callers": cfg["callers"],
 		"ccp_accounts": []map[string]any{{"safe": "S", "object": "O", "provider": "nope", "callers": []string{"app"}}}}
 	if c, _ := e.do("PUT", "/api/config", bad, true); c != 400 {
@@ -213,7 +213,7 @@ func TestEndToEndConfigAndHotReload(t *testing.T) {
 func TestPasswordSafePATFactorSent(t *testing.T) {
 	e := setup(t)
 	e.login(t)
-	opts := map[string]any{"base_url": e.vault.URL, "api_key_env": "PS_KEY", "runas": "svc", "pat_env": "PS_PAT"}
+	opts := map[string]any{"base_url": e.safe.URL, "api_key_env": "PS_KEY", "runas": "svc", "pat_env": "PS_PAT"}
 	c, m := e.do("POST", "/api/test/provider", map[string]any{"type": "passwordsafe", "name": "ps", "options": opts}, true)
 	if c != 200 || m["ok"] != true {
 		t.Fatalf("ps test: %d %v", c, m)
@@ -221,5 +221,60 @@ func TestPasswordSafePATFactorSent(t *testing.T) {
 	got := <-e.psAuth
 	if got != "PS-Auth key=key; runas=svc; token=ps-pat-456;" {
 		t.Fatalf("PS-Auth header = %q", got)
+	}
+}
+
+func TestAuditEndpointsAndLogout(t *testing.T) {
+	t.Setenv("GW_ADMIN_TOKEN", "letmein")
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	auditPath := filepath.Join(dir, "audit.jsonl")
+	os.WriteFile(cfgPath, []byte("audit_file: "+filepath.ToSlash(auditPath)+"\nadmin:\n  listen: 127.0.0.1:0\n  insecure_http: true\n  token_env: GW_ADMIN_TOKEN\n"), 0o600)
+	al, err := audit.Open(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer al.Close()
+	a := &app.App{Path: cfgPath, Audit: al}
+	if err := a.Load(); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer((&admin.Server{App: a}).Routes())
+	defer srv.Close()
+	jar, _ := cookiejar.New(nil)
+	e := &env{srv: srv, client: &http.Client{Jar: jar}}
+
+	e.login(t) // writes an audit event
+	if c, m := e.do("POST", "/api/audit/verify", nil, true); c != 200 || m["ok"] != true {
+		t.Fatalf("verify: %d %v", c, m)
+	}
+	req, _ := http.NewRequest("GET", srv.URL+"/api/audit", nil)
+	resp, err := e.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []map[string]any
+	json.NewDecoder(resp.Body).Decode(&events)
+	resp.Body.Close()
+	if len(events) == 0 || events[0]["kind"] != "admin" {
+		t.Fatalf("audit list: %v", events)
+	}
+	raw, _ := json.Marshal(events)
+	if strings.Contains(string(raw), "letmein") {
+		t.Fatal("admin token leaked into the audit log")
+	}
+
+	// Tampering is reported by verify.
+	b, _ := os.ReadFile(auditPath)
+	os.WriteFile(auditPath, []byte(strings.Replace(string(b), `"outcome":"ok"`, `"outcome":"no"`, 1)), 0o600)
+	if _, m := e.do("POST", "/api/audit/verify", nil, true); m["ok"] != false {
+		t.Fatalf("tampered log should fail verification: %v", m)
+	}
+
+	if c, _ := e.do("POST", "/api/logout", nil, true); c != 200 {
+		t.Fatalf("logout %d", c)
+	}
+	if c, _ := e.do("GET", "/api/state", nil, false); c != 401 {
+		t.Fatalf("session should be gone after logout, got %d", c)
 	}
 }
