@@ -220,6 +220,8 @@ function connectorsView() {
     const name = h('input', { value: o.name, placeholder: 'e.g. billing-api', disabled: !!c });
     const host = h('input', { value: o.match.host || '', placeholder: 'api.example.com or host:port' });
     const pref = h('input', { value: o.match.path_prefix || '', placeholder: '/v1 (optional)' });
+    const meth = h('input', { value: (o.match.methods || []).join(', '), placeholder: 'any (or e.g. GET, HEAD)' });
+    const intl = h('input', { type: 'checkbox', style: 'width:auto' }); intl.checked = !!o.allow_internal_upstream;
     const provSel = h('select', {}, provNames().map(n => h('option', { value: n }, n))); provSel.value = o.provider;
     const drawRef = () => {
       const ts = typeSchema(provType(o.provider));
@@ -258,12 +260,16 @@ function connectorsView() {
     const gather = () => {
       o.name = name.value.trim(); o.match.host = host.value.trim().toLowerCase();
       if (pref.value) o.match.path_prefix = pref.value; else delete o.match.path_prefix;
+      { const m = meth.value.split(',').map(x => x.trim().toUpperCase()).filter(Boolean); if (m.length) o.match.methods = m; else delete o.match.methods; }
+      if (intl.checked) o.allow_internal_upstream = true; else delete o.allow_internal_upstream;
       if (plain.checked) { o.upstream_scheme = 'http'; o.allow_plaintext = true; } else { delete o.upstream_scheme; delete o.allow_plaintext; }
     };
     const copyBtn = h('button', { class: 'btn', 'data-ro-only': true, onclick: () => { gather(); showYAML(yamlOut, '/api/preview/connector', o); } }, 'Copy YAML');
     const save = h('button', { class: 'btn pri', 'data-write': true, onclick: async () => {
       o.name = name.value.trim(); o.match.host = host.value.trim().toLowerCase();
       if (pref.value) o.match.path_prefix = pref.value; else delete o.match.path_prefix;
+      { const m = meth.value.split(',').map(x => x.trim().toUpperCase()).filter(Boolean); if (m.length) o.match.methods = m; else delete o.match.methods; }
+      if (intl.checked) o.allow_internal_upstream = true; else delete o.allow_internal_upstream;
       if (plain.checked) { o.upstream_scheme = 'http'; o.allow_plaintext = true; } else { delete o.upstream_scheme; delete o.allow_plaintext; }
       try { await api('PUT', '/api/connectors/' + o.name, o); await load(); draw(); } catch (e) { flash(msg, false, e.message); }
     } }, 'Save');
@@ -275,12 +281,15 @@ function connectorsView() {
       h('label', {}, 'Name *'), name,
       h('label', {}, 'Destination host *', h('div', { class: 'help' }, 'Clients request this host through the gateway.')), host,
       h('label', {}, 'Path prefix'), pref,
+      h('label', {}, 'HTTP methods', h('div', { class: 'help' }, 'Leave empty for any. Two connectors on the same host and path can split by method, for example a read-only credential for GET and another for writes.')), meth,
       h('label', {}, 'Safe *'), provSel, refBox, testRef,
       h('label', {}, 'How to inject'), injSel, injBox,
       cacheBox(o, () => provByName(o.provider)),
+      limitsBox(o),
       h('label', {}, 'Allowed callers *', h('div', { class: 'help' }, 'Default deny: only the callers ticked here can use this connector.')),
       (S.callers || []).length ? checks : h('p', { class: 'warn' }, 'Define callers first (Callers tab).'),
       h('label', {}, h('span', {}, plain, ' Send to the destination over plain HTTP (not recommended)')),
+      h('label', {}, h('span', {}, intl, ' Allow this destination to be a loopback, link-local or cloud-metadata address (off unless you are sure)')),
       h('label', {}, 'How apps use it'), snip, msg, yamlOut, h('p'),
       h('div', { class: 'row' }, h('div'), copyBtn, save, h('button', { class: 'btn', onclick: draw }, 'Cancel'))));
   }

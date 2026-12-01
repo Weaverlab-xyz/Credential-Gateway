@@ -25,8 +25,11 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/identity"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/limits"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/reqid"
 )
 
 type Handler struct {
@@ -41,9 +44,12 @@ type Handler struct {
 	Transport http.RoundTripper
 	// Identity decides which callers a request belongs to. nil = built from Cfg.
 	Identity *identity.Matcher
+	// Limits holds the limiter of each connector that has limits, keyed by connector name.
+	Limits map[string]*limits.Limiter
 
-	once   sync.Once
-	shared *http.Transport
+	once     sync.Once
+	shared   *http.Transport // refuses internal upstream addresses
+	internal *http.Transport // for connectors with allow_internal_upstream
 
 	idOnce sync.Once
 	id     *identity.Matcher
@@ -69,21 +75,29 @@ func (h *Handler) callersOf(r *http.Request) []string {
 var hopHeaders = []string{"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
 	"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade"}
 
-func (h *Handler) transport() http.RoundTripper {
+func (h *Handler) transport(allowInternal bool) http.RoundTripper {
 	if h.Transport != nil {
 		return h.Transport
 	}
-	// One shared transport so upstream connections are pooled and reused.
+	// Shared transports so upstream connections are pooled and reused. They are separate because a
+	// pooled connection must never carry a request whose connector has a stricter address policy.
 	h.once.Do(func() {
-		h.shared = &http.Transport{
-			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-			Proxy:                 nil, // never chain through env proxies (would loop / leak creds)
-			TLSHandshakeTimeout:   10 * time.Second,
-			ResponseHeaderTimeout: 60 * time.Second,
-			IdleConnTimeout:       90 * time.Second,
-			MaxIdleConnsPerHost:   16,
+		mk := func(allow bool) *http.Transport {
+			return &http.Transport{
+				DialContext:           dialer(allow).DialContext,
+				TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+				Proxy:                 nil, // never chain through env proxies (would loop / leak creds)
+				TLSHandshakeTimeout:   10 * time.Second,
+				ResponseHeaderTimeout: 60 * time.Second,
+				IdleConnTimeout:       90 * time.Second,
+				MaxIdleConnsPerHost:   16,
+			}
 		}
+		h.shared, h.internal = mk(false), mk(true)
 	})
+	if allowInternal {
+		return h.internal
+	}
 	return h.shared
 }
 
@@ -104,9 +118,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // forward applies connector, caller and injection rules to an absolute-URI
 // request (from a plain proxy request or decrypted inside a CONNECT tunnel).
 func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
-	ev := audit.Event{Kind: "proxy", Ref: map[string]string{"host": r.URL.Host, "path": r.URL.Path, "method": r.Method}}
+	start := time.Now()
+	rid := reqid.ID(r)
+	traceparent, traceID := reqid.Trace(r.Header.Get("Traceparent"))
+	w.Header().Set(reqid.Header, rid)
+	ev := audit.Event{Kind: "proxy", RequestID: rid, TraceID: traceID, Ref: map[string]string{"host": r.URL.Host, "path": r.URL.Path, "method": r.Method}}
+	metrics.Default.AddGauge("ccgateway_inflight_requests", 1, "endpoint", "proxy")
+	defer func() {
+		metrics.Default.AddGauge("ccgateway_inflight_requests", -1, "endpoint", "proxy")
+		metrics.Default.Observe("ccgateway_request_duration_seconds", time.Since(start).Seconds(), "endpoint", "proxy", "connector", ev.Connector)
+	}()
 
-	c := h.Connectors.Find(r.URL.Host, r.URL)
+	c := h.Connectors.Find(r.URL.Host, r.Method, r.URL)
 	if c == nil {
 		ev.Outcome, ev.Detail = "denied", "no connector for host"
 		h.Audit.Log(ev)
@@ -122,6 +145,31 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Caller = caller
+
+	// Limits come after the caller is authorized (so a stranger cannot spend or probe them) and
+	// before the credential is fetched (so a refused request costs the Safe nothing).
+	if lim := h.Limits[c.Name]; lim != nil {
+		release, d := lim.Acquire(caller)
+		if !d.OK {
+			ev.Outcome, ev.Detail = "limited", "limit: "+d.Reason
+			h.Audit.Log(ev)
+			metrics.Default.Inc("ccgateway_limited_total", "endpoint", "proxy", "connector", c.Name, "reason", d.Reason)
+			w.Header().Set("Retry-After", strconv.Itoa(int(d.RetryAfter/time.Second)))
+			deny(w, http.StatusTooManyRequests, "too many requests for this destination; retry after the time in Retry-After")
+			return
+		}
+		defer release()
+	}
+	if max := c.Limits.MaxRequestBytes; max > 0 {
+		if r.ContentLength > max {
+			ev.Outcome, ev.Detail = "limited", "limit: request body too large"
+			h.Audit.Log(ev)
+			metrics.Default.Inc("ccgateway_limited_total", "endpoint", "proxy", "connector", c.Name, "reason", "body_size")
+			deny(w, http.StatusRequestEntityTooLarge, "request body is larger than this destination allows")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, max) // also stops a body that lies about its length
+	}
 
 	fields, err := h.read(r.Context(), c)
 	if err != nil {
@@ -146,21 +194,28 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	for _, hh := range hopHeaders {
 		out.Header.Del(hh)
 	}
+	out.Header.Set(reqid.Header, rid) // the destination's logs can be matched to ours
+	out.Header.Set("Traceparent", traceparent)
+	c.ShapeRequest(out) // header rules first: nothing configured there can override the credential
 	if err := c.Apply(out, fields); err != nil {
 		ev.Outcome, ev.Detail = "error", "inject: "+err.Error() // error names a field, never a value
 		h.Audit.Log(ev)
 		deny(w, http.StatusBadGateway, "credential injection failed")
 		return
 	}
+	secrets := connector.Secrets(fields) // to remove an echo of the credential from the response
 	for k := range fields {
 		fields[k] = ""
 	}
 
-	resp, err := h.transport().RoundTrip(out)
+	resp, err := h.transport(c.AllowInternalUpstream).RoundTrip(out)
 	if err != nil {
 		ev.Outcome, ev.Detail = "error", "upstream request failed"
 		if errors.Is(err, context.Canceled) {
 			ev.Detail = "client went away"
+		}
+		if errors.Is(err, errInternalUpstream) {
+			ev.Detail = "upstream address is internal; set allow_internal_upstream on the connector if that is intended"
 		}
 		h.Audit.Log(ev)
 		deny(w, http.StatusBadGateway, "upstream unreachable")
@@ -170,6 +225,8 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	for _, hh := range hopHeaders {
 		resp.Header.Del(hh)
 	}
+	metrics.Default.Inc("ccgateway_upstream_responses_total", "connector", c.Name, "class", strconv.Itoa(resp.StatusCode/100)+"xx")
+	echoed := c.ShapeResponse(resp.Header, secrets)
 	for k, vs := range resp.Header {
 		for _, v := range vs {
 			w.Header().Add(k, v)
@@ -178,6 +235,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode) // redirects are passed through, never followed
 	io.Copy(w, resp.Body)
 	ev.Outcome, ev.Detail = "ok", strings.TrimSpace(resp.Status)
+	if echoed {
+		ev.Detail += "; a response header carried the credential and was removed"
+	}
 	h.Audit.Log(ev)
 }
 
@@ -197,7 +257,9 @@ func kind(err error) string {
 
 func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 	hostport := r.Host
-	ev := audit.Event{Kind: "proxy", Ref: map[string]string{"host": hostport, "method": "CONNECT"}}
+	rid := reqid.ID(r)
+	w.Header().Set(reqid.Header, rid)
+	ev := audit.Event{Kind: "proxy", RequestID: rid, Ref: map[string]string{"host": hostport, "method": "CONNECT"}}
 	if h.CA == nil {
 		ev.Outcome, ev.Detail = "denied", "CONNECT without proxy.mitm"
 		h.Audit.Log(ev)

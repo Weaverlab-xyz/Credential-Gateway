@@ -33,6 +33,7 @@ type family struct {
 type Registry struct {
 	mu       sync.Mutex
 	families map[string]*family
+	hists    map[string]*histFamily
 }
 
 func New() *Registry { return &Registry{families: map[string]*family{}} }
@@ -184,6 +185,7 @@ func (r *Registry) Expose(w io.Writer) {
 			fmt.Fprintf(w, "%s%s %s\n", name, render(s.Labels), formatFloat(s.Value))
 		}
 	}
+	r.exposeHistograms(w)
 }
 
 func formatFloat(v float64) string {

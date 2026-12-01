@@ -164,6 +164,7 @@ Text and file values are only decrypted for the one exact secret you reference; 
 2. **Safe** and the **secret reference** (path, or system + account, or folder + title). Use **Test secret reference**; it confirms the secret exists and lists its *field names* (values are never shown).
 3. **How to inject**: Basic, Bearer, custom header, query parameter, or a header template (e.g. `Token {{.password}}`).
 4. **Allowed callers**: tick who may use it. Nobody is allowed by default.
+   Optional per connector: HTTP methods, header rules and an egress guard ([routing-and-safety.md](routing-and-safety.md)), and request limits ([limits.md](limits.md)).
 5. Save. The page shows the exact `curl` an application would use.
 
 Applications then use the gateway as an HTTP proxy for `http://api.example.com/...`. The gateway connects to the destination over HTTPS and adds the credential. Any credentials the application sent are removed, and redirects are not followed.

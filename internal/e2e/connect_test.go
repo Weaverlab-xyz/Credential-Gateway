@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/app"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
@@ -38,7 +39,48 @@ func newTunnelRig(t *testing.T, withCA bool, callerCIDR string) *tunnelRig {
 	return newTunnelRigFor(t, withCA, config.Caller{Name: "app", CIDRs: []string{callerCIDR}})
 }
 
-func newTunnelRigFor(t *testing.T, withCA bool, caller config.Caller) *tunnelRig {
+func newTunnelRigFor(t *testing.T, withCA bool, caller config.Caller, extraConnectorYAML ...string) *tunnelRig {
+	t.Helper()
+	return buildRig(t, rigOpts{withCA: withCA, caller: caller, files: func(host string) map[string]string {
+		return map[string]string{"key.yaml": "name: key\nmatch: {host: " + host + ", path_prefix: /key}\nprovider: wlc\nref: {path: prod/token}\ninject: {type: header, header: X-Api-Key}\ncallers: [app]\n" + strings.Join(extraConnectorYAML, "")}
+	}})
+}
+
+// newTunnelRigWith builds a rig whose connectors are the given (file name, YAML) pairs; the text
+// HOST in the YAML stands for the upstream's host:port.
+func newTunnelRigWith(t *testing.T, caller config.Caller, nameAndYAML ...string) *tunnelRig {
+	t.Helper()
+	return buildRig(t, rigOpts{caller: caller, files: func(host string) map[string]string {
+		m := map[string]string{}
+		for i := 0; i+1 < len(nameAndYAML); i += 2 {
+			m[nameAndYAML[i]] = strings.ReplaceAll(nameAndYAML[i+1], "HOST", host)
+		}
+		return m
+	}})
+}
+
+// newTunnelRigReal talks to a plain upstream at hostport through the gateway's real transport (with
+// its address policy), optionally letting the connector reach internal addresses.
+func newTunnelRigReal(t *testing.T, caller config.Caller, hostport string, allowInternal bool) *tunnelRig {
+	t.Helper()
+	return buildRig(t, rigOpts{caller: caller, realTransport: true, upstreamHost: hostport, files: func(host string) map[string]string {
+		y := "name: key\nmatch: {host: " + host + ", path_prefix: /key}\nprovider: wlc\nref: {path: prod/token}\ninject: {type: header, header: X-Api-Key}\nupstream_scheme: http\nallow_plaintext: true\ncallers: [app]\n"
+		if allowInternal {
+			y += "allow_internal_upstream: true\n"
+		}
+		return map[string]string{"key.yaml": y}
+	}})
+}
+
+type rigOpts struct {
+	withCA        bool
+	caller        config.Caller
+	files         func(upstreamHost string) map[string]string
+	realTransport bool   // use the gateway's own transport instead of one that trusts the test upstream
+	upstreamHost  string // connectors target this host:port instead of the rig's own upstream
+}
+
+func buildRig(t *testing.T, o rigOpts) *tunnelRig {
 	t.Helper()
 	v := mockSafe()
 	t.Cleanup(v.Close)
@@ -49,12 +91,21 @@ func newTunnelRigFor(t *testing.T, withCA bool, caller config.Caller) *tunnelRig
 	}))
 	t.Cleanup(r.upstream.Close)
 	r.host = strings.TrimPrefix(r.upstream.URL, "https://")
+	host := r.host
+	if o.upstreamHost != "" {
+		host = o.upstreamHost
+		r.host = host
+	}
 
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "key.yaml"), []byte("name: key\nmatch: {host: "+r.host+", path_prefix: /key}\nprovider: wlc\nref: {path: prod/token}\ninject: {type: header, header: X-Api-Key}\ncallers: [app]\n"), 0o600)
+	for name, y := range o.files(host) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(y), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	cfg := &config.Config{
-		Callers:   []config.Caller{caller},
+		Callers:   []config.Caller{o.caller},
 		Providers: []config.ProviderConfig{{Name: "wlc", Type: "workloadcreds"}},
 	}
 	if err := cfg.Validate(); err != nil {
@@ -72,8 +123,11 @@ func newTunnelRigFor(t *testing.T, withCA bool, caller config.Caller) *tunnelRig
 	}
 	al, _ := audit.Open("")
 
-	h := &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, Transport: r.upstream.Client().Transport}
-	if withCA {
+	h := &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, Limits: app.ConnectorLimits(conns, cfg.FleetSize)}
+	if !o.realTransport {
+		h.Transport = r.upstream.Client().Transport
+	}
+	if o.withCA {
 		certPEM, keyPEM, err := mitm.Generate([]string{"example.test"}, 30)
 		if err != nil {
 			t.Fatal(err)

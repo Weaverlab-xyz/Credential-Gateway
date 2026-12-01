@@ -1,5 +1,7 @@
 # Operating the gateway at scale
 
+Limits on what callers may ask of a destination (and of the gateway) are in [limits.md](limits.md).
+
 This guide covers what you need to run several gateway instances (Kubernetes replicas, or a pair behind a load balancer) without
 overloading the Safes, and to see what they are doing. Everything here is optional and off by default, and it works the same on a single
 host. For caching see [caching.md](caching.md); for installing as a service see [deployment.md](deployment.md).
@@ -74,7 +76,11 @@ ops:
 
 | Metric | Labels | Meaning |
 |---|---|---|
-| `ccgateway_requests_total` | `kind` (proxy, ccp), `outcome` (ok, denied, error, throttled), `connector` (proxy only) | requests handled |
+| `ccgateway_requests_total` | `kind` (proxy, ccp), `outcome` (ok, denied, error, throttled, limited), `connector` (proxy only), `caller` (the caller's configured name; empty when the request was refused before a caller was identified) | requests handled |
+| `ccgateway_request_duration_seconds` | `endpoint` (proxy, ccp), `connector` (proxy only) | histogram of time to serve a request |
+| `ccgateway_upstream_responses_total` | `connector`, `class` (2xx, 3xx, 4xx, 5xx) | responses from destinations |
+| `ccgateway_inflight_requests` | `endpoint` | requests being served right now |
+| `ccgateway_limited_total` | `endpoint`, `connector`, `reason` | requests refused by a gateway limit, see [limits.md](limits.md) |
 | `ccgateway_cache_events_total` | `event`: hit, miss, revalidated, refetched, refreshed_ahead, error | cache behavior (monotonic across config reloads) |
 | `ccgateway_cache_entries` | `safe` | values currently cached |
 | `ccgateway_safe_limiter_events_total` | `safe`, `event`: waited, throttled, upstream_429 | rate-limit protection |
@@ -83,7 +89,13 @@ ops:
 | `ccgateway_ready` | | 1 when ready for traffic |
 | `ccgateway_build_info` | `version`, `info` | build identity |
 
-Labels are limited to names you configured. They never contain a secret, a credential or a caller's identity.
+Labels are limited to names you configured: a connector, and a caller's configured name. They never contain a secret, a credential, a network address, a certificate or a token.
+
+### Request IDs and tracing
+
+Every request has an ID. The gateway uses the caller's `X-Request-Id` when it is a sane token (letters, digits and `._:-`, up to 128 characters) and makes one otherwise. The ID is returned to the caller in the `X-Request-Id` response header (refusals included, so a caller can quote it), sent to the destination in the same header, and written to the audit log as `request_id`.
+
+W3C trace context is carried through. A valid incoming `traceparent` keeps its trace ID and flags and gets a new span ID for the gateway's hop; `tracestate` passes through untouched. With none, a new trace starts, marked not sampled. The trace ID is in the audit log as `trace_id`. The gateway does not run a tracer or export spans.
 
 Useful alerts: sustained `ccgateway_safe_limiter_events_total{event="upstream_429"}` (the budget is too high or something else is using the
 registration), a rising `throttled` outcome (clients are being refused: raise the budget or the cache TTL), `ccgateway_config_loads_total{result="error"}`

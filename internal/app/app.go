@@ -16,6 +16,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/identity"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/limits"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
@@ -107,12 +108,34 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 		acctPol[ccp.AccountKey(a.Safe, a.Object)] = pol
 	}
 	ident := identity.NewMatcher(cfg, log.Printf)
+	connLimits := ConnectorLimits(conns, cfg.FleetSize)
+	ccpLimit := CCPLimit(cfg)
 	return &State{
 		Limiters: limiters,
 		Cfg:      cfg, Broker: br, Conns: conns,
-		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al, Policies: acctPol, Identity: ident}).Routes(),
-		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca, Policies: connPol, Identity: ident},
+		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al, Policies: acctPol, Identity: ident, CallerLimit: ccpLimit}).Routes(),
+		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca, Policies: connPol, Identity: ident, Limits: connLimits},
 	}, nil
+}
+
+// ConnectorLimits builds the limiter of every connector that has limits, keyed by connector name.
+func ConnectorLimits(conns *connector.Set, fleetSize int) map[string]*limits.Limiter {
+	out := map[string]*limits.Limiter{}
+	for _, c := range conns.All() {
+		lc := limits.Config{RPS: c.Limits.RPS, Burst: c.Limits.Burst, CallerRPS: c.Limits.CallerRPS, CallerBurst: c.Limits.CallerBurst, MaxConcurrent: c.Limits.MaxConcurrent}
+		if lc.Enabled() {
+			out[c.Name] = limits.New(lc, fleetSize)
+		}
+	}
+	return out
+}
+
+// CCPLimit builds the per-caller limiter of the CCP endpoint, or nil when none is configured.
+func CCPLimit(cfg *config.Config) *limits.Limiter {
+	if cfg.CCP.CallerRateLimitRPS <= 0 {
+		return nil
+	}
+	return limits.New(limits.Config{CallerRPS: cfg.CCP.CallerRateLimitRPS, CallerBurst: cfg.CCP.CallerRateLimitBurst}, cfg.FleetSize)
 }
 
 // Load reads the config file, builds, and installs the new state. On any error
@@ -240,7 +263,11 @@ func wrapSafe(p provider.Provider, pc config.ProviderConfig, fleetSize int) *saf
 // RegisterMetrics exposes the gateway's counters and gauges on r. They read the current state
 // at scrape time, so they stay correct across config reloads.
 func (a *App) RegisterMetrics(r *metrics.Registry) {
-	r.Describe("ccgateway_requests_total", "Requests handled by the proxy and CCP endpoint, by outcome.")
+	r.Describe("ccgateway_requests_total", "Requests handled by the proxy and CCP endpoint, by outcome, connector and caller name.")
+	r.Describe("ccgateway_upstream_responses_total", "Responses from destinations, by connector and status class (2xx, 4xx, 5xx).")
+	r.DescribeHistogram("ccgateway_request_duration_seconds", "Time to serve a request, from arrival to the last byte, by endpoint and connector.")
+	r.DescribeGauge("ccgateway_inflight_requests", "Requests being served right now, by endpoint.")
+	r.Describe("ccgateway_limited_total", "Requests refused by a gateway limit (not the Safe's), by endpoint, connector and reason: rate, caller_rate, concurrency, body_size.")
 	r.Describe("ccgateway_config_loads_total", "Configuration loads, by result.")
 	r.Describe("ccgateway_safe_limiter_events_total", "Rate-limit protection events per Safe: waited, throttled, upstream_429.")
 	r.Gauge("ccgateway_build_info", "Build information.", func() []metrics.Sample {

@@ -61,6 +61,10 @@ type rig struct {
 	log   string
 	seen  chan http.Header
 	host  string
+
+	cfg *config.Config
+	br  *broker.Broker
+	al  *audit.Logger
 }
 
 func setup(t *testing.T) *rig {
@@ -77,10 +81,10 @@ func setup(t *testing.T) *rig {
 	host := strings.TrimPrefix(up.URL, "http://")
 	rg.host = host
 	write := func(n, s string) { os.WriteFile(filepath.Join(dir, n), []byte(s), 0o600) }
-	write("basic.yaml", "name: basic\nmatch: {host: "+host+", path_prefix: /basic}\nprovider: ps\nref: {system: db01, account: svc-db}\ninject: {type: basic}\nupstream_scheme: http\nallow_plaintext: true\ncallers: [app]\n")
-	write("key.yaml", "name: key\nmatch: {host: "+host+", path_prefix: /key}\nprovider: wlc\nref: {path: prod/token}\ninject: {type: header, header: X-Api-Key}\nupstream_scheme: http\nallow_plaintext: true\ncallers: [app]\n")
-	write("qs.yaml", "name: qs\nmatch: {host: "+host+", path_prefix: /qs}\nprovider: ss\nref: {title: api, path: Apps}\ninject: {type: query, param: k}\nupstream_scheme: http\nallow_plaintext: true\ncallers: [app]\n")
-	write("other.yaml", "name: other\nmatch: {host: "+host+", path_prefix: /other}\nprovider: ps\nref: {system: db01, account: svc-db}\ninject: {type: bearer}\nupstream_scheme: http\nallow_plaintext: true\ncallers: [nobody-else]\n")
+	write("basic.yaml", "name: basic\nmatch: {host: "+host+", path_prefix: /basic}\nprovider: ps\nref: {system: db01, account: svc-db}\ninject: {type: basic}\nupstream_scheme: http\nallow_plaintext: true\nallow_internal_upstream: true\ncallers: [app]\n")
+	write("key.yaml", "name: key\nmatch: {host: "+host+", path_prefix: /key}\nprovider: wlc\nref: {path: prod/token}\ninject: {type: header, header: X-Api-Key}\nupstream_scheme: http\nallow_plaintext: true\nallow_internal_upstream: true\ncallers: [app]\n")
+	write("qs.yaml", "name: qs\nmatch: {host: "+host+", path_prefix: /qs}\nprovider: ss\nref: {title: api, path: Apps}\ninject: {type: query, param: k}\nupstream_scheme: http\nallow_plaintext: true\nallow_internal_upstream: true\ncallers: [app]\n")
+	write("other.yaml", "name: other\nmatch: {host: "+host+", path_prefix: /other}\nprovider: ps\nref: {system: db01, account: svc-db}\ninject: {type: bearer}\nupstream_scheme: http\nallow_plaintext: true\nallow_internal_upstream: true\ncallers: [nobody-else]\n")
 
 	cfg := &config.Config{
 		Callers: []config.Caller{{Name: "app", CIDRs: []string{"127.0.0.0/8"}}, {Name: "billing-app", CIDRs: []string{"127.0.0.0/8"}, AppID: "billing"}, {Name: "nobody-else", CIDRs: []string{"10.9.9.0/24"}}},
@@ -111,6 +115,7 @@ func setup(t *testing.T) *rig {
 	al, _ := audit.Open(rg.log)
 	t.Cleanup(func() { al.Close() })
 
+	rg.cfg, rg.br, rg.al = cfg, br, al
 	rg.ccp = httptest.NewServer((&ccp.Handler{Cfg: cfg, Broker: br, Audit: al}).Routes())
 	rg.proxy = httptest.NewServer(&proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al})
 	t.Cleanup(rg.ccp.Close)

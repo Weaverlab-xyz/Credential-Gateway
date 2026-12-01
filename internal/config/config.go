@@ -61,6 +61,10 @@ type CCPConfig struct {
 	// ProxyProtocol reads the PROXY protocol (v1/v2) header a TCP load balancer sends so the real
 	// client address is known. Accepted only from trusted_proxies.
 	ProxyProtocol bool `yaml:"proxy_protocol,omitempty"`
+	// CallerRateLimitRPS and CallerRateLimitBurst cap how fast any one caller may fetch credentials
+	// (requests per second for the whole fleet; each instance takes its share). 0 = no cap.
+	CallerRateLimitRPS   float64 `yaml:"caller_rate_limit_rps,omitempty"`
+	CallerRateLimitBurst int     `yaml:"caller_rate_limit_burst,omitempty"`
 }
 
 // AdminConfig configures the web console. Until OIDC/SSO lands, admins sign
@@ -223,6 +227,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("trusted_proxies: %w", err)
 		}
 		c.trustedNets = append(c.trustedNets, n)
+	}
+	if c.CCP.CallerRateLimitRPS < 0 || c.CCP.CallerRateLimitBurst < 0 {
+		return fmt.Errorf("ccp.caller_rate_limit_rps and caller_rate_limit_burst must not be negative")
 	}
 	if (c.CCP.ProxyProtocol || c.Proxy.ProxyProtocol) && len(c.trustedNets) == 0 {
 		return fmt.Errorf("proxy_protocol needs trusted_proxies: only your load balancer may supply the client address")
