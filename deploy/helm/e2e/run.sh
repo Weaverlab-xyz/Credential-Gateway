@@ -81,6 +81,7 @@ reads=$(stat | sed -E 's/.*"value_reads":([0-9]+).*/\1/')
 pass "61 requests -> $reads Safe read(s)"
 
 # 3. rolling restart with zero failed requests (load generator runs inside the cluster)
+kubectl -n $NS delete pod load --ignore-not-found --wait=true >/dev/null # a leftover from an earlier run would make the next line fail
 kubectl -n $NS run load --image=curlimages/curl:8.11.1 --image-pull-policy=IfNotPresent --restart=Never --command -- sh -c \
   "ok=0; bad=0; end=\$((\$(date +%s)+60)); while [ \$(date +%s) -lt \$end ]; do if curl -sf -o /dev/null -x $PROXY http://mocksafe:8080/echo; then ok=\$((ok+1)); else bad=\$((bad+1)); fi; sleep 0.05; done; echo ok=\$ok bad=\$bad"
 kubectl -n $NS wait --for=condition=Ready pod/load --timeout=60s
@@ -122,8 +123,15 @@ pass "scaled to 4 replicas"
 
 # 7. PDB and metrics
 kubectl -n $NS get pdb | grep -q credential-gateway || fail "PodDisruptionBudget missing"
-pod=$(kubectl -n $NS get pods -l "$SEL" -o jsonpath='{.items[0].status.podIP}')
-c curl -s "http://$pod:8081/metrics" | grep -q '^ccgateway_ready 1' || fail "metrics do not report ready"
+# Look at a pod that is not being deleted: after the rolling restart an old pod can still be
+# draining, and a draining pod correctly reports "not ready".
+ready=0
+for _ in $(seq 1 15); do
+  ip=$(kubectl -n $NS get pods -l "$SEL" --no-headers -o custom-columns=DEL:.metadata.deletionTimestamp,IP:.status.podIP | awk '$1=="<none>" && $2!="<none>" {print $2; exit}')
+  if [ -n "$ip" ] && c curl -s "http://$ip:8081/metrics" | grep -q '^ccgateway_ready 1'; then ready=1; break; fi
+  sleep 2
+done
+[ "$ready" = 1 ] || fail "metrics do not report ready"
 pass "PDB present, metrics report ready"
 
 helm test $REL -n $NS --timeout 120s
