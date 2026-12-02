@@ -123,8 +123,15 @@ pass "scaled to 4 replicas"
 
 # 7. PDB and metrics
 kubectl -n $NS get pdb | grep -q credential-gateway || fail "PodDisruptionBudget missing"
-pod=$(kubectl -n $NS get pods -l "$SEL" -o jsonpath='{.items[0].status.podIP}')
-c curl -s "http://$pod:8081/metrics" | grep -q '^ccgateway_ready 1' || fail "metrics do not report ready"
+# Look at a pod that is not being deleted: after the rolling restart an old pod can still be
+# draining, and a draining pod correctly reports "not ready".
+ready=0
+for _ in $(seq 1 15); do
+  ip=$(kubectl -n $NS get pods -l "$SEL" --no-headers -o custom-columns=DEL:.metadata.deletionTimestamp,IP:.status.podIP | awk '$1=="<none>" && $2!="<none>" {print $2; exit}')
+  if [ -n "$ip" ] && c curl -s "http://$ip:8081/metrics" | grep -q '^ccgateway_ready 1'; then ready=1; break; fi
+  sleep 2
+done
+[ "$ready" = 1 ] || fail "metrics do not report ready"
 pass "PDB present, metrics report ready"
 
 helm test $REL -n $NS --timeout 120s
