@@ -82,6 +82,9 @@ type Actor struct {
 	Issuer  string            `json:"issuer,omitempty"`  // the token issuer
 	Via     []string          `json:"via,omitempty"`     // what was checked: cidr, cert, token, jwt, app_id
 	Claims  map[string]string `json:"claims,omitempty"`  // only the claims the caller lists in audit_claims
+	// ActedBy lists who presented a delegation token for Subject (RFC 8693 act claim), outermost
+	// first: for example the MCP gateway that spoke for the agent named in Subject.
+	ActedBy []string `json:"acted_by,omitempty"`
 }
 
 // Result is a caller that matched a request, with the actor behind it. Inactive is set when the
@@ -226,6 +229,7 @@ func (m *Matcher) matches(c *config.Caller, p *presented, appID string) (Actor, 
 		}
 		a.Via = append(a.Via, "jwt")
 		a.Subject, a.Issuer = res.sub, c.JWT.Issuer
+		a.ActedBy = ActChain(res.claims)
 		for _, k := range c.AuditClaims {
 			if v, ok := res.claims[k].(string); ok && v != "" {
 				if a.Claims == nil {
