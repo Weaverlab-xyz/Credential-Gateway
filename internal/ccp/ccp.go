@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -334,17 +335,19 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, CodeUnavailable, "Credential unavailable: "+errKind(err))
 		return
 	}
+	content, ok := contentOf(acct, fields)
+	if !ok {
+		// Never answer 200 with an empty password: that looks like success and fails later, somewhere else.
+		ev.Outcome, ev.Detail = "error", "the secret has no field to return as Content (fields: "+fieldNames(fields)+")"
+		h.Audit.Log(ev)
+		fail(w, http.StatusBadGateway, CodeUnavailable, "Credential unavailable: the secret has no usable field. Its fields are "+fieldNames(fields)+"; set content_field on the CCP account to the one to return.")
+		return
+	}
 	ev.Outcome = "ok"
 	h.Audit.Log(ev)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	content := fields["password"]
-	if content == "" { // Secrets Safe text / file secrets
-		if content = fields["text"]; content == "" {
-			content = fields["content"]
-		}
-	}
 	resp := map[string]any{
 		"Content":  content,
 		"UserName": firstNonEmpty(fields["username"], acct.UserName),
@@ -360,6 +363,36 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 		resp["PolicyID"] = acct.PolicyID
 	}
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// contentOf picks the value returned as Content: the account's content_field if it sets one,
+// otherwise password, then text and content (Secrets Safe text and file secrets).
+func contentOf(acct *config.CCPAccount, fields map[string]string) (string, bool) {
+	if acct.ContentField != "" {
+		v := fields[acct.ContentField]
+		return v, v != ""
+	}
+	for _, k := range []string{"password", "text", "content"} {
+		if v := fields[k]; v != "" {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// fieldNames lists a secret's field names (never values), sorted, for an error message.
+func fieldNames(fields map[string]string) string {
+	names := make([]string, 0, len(fields))
+	for k, v := range fields {
+		if v != "" {
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return "none"
+	}
+	return strings.Join(names, ", ")
 }
 
 func firstNonEmpty(vals ...string) string {

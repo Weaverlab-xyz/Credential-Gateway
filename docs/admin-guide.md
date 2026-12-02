@@ -229,6 +229,8 @@ Every entry has a page in [`integrations/docs/`](../integrations/README.md) list
 
 ## 6. Callers and CCP accounts
 
+**Which field is returned.** The CCP response's `Content` is the secret's `password` field, or `text`, or `content` (Secrets Safe text and file secrets). A Workload Credentials secret can have any field names: set **Secret field to return as Content** on the account (`content_field`) to the one to return. If the secret has no usable field, the request fails with `CCGW002` and a message that lists the field names (never values), rather than returning an empty password.
+
 For applications written for a CCP API: besides `AppID`, `Safe`, `Folder` and `Object` they may send `UserName`, `Address`, `Database` and `PolicyID`, and `Reason` (recorded in the audit log). Declare the attributes an account has (`username`, `address`, `database`, `policy_id`, in the **CCP attributes** section of the account form): a request that supplies a filter the account does not declare is refused with `400` (never silently ignored, which could hand back the wrong credential), and a different value is treated as not found. `QueryFormat=Regexp` and other `Query` fields are still refused.
 
 **Callers & CCP**: add callers with source CIDRs, a client certificate (name, DNS name or URI), a shared token, an identity token (Kubernetes, cloud, CI) and/or AppID. *All* identifiers you set must match. See [caller-identity.md](caller-identity.md) for which to choose on-premises, in cloud VMs, in Kubernetes and in cloud containers, and for load balancers.

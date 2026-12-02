@@ -165,6 +165,10 @@ type CCPAccount struct {
 	Address  string `yaml:"address,omitempty"`
 	Database string `yaml:"database,omitempty"`
 	PolicyID string `yaml:"policy_id,omitempty"`
+	// ContentField names the secret's field to return as Content, for secrets whose fields are not
+	// called password, text or content (a Workload Credentials secret can have any field names).
+	// Empty: password, then text, then content.
+	ContentField string `yaml:"content_field,omitempty"`
 }
 
 func Load(path string) (*Config, error) {
@@ -244,7 +248,7 @@ func (c *Config) Validate() error {
 		if err := a.Approval.Validate("ccp account " + a.Safe + "/" + a.Object); err != nil {
 			return err
 		}
-		for k, v := range map[string]string{"username": a.UserName, "address": a.Address, "database": a.Database, "policy_id": a.PolicyID} {
+		for k, v := range map[string]string{"username": a.UserName, "address": a.Address, "database": a.Database, "policy_id": a.PolicyID, "content_field": a.ContentField} {
 			if len(v) > 256 || strings.ContainsAny(v, "\r\n\x00") {
 				return fmt.Errorf("ccp account %s/%s: %s is too long or has a control character", a.Safe, a.Object, k)
 			}

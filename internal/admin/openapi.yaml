@@ -590,6 +590,7 @@ components:
         address: {type: string}
         database: {type: string}
         policy_id: {type: string}
+        content_field: {type: string, description: "The secret's field to return as Content. Default: password, then text, then content."}
         cache: {$ref: "#/components/schemas/Cache"}
         approval: {$ref: "#/components/schemas/Approval"}
     Cache:
