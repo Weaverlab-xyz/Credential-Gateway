@@ -50,6 +50,11 @@ type Server struct {
 	sessMu   sync.Mutex
 	sessions map[string]session
 	fails    map[string][]time.Time
+
+	routes []RouteInfo // the management endpoints, for the OpenAPI document and its tests
+	verifierState
+	oauthMu sync.Mutex
+	oauthEP *oauthEndpoints
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -68,30 +73,40 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /auth/callback", s.oidcCallback)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.auth(s.logout))
-	mux.HandleFunc("GET /api/state", s.auth(s.state))
-	mux.HandleFunc("GET /api/integrations", s.auth(s.integrationsList))
-	mux.HandleFunc("GET /api/cache", s.auth(s.cacheStats))
-	mux.HandleFunc("POST /api/cache/clear", s.auth(s.cacheClear))
-	mux.HandleFunc("PUT /api/config", s.auth(s.writable(s.putConfig)))
-	mux.HandleFunc("PUT /api/connectors/{name}", s.auth(s.writable(s.putConnector)))
-	mux.HandleFunc("DELETE /api/connectors/{name}", s.auth(s.writable(s.deleteConnector)))
-	mux.HandleFunc("POST /api/preview", s.auth(s.previewSections))
-	mux.HandleFunc("POST /api/preview/connector", s.auth(s.previewConnector))
-	mux.HandleFunc("POST /api/test/provider", s.auth(s.testProvider))
-	mux.HandleFunc("POST /api/test/ref", s.auth(s.testRef))
-	mux.HandleFunc("POST /api/callers/{name}/revoke", s.auth(s.writable(s.revokeCaller)))
-	mux.HandleFunc("GET /api/approvals", s.auth(s.approvalsList))
-	mux.HandleFunc("POST /api/approvals/{id}/approve", s.auth(s.writable(s.approve)))
-	mux.HandleFunc("POST /api/approvals/{id}/deny", s.auth(s.writable(s.deny)))
-	mux.HandleFunc("DELETE /api/approvals/grants/{id}", s.auth(s.writable(s.revokeGrant)))
-	mux.HandleFunc("GET /api/audit", s.auth(s.auditList))
-	mux.HandleFunc("POST /api/audit/verify", s.auth(s.auditVerify))
+	s.routes = nil
+	// The management API: every endpoint takes a console session or an OAuth access token with the
+	// scope shown. The OpenAPI document at /api/openapi.json describes them and is checked against
+	// this list by a test.
+	s.api(mux, "GET /api/state", needRead, s.state)
+	s.api(mux, "GET /api/integrations", needRead, s.integrationsList)
+	s.api(mux, "GET /api/cache", needRead, s.cacheStats)
+	s.api(mux, "POST /api/cache/clear", needWrite, s.cacheClear)
+	s.api(mux, "PUT /api/config", needWrite, s.writable(s.putConfig))
+	s.api(mux, "PUT /api/connectors/{name}", needWrite, s.writable(s.putConnector))
+	s.api(mux, "DELETE /api/connectors/{name}", needWrite, s.writable(s.deleteConnector))
+	s.api(mux, "POST /api/preview", needRead, s.previewSections)
+	s.api(mux, "POST /api/preview/connector", needRead, s.previewConnector)
+	s.api(mux, "POST /api/test/provider", needWrite, s.testProvider)
+	s.api(mux, "POST /api/test/ref", needWrite, s.testRef)
+	s.api(mux, "POST /api/callers/{name}/revoke", needWrite, s.writable(s.revokeCaller))
+	s.api(mux, "GET /api/approvals", needRead, s.approvalsList)
+	s.api(mux, "POST /api/approvals/{id}/approve", needApprove, s.writable(s.approve))
+	s.api(mux, "POST /api/approvals/{id}/deny", needApprove, s.writable(s.deny))
+	s.api(mux, "DELETE /api/approvals/grants/{id}", needApprove, s.writable(s.revokeGrant))
+	s.api(mux, "GET /api/audit", needRead, s.auditList)
+	s.api(mux, "POST /api/audit/verify", needRead, s.auditVerify)
+	mux.HandleFunc("GET /api/openapi.json", s.openAPI)
+	mux.HandleFunc("GET /api/docs", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/apidocs/", http.StatusFound) })
 	return secureHeaders(mux)
 }
 
 func secureHeaders(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+		csp := "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+		if strings.HasPrefix(r.URL.Path, "/apidocs/") {
+			csp = "default-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'" // Swagger UI's CSS uses data: images
+		}
+		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
@@ -206,6 +221,9 @@ func (s *Server) startSession(w http.ResponseWriter, who string) {
 
 // who names the signed-in admin for audit records, falling back to the client address.
 func (s *Server) who(r *http.Request) string {
+	if p, ok := principalOf(r); ok {
+		return p.who
+	}
 	if c, err := r.Cookie("ccgw_session"); err == nil {
 		s.sessMu.Lock()
 		defer s.sessMu.Unlock()

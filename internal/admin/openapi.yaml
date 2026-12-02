@@ -1,0 +1,688 @@
+openapi: 3.0.3
+info:
+  title: Credential Gateway management API
+  description: |
+    Everything the web console does, as an API. Authenticate with an **OAuth 2.0 access token** (a signed JWT from your
+    authorization server, sent as `Authorization: Bearer <token>`); what it may do depends on its scopes:
+
+    | Scope | Allows |
+    |---|---|
+    | read | every GET, plus the preview and audit-verify calls, which change nothing |
+    | write | configuration changes, test calls, cache clearing and revoking a caller's secrets (also allows read) |
+    | approve | approving, denying and revoking human approvals |
+
+    The signed-in console administrator's session cookie also works, with the `X-Requested-With: ccgw` header on changes.
+    The gateway never stores secrets: Safe credentials are references (an environment variable name or a file path), and a
+    request that carries a literal secret is refused.
+
+    In read-only mode (for example the Kubernetes chart) every change returns 403; reads, tests and previews still work.
+    Changes are made to `config.yaml` and the connectors folder and applied at once.
+  version: "1"
+servers:
+  - url: /
+tags:
+  - name: Configuration
+  - name: Connectors
+  - name: Callers
+  - name: Approvals
+  - name: Audit
+  - name: Cache
+  - name: Catalog
+  - name: Testing
+  - name: CCP endpoint
+paths:
+  /api/state:
+    get:
+      tags: [Configuration]
+      operationId: getState
+      summary: Current configuration and status
+      description: The Safes, callers, CCP accounts and connectors, the listeners, the schema the console builds its forms from, and the identity of the caller.
+      security: [{oauth2: [read]}, {cookieAuth: []}]
+      responses:
+        "200":
+          description: The gateway's state.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/State"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/config:
+    put:
+      tags: [Configuration]
+      operationId: putConfig
+      summary: Replace the Safes, callers and CCP accounts
+      description: |
+        Replaces the three sections of `config.yaml` that the API manages; comments and every other setting in the file are kept.
+        The new configuration is validated, saved (the previous file is kept as `config.yaml.bak`) and applied without a restart.
+        A literal secret in a Safe is refused.
+      security: [{oauth2: [write]}, {cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ConfigSections"}
+      responses:
+        "200":
+          description: Saved and applied.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Ok"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/connectors/{name}:
+    parameters:
+      - {name: name, in: path, required: true, description: "Lowercase letters, digits, - and _.", schema: {type: string, pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"}}
+    put:
+      tags: [Connectors]
+      operationId: putConnector
+      summary: Create or replace a connector
+      description: Writes the connector's file in the connectors folder, validates it with the rest of the configuration and applies it. The `name` in the body is ignored in favour of the one in the path.
+      security: [{oauth2: [write]}, {cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Connector"}
+      responses:
+        "200":
+          description: Saved and applied.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Ok"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+    delete:
+      tags: [Connectors]
+      operationId: deleteConnector
+      summary: Delete a connector
+      security: [{oauth2: [write]}, {cookieAuth: []}]
+      responses:
+        "200":
+          description: Deleted and applied.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Ok"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/preview:
+    post:
+      tags: [Configuration]
+      operationId: previewConfig
+      summary: Render Safes, callers and CCP accounts as YAML without saving
+      description: Applies the rules of a save (valid structure, no literal secrets) and returns the YAML to put in `config.yaml`. Writes nothing, so it also works in read-only mode.
+      security: [{oauth2: [read]}, {cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ConfigSections"}
+      responses:
+        "200":
+          description: The YAML.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Preview"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/preview/connector:
+    post:
+      tags: [Connectors]
+      operationId: previewConnector
+      summary: Render a connector as YAML without saving
+      description: Validates the connector and returns its file. Writes nothing.
+      security: [{oauth2: [read]}, {cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Connector"}
+      responses:
+        "200":
+          description: The YAML and the file it would be saved to.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Preview"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/callers/{name}/revoke:
+    post:
+      tags: [Callers]
+      operationId: revokeCaller
+      summary: Take back the secrets a caller may hold
+      description: |
+        Drops the cached value of every secret the caller may use and revokes the dynamic-secret leases among them. The cache and
+        leases are shared, so other callers of the same secrets get a fresh value on their next request. Leases a destination
+        cannot revoke expire on their own.
+      security: [{oauth2: [write]}, {cookieAuth: []}]
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  caller: {type: string}
+                  secrets_revoked: {type: integer, description: How many secrets had a cached value.}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/approvals:
+    get:
+      tags: [Approvals]
+      operationId: listApprovals
+      summary: Requests waiting for approval and approvals in force
+      security: [{oauth2: [read]}, {cookieAuth: []}]
+      responses:
+        "200":
+          description: Pending requests and active grants.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pending: {type: array, items: {$ref: "#/components/schemas/PendingApproval"}}
+                  grants: {type: array, items: {$ref: "#/components/schemas/Grant"}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/approvals/{id}/approve:
+    post:
+      tags: [Approvals]
+      operationId: approveRequest
+      summary: Approve a waiting request
+      description: Grants it for up to the connector's or account's `grant_ttl`. The grant is specific to the caller, the verified actor and the target.
+      security: [{oauth2: [approve]}, {cookieAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, pattern: "^[0-9a-f]{12}$"}}
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                minutes: {type: integer, minimum: 0, description: "How long the approval lasts. 0 or absent means the longest the policy allows."}
+      responses:
+        "200":
+          description: The grant.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Grant"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/approvals/{id}/deny:
+    post:
+      tags: [Approvals]
+      operationId: denyRequest
+      summary: Deny a waiting request
+      security: [{oauth2: [approve]}, {cookieAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, pattern: "^[0-9a-f]{12}$"}}
+      responses:
+        "200":
+          description: Denied.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  denied: {type: string}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/approvals/grants/{id}:
+    delete:
+      tags: [Approvals]
+      operationId: revokeGrant
+      summary: Revoke an approval before it expires
+      security: [{oauth2: [approve]}, {cookieAuth: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, pattern: "^[0-9a-f]{12}$"}}
+      responses:
+        "200":
+          description: Revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revoked: {type: string}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/audit:
+    get:
+      tags: [Audit]
+      operationId: listAudit
+      summary: The most recent audit entries
+      description: Up to the last 300 entries of the audit file, newest first. Empty when no audit file is configured.
+      security: [{oauth2: [read]}, {cookieAuth: []}]
+      responses:
+        "200":
+          description: Audit entries.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/AuditEvent"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/audit/verify:
+    post:
+      tags: [Audit]
+      operationId: verifyAudit
+      summary: Check the audit file's hash chain
+      security: [{oauth2: [read]}, {cookieAuth: []}]
+      responses:
+        "200":
+          description: The result.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  records: {type: integer}
+                  error: {type: string}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/cache:
+    get:
+      tags: [Cache]
+      operationId: getCache
+      summary: Cache counters, entries and effective policies
+      description: "Value-free: names, ages and policies, never a secret."
+      security: [{oauth2: [read]}, {cookieAuth: []}]
+      responses:
+        "200":
+          description: Cache statistics.
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: true}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/cache/clear:
+    post:
+      tags: [Cache]
+      operationId: clearCache
+      summary: Drop cached values
+      description: Every Safe's, or just one's. Dynamic-secret leases are revoked.
+      security: [{oauth2: [write]}, {cookieAuth: []}]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                Safe: {type: string, description: "A Safe name. Empty or absent clears every Safe."}
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cleared: {type: integer}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/integrations:
+    get:
+      tags: [Catalog]
+      operationId: listIntegrations
+      summary: The integrations catalog
+      security: [{oauth2: [read]}, {cookieAuth: []}]
+      responses:
+        "200":
+          description: Catalog entries.
+          content:
+            application/json:
+              schema: {type: array, items: {type: object, additionalProperties: true}}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/test/provider:
+    post:
+      tags: [Testing]
+      operationId: testProvider
+      summary: Test a connection to a Safe
+      description: Builds the Safe from the settings given and calls its session or health check. The answer is in the body (`ok`), not the status. A literal secret in the options is refused.
+      security: [{oauth2: [write]}, {cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [Type, Name]
+              properties:
+                Type: {type: string, enum: [workloadcreds, passwordsafe, secretssafe]}
+                Name: {type: string}
+                Options: {type: object, additionalProperties: true, description: "The Safe's settings; credentials as *_env or *_file references."}
+      responses:
+        "200":
+          description: The result.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TestResult"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/test/ref:
+    post:
+      tags: [Testing]
+      operationId: testSecretReference
+      summary: Test a secret reference
+      description: Reads the secret through a saved Safe and reports only the names of its fields, never a value. Password Safe checks the account out and back in.
+      security: [{oauth2: [write]}, {cookieAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [Provider, Ref]
+              properties:
+                Provider: {type: string, description: A saved Safe's name.}
+                Ref: {type: object, additionalProperties: {type: string}}
+      responses:
+        "200":
+          description: The result.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TestResult"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /AIMWebService/api/Accounts:
+    servers:
+      - url: "https://{ccpHost}"
+        description: The gateway's CCP endpoint (a separate listener, `ccp.listen`; it is not on the management port).
+        variables:
+          ccpHost: {default: "gateway.example.com:8443"}
+    get:
+      tags: [CCP endpoint]
+      operationId: getAccount
+      summary: Fetch a credential (CCP-compatible)
+      description: |
+        The call applications written for a CCP-style API already make. The caller is identified by what the request presents
+        (a network range, a client certificate, a shared token or an identity token as a Bearer token) together with `AppID`;
+        it must be allowed the account. An unknown account and a caller who may not use it get the same 403.
+        Look the account up with `Safe` and `Object` (and `Folder`), or with `Query=Safe=..;Object=..`.
+      security: []
+      parameters:
+        - {name: AppID, in: query, required: true, schema: {type: string}, description: "A label the application sends; never enough on its own."}
+        - {name: Safe, in: query, schema: {type: string}}
+        - {name: Object, in: query, schema: {type: string}}
+        - {name: Folder, in: query, schema: {type: string, default: Root}, description: "Accepted for compatibility; accounts are identified by Safe and Object."}
+        - {name: Query, in: query, schema: {type: string}, description: "Safe=..;Folder=..;Object=..;UserName=..;Address=..;Database=..;PolicyID=.."}
+        - {name: QueryFormat, in: query, schema: {type: string, enum: [Exact]}}
+        - {name: UserName, in: query, schema: {type: string}, description: "A filter: it must match what the account declares."}
+        - {name: Address, in: query, schema: {type: string}}
+        - {name: Database, in: query, schema: {type: string}}
+        - {name: PolicyID, in: query, schema: {type: string}}
+        - {name: Reason, in: query, schema: {type: string}, description: "What the client wants it for. Recorded in the audit log as stated, unchecked."}
+        - {name: Authorization, in: header, schema: {type: string}, description: "Bearer <shared token or identity token>, for callers that use one."}
+      responses:
+        "200":
+          description: "The credential. Never cache it longer than necessary (`Cache-Control: no-store`)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  Content: {type: string, description: The password or secret value.}
+                  UserName: {type: string}
+                  Address: {type: string}
+                  Database: {type: string}
+                  PolicyID: {type: string}
+                  Name: {type: string}
+                  Safe: {type: string}
+                  Folder: {type: string}
+        "400": {description: "Malformed or unsupported query (CCGW003).", content: {application/json: {schema: {$ref: "#/components/schemas/CCPError"}}}}
+        "403": {description: "Unknown account, caller not allowed, or a person must approve first (CCGW001, CCGW006).", content: {application/json: {schema: {$ref: "#/components/schemas/CCPError"}}}}
+        "429": {description: "This caller is asking too fast (CCGW005); see Retry-After.", content: {application/json: {schema: {$ref: "#/components/schemas/CCPError"}}}}
+        "502": {description: "The Safe could not provide the credential (CCGW002).", content: {application/json: {schema: {$ref: "#/components/schemas/CCPError"}}}}
+        "503": {description: "The Safe is rate limiting this gateway; see Retry-After.", content: {application/json: {schema: {$ref: "#/components/schemas/CCPError"}}}}
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: ccgw_session
+      description: "The console's session cookie (sign in through the console). Changes also need the header `X-Requested-With: ccgw`."
+  responses:
+    Unauthorized:
+      description: No valid credentials. Bearer tokens that are invalid, expired or meant for another API get `WWW-Authenticate` with `error="invalid_token"`.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Forbidden:
+      description: The token lacks the required scope (`WWW-Authenticate` names it), or the gateway is in read-only mode and this changes configuration.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    BadRequest:
+      description: The request was refused; `error` says why (for example a literal secret, an invalid name, or a configuration that does not validate).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NotFound:
+      description: Nothing by that name.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: {type: string}
+    CCPError:
+      type: object
+      properties:
+        ErrorCode: {type: string, example: CCGW001}
+        ErrorMsg: {type: string}
+    Ok:
+      type: object
+      properties:
+        ok: {type: boolean}
+    Preview:
+      type: object
+      properties:
+        yaml: {type: string}
+        file: {type: string}
+    TestResult:
+      type: object
+      properties:
+        ok: {type: boolean}
+        error: {type: string}
+        fields: {type: array, items: {type: string}, description: Names of the secret's fields; never values.}
+    ConfigSections:
+      type: object
+      properties:
+        providers: {type: array, items: {$ref: "#/components/schemas/Safe"}}
+        callers: {type: array, items: {$ref: "#/components/schemas/Caller"}}
+        ccp_accounts: {type: array, items: {$ref: "#/components/schemas/CCPAccount"}}
+    State:
+      type: object
+      properties:
+        providers: {type: array, items: {$ref: "#/components/schemas/Safe"}}
+        callers: {type: array, items: {$ref: "#/components/schemas/Caller"}}
+        ccp_accounts: {type: array, items: {$ref: "#/components/schemas/CCPAccount"}}
+        connectors: {type: array, items: {$ref: "#/components/schemas/Connector"}}
+        me: {type: string, description: Who is calling.}
+        read_only: {type: boolean}
+        version: {type: string}
+        platform: {type: string}
+        listeners: {type: object, additionalProperties: {type: string}}
+        schema: {type: array, items: {type: object, additionalProperties: true}, description: What the console builds the Safe forms from.}
+        audit_enabled: {type: boolean}
+    Safe:
+      type: object
+      required: [name, type]
+      description: |
+        A Safe (Password Safe, Secrets Safe or Workload Credentials). Besides these, each type takes its own settings
+        (see `schema` in the state). Credentials are never values: use `api_key_env` or `api_key_file`, `token_env` or
+        `token_file`, and so on.
+      properties:
+        name: {type: string, pattern: "^[a-z0-9][a-z0-9_-]*$"}
+        type: {type: string, enum: [workloadcreds, passwordsafe, secretssafe]}
+        cache_ttl: {type: string, example: 5m}
+        cache_refresh_ahead: {type: string, example: 30s}
+        cache_conditional: {type: boolean}
+        rate_limit_rps: {type: number, minimum: 0}
+        rate_limit_burst: {type: integer, minimum: 0}
+      additionalProperties: true
+    Caller:
+      type: object
+      required: [name]
+      description: An application. Every identifier set on it must match a request (AND).
+      properties:
+        name: {type: string}
+        cidrs: {type: array, items: {type: string}, example: ["10.0.0.0/8"]}
+        app_id: {type: string}
+        cert_cn: {type: string}
+        cert_dns: {type: array, items: {type: string}}
+        cert_uri: {type: array, items: {type: string}}
+        cert_uri_prefix: {type: array, items: {type: string}, description: "Each must end in a slash."}
+        token_env: {type: string, description: "The NAME of an environment variable holding a shared token, never the token."}
+        token_file: {type: string}
+        jwt:
+          type: object
+          required: [issuer, audience]
+          properties:
+            issuer: {type: string}
+            audience: {type: string}
+            jwks_url: {type: string}
+            jwks_file: {type: string}
+            ca_file: {type: string}
+            subject: {type: array, items: {type: string}}
+            subject_prefix: {type: array, items: {type: string}}
+            claims: {type: object, additionalProperties: {type: string}}
+        audit_claims: {type: array, items: {type: string}, description: Verified token claims to record in the audit log.}
+        disabled: {type: boolean, description: The kill switch.}
+        not_before: {type: string, format: date-time}
+        expires: {type: string, format: date-time}
+    CCPAccount:
+      type: object
+      required: [safe, object, provider]
+      properties:
+        safe: {type: string}
+        object: {type: string}
+        provider: {type: string, description: The name of a Safe.}
+        ref: {type: object, additionalProperties: {type: string}}
+        callers: {type: array, items: {type: string}}
+        username: {type: string}
+        address: {type: string}
+        database: {type: string}
+        policy_id: {type: string}
+        cache: {$ref: "#/components/schemas/Cache"}
+        approval: {$ref: "#/components/schemas/Approval"}
+    Cache:
+      type: object
+      properties:
+        ttl: {type: string}
+        refresh_ahead: {type: string}
+        conditional: {type: boolean}
+    Approval:
+      type: object
+      properties:
+        required: {type: boolean}
+        grant_ttl: {type: string, example: 15m}
+        uses: {type: integer, minimum: 0}
+    Connector:
+      type: object
+      required: [match, provider, inject]
+      properties:
+        name: {type: string}
+        match:
+          type: object
+          required: [host]
+          properties:
+            host: {type: string}
+            path_prefix: {type: string}
+            methods: {type: array, items: {type: string, enum: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS]}}
+        provider: {type: string}
+        ref: {type: object, additionalProperties: {type: string}}
+        inject:
+          type: object
+          required: [type]
+          properties:
+            type: {type: string, enum: [basic, bearer, header, query, template, oauth2_client_credentials, aws_sigv4]}
+          additionalProperties: true
+        callers: {type: array, items: {type: string}}
+        upstream_scheme: {type: string, enum: [http, https]}
+        allow_plaintext: {type: boolean}
+        allow_internal_upstream: {type: boolean}
+        cache: {$ref: "#/components/schemas/Cache"}
+        approval: {$ref: "#/components/schemas/Approval"}
+        limits:
+          type: object
+          properties:
+            rps: {type: number}
+            burst: {type: integer}
+            caller_rps: {type: number}
+            caller_burst: {type: integer}
+            actor_rps: {type: number}
+            actor_burst: {type: integer}
+            max_concurrent: {type: integer}
+            max_request_bytes: {type: integer}
+        request_headers:
+          type: object
+          properties:
+            set: {type: object, additionalProperties: {type: string}}
+            remove: {type: array, items: {type: string}}
+        strip_response_headers: {type: array, items: {type: string}}
+        scrub_response_body: {type: boolean}
+        scrub_max_bytes: {type: integer}
+    PendingApproval:
+      type: object
+      properties:
+        id: {type: string}
+        info: {$ref: "#/components/schemas/ApprovalInfo"}
+        created: {type: string, format: date-time}
+        max_grant: {type: string}
+    Grant:
+      type: object
+      properties:
+        id: {type: string}
+        info: {$ref: "#/components/schemas/ApprovalInfo"}
+        approver: {type: string}
+        expires: {type: string, format: date-time}
+        uses_left: {type: integer}
+    ApprovalInfo:
+      type: object
+      properties:
+        caller: {type: string}
+        subject: {type: string, description: The verified actor, when there is one.}
+        target: {type: string, example: "connector:prod-payments"}
+        reason: {type: string, description: What the client said, unchecked.}
+    AuditEvent:
+      type: object
+      properties:
+        ts: {type: string, format: date-time}
+        kind: {type: string, description: "ccp, proxy, admin, approval, revoke, startup"}
+        outcome: {type: string}
+        caller: {type: string}
+        provider: {type: string}
+        connector: {type: string}
+        detail: {type: string}
+        request_id: {type: string}
+        trace_id: {type: string}
+        actor: {type: object, additionalProperties: true}
+        asserted: {type: object, additionalProperties: {type: string}}
+        ref: {type: object, additionalProperties: {type: string}}
+        prev: {type: string}
+        hash: {type: string}

@@ -57,6 +57,12 @@ gateway:
     tokenSecret:
       name: ""            # Secret holding the console token
       key: token
+    # OAuth 2.0 access to the management API (docs/management-api.md). The console is read-only in
+    # Kubernetes, so a token can read, test and preview but not change anything. No client secret here.
+    api: {}
+    #   issuer: https://login.example.com
+    #   audience: ccgateway-api
+    #   scope_read: ccgateway.read
 
 # --- What the gateway serves (the same objects as config.yaml). Credentials are never put here:
 # --- reference a file (api_key_file, token_file, ...) from secretMounts / workloadIdentity below.

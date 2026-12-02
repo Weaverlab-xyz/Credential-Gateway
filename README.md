@@ -41,7 +41,7 @@ A catalog of ready-made integrations, like a marketplace: GitHub, GitLab, Slack,
 An embedded admin console (no extra install) configures safes, connectors, callers and CCP accounts, with
 **Test connection** / **Test secret reference** buttons, an audit viewer and hot reload. It never stores or accepts
 secret values: safe credentials (Pathfinder PATs, API keys) are entered as environment-variable or file references.
-See [docs/admin-guide.md](docs/admin-guide.md).
+See [docs/admin-guide.md](docs/admin-guide.md). Everything the console does is also an API with a Swagger UI and OAuth 2.0 access tokens: see [docs/management-api.md](docs/management-api.md).
 
 ## Platforms
 

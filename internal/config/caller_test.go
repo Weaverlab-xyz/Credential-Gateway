@@ -134,3 +134,48 @@ func TestCCPAccountAttributesAreChecked(t *testing.T) {
 		t.Fatal("a control character in an attribute must be refused")
 	}
 }
+
+func TestAdminAPISettingsAreValidated(t *testing.T) {
+	admin := func(a AdminAPIConfig) Config {
+		return Config{Admin: AdminConfig{Listen: "127.0.0.1:9443", Insecure: true, API: a}}
+	}
+	good := AdminAPIConfig{Issuer: "https://login.example.com", Audience: "ccgateway-api"}
+	if err := (func() error { c := admin(good); return c.Validate() })(); err != nil {
+		t.Fatalf("API-only access (no console token) is allowed: %v", err)
+	}
+	r, w, a := good.Scopes()
+	if r != "ccgateway.read" || w != "ccgateway.write" || a != "ccgateway.approve" {
+		t.Fatalf("defaults: %s %s %s", r, w, a)
+	}
+	for name, tc := range map[string]struct {
+		mut  func(*AdminAPIConfig)
+		want string
+	}{
+		"no audience":      {func(a *AdminAPIConfig) { a.Audience = "" }, "issuer and audience"},
+		"http issuer":      {func(a *AdminAPIConfig) { a.Issuer = "http://login.example.com" }, "https"},
+		"both key sources": {func(a *AdminAPIConfig) { a.JWKSURL = "https://x.example/k"; a.JWKSFile = "/k" }, "not both"},
+		"http token url":   {func(a *AdminAPIConfig) { a.TokenURL = "http://x.example/t" }, "https"},
+		"space in a scope": {func(a *AdminAPIConfig) { a.ScopeRead = "read it" }, "spaces"},
+		"same scope twice": {func(a *AdminAPIConfig) { a.ScopeRead, a.ScopeWrite = "x", "x" }, "different"},
+	} {
+		a := good
+		tc.mut(&a)
+		c := admin(a)
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: %v should mention %q", name, err, tc.want)
+		}
+	}
+	if err := (func() error {
+		c := Config{Admin: AdminConfig{API: good}}
+		return c.Validate()
+	})(); err == nil || !strings.Contains(err.Error(), "admin.listen") {
+		t.Fatalf("the API is served by the admin listener: %v", err)
+	}
+	if err := (func() error {
+		c := admin(AdminAPIConfig{Audience: "x"})
+		c.Admin.TokenEnv = "GW_TOKEN"
+		return c.Validate()
+	})(); err == nil || !strings.Contains(err.Error(), "no issuer") {
+		t.Fatalf("settings without an issuer: %v", err)
+	}
+}

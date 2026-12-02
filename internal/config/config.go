@@ -92,6 +92,8 @@ type AdminConfig struct {
 	// OIDC enables SSO (authorization code + PKCE, public client: no client secret).
 	// The admin token above may stay configured as a break-glass fallback.
 	OIDC OIDCConfig `yaml:"oidc"`
+	// API lets automation call the management API with OAuth 2.0 access tokens (see docs/management-api.md).
+	API AdminAPIConfig `yaml:"api"`
 }
 
 type OIDCConfig struct {
@@ -276,9 +278,15 @@ func (c *Config) Validate() error {
 	if m := c.Proxy.MITM; m.Enabled() && (m.CACert == "" || m.CAKey == "") {
 		return fmt.Errorf("proxy.mitm needs both ca_cert and ca_key")
 	}
+	if c.Admin.API.Enabled() && c.Admin.Listen == "" {
+		return fmt.Errorf("admin.api needs admin.listen: the API is served by the admin listener")
+	}
 	if c.Admin.Listen != "" {
-		if c.Admin.TokenEnv == "" && c.Admin.TokenFile == "" && !c.Admin.OIDC.Enabled() {
-			return fmt.Errorf("admin.listen requires admin.token_env / admin.token_file and/or admin.oidc")
+		if c.Admin.TokenEnv == "" && c.Admin.TokenFile == "" && !c.Admin.OIDC.Enabled() && !c.Admin.API.Enabled() {
+			return fmt.Errorf("admin.listen requires admin.token_env / admin.token_file, admin.oidc and/or admin.api")
+		}
+		if err := c.Admin.API.validate(); err != nil {
+			return err
 		}
 		if err := c.Admin.OIDC.validate(c.Admin.Insecure); err != nil {
 			return err

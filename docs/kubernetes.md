@@ -77,6 +77,10 @@ Autoscaling (`autoscaling.enabled`) scales up quickly and down slowly. Because r
 - Probes: startup and liveness on `/healthz`, readiness on `/readyz`, all on the ops port (`8081`).
 - A throttled Safe produces `503` plus `Retry-After` to clients (audit outcome `throttled`) rather than a retry storm.
 
+## Management API
+
+The console is read-only in Kubernetes, and so is the API: with `gateway.admin.api` set (an OAuth issuer and audience) automation can read, test and preview with an access token, but changes are made in your values or ConfigMap. See [management-api.md](management-api.md).
+
 ## Network and observability
 
 - `networkPolicy.enabled` denies ingress unless you list `allowFrom`; the ops port is open only to `allowMetricsFrom`. The ops port is never on the caller-facing Service.

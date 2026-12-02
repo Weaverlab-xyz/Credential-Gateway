@@ -23,6 +23,7 @@ gateway:
   admin:
     enabled: true
     tokenSecret: {name: gateway-admin-token, key: token}
+    api: {issuer: "https://login.example.com", audience: ccgateway-api}
 
 terminationGracePeriodSeconds: 60
 
