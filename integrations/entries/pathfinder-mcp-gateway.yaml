@@ -1,0 +1,35 @@
+id: pathfinder-mcp-gateway
+name: "BeyondTrust Pathfinder MCP gateway (MCP access token)"
+vendor: "BeyondTrust"
+category: "AI & LLM"
+pattern: proxy
+summary: "Let agents use the Pathfinder MCP gateway without holding the MCP access token."
+description: |
+  The Pathfinder MCP gateway lets AI agents query data across BeyondTrust products through a single endpoint. An agent authenticates
+  to it with an **MCP access token**, which a user creates in their Pathfinder profile and which is sent as `Authorization: Bearer MCP_...`.
+  That token is a standing credential that acts as the user (up to a year, until revoked), so it is a good thing to keep in a Safe and not in
+  an agent's configuration. Store it as a secret; the gateway adds it to the agent's requests, so the agent never holds it, every use is
+  in the audit log against the verified agent, and you can cut the agent off or revoke the token in one place.
+tags: ["mcp", "ai-agents", "beyondtrust", "pathfinder"]
+docs_url: "https://docs.beyondtrust.com/bt-docs/docs/configure-pathfinder-mcp"
+secret:
+  describe: "The MCP access token (it looks like MCP_ followed by letters and digits), stored in the password field. Create it in your Pathfinder profile under Manage Profile, MCP Access Tokens."
+  fields: ["password"]
+connector:
+  match:
+    host: "mcp.example.com"
+  inject:
+    type: "bearer"
+host_editable: true
+host_hint: "the MCP gateway's host name, from your Pathfinder site"
+verify:
+  header: "Authorization"
+  value: "Bearer SECRET"
+test:
+  - "curl -x http://localhost:3128 http://mcp.example.com/"
+notes:
+  - "Written from BeyondTrust's published page for configuring the Pathfinder MCP gateway (last updated 2026-10-02); not run against the gateway. That page describes the token and its Authorization header but does not give the endpoint's URL: use the host your Pathfinder site shows, and set the destination host above to it (and a path prefix if its address has one)."
+  - "At the time of that page the MCP gateway was an Early Access feature in the US region only, off by default (an administrator enables Platform Model Context Protocol (MCP) for the site). Check the current documentation."
+  - "Tokens are created per user, expire after 30, 60 or 90 days or a custom date up to one year, and can be revoked at once from the profile page. They carry no scopes: what an agent can reach depends on the user and on each product's own MCP settings. Use one token (and one connector) per agent or per purpose so access and audit stay separate. When a token expires, create a new one and update the Safe secret; the agent needs no change."
+  - "The agent's MCP client must send its requests through the gateway's proxy. If it honors `HTTPS_PROXY`, turn on HTTPS interception (`proxy.mitm`) and have it trust the gateway's CA; if its server URL can be set to `http://<host>/...`, point it there and set only its proxy, as with the other proxy entries. It may insist on a token being configured: give it a placeholder, which the gateway replaces. How a given MCP client behaves differs by product: check it and try it."
+  - "Streaming responses pass through unchanged (do not enable response-body scrubbing for this connector)."
