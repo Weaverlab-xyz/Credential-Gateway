@@ -17,6 +17,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/admin"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/app"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/auditsink"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 )
@@ -56,6 +57,15 @@ func run(ctx context.Context, cfgPath string) error {
 	}
 	defer func() { _ = al.Close() }()
 	al.OnEvent = recordRequest
+	sinks, err := auditsink.Open(cfg.AuditSinks, log.Printf)
+	if err != nil {
+		return err
+	}
+	defer sinks.Close() // runs after the shutdown record below, so that one is delivered too
+	if len(sinks) > 0 {
+		al.SetSink(sinks.Send)
+		log.Printf("forwarding the audit log to %d collector(s)", len(sinks))
+	}
 
 	a := &app.App{Path: cfgPath, Audit: al}
 	if err := a.Load(); err != nil {

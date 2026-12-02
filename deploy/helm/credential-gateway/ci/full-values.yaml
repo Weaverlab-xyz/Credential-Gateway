@@ -12,6 +12,9 @@ gateway:
   shutdownDelay: 10s
   watchConfig: 15s
   trustedProxies: ["10.0.0.0/16"]
+  auditSinks:
+    - {type: webhook, url: "https://siem.example.com/ingest", token_file: /var/run/secrets/ps/siem-token, prefix: "Bearer "}
+    - {type: syslog, address: "syslog.example.com:6514"}
   listeners:
     ccp: {proxyProtocol: true}
   tls:

@@ -125,3 +125,40 @@ func TestOnEventHookSeesEveryRecordedEvent(t *testing.T) {
 		t.Fatalf("hook got %+v", seen)
 	}
 }
+
+func TestSinkReceivesTheExactLineThatIsWrittenToTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	l, err := audit.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	l.SetSink(func(line []byte) { got = append(got, string(line)) })
+	l.Log(audit.Event{Kind: "ccp", Outcome: "ok", Caller: "a"})
+	l.Log(audit.Event{Kind: "proxy", Outcome: "denied"})
+	_ = l.Close()
+
+	f, _ := os.Open(path)
+	defer f.Close()
+	var file []string
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		file = append(file, sc.Text())
+	}
+	if len(got) != 2 || len(file) != 2 || got[0] != file[0] || got[1] != file[1] {
+		t.Fatalf("the sink must get the same lines as the file (hash chain included):\nsink: %q\nfile: %q", got, file)
+	}
+	if n, err := audit.Verify(path); err != nil || n != 2 {
+		t.Fatalf("the chain is still valid: %d %v", n, err)
+	}
+}
+
+func TestSinkWorksWithoutAnAuditFile(t *testing.T) {
+	l, _ := audit.Open("")
+	var n int
+	l.SetSink(func([]byte) { n++ })
+	l.Log(audit.Event{Kind: "ccp", Outcome: "ok"})
+	if n != 1 {
+		t.Fatalf("a gateway with no audit file can still forward to a collector: %d", n)
+	}
+}

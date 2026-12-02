@@ -114,6 +114,7 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- $_ := set $c "connectors_dir" "/etc/ccgateway-connectors" -}}
 {{- with $v.gateway.trustedProxies -}}{{- $_ := set $c "trusted_proxies" . -}}{{- end -}}
 {{- with $v.gateway.auditHeaders -}}{{- $_ := set $c "audit_headers" . -}}{{- end -}}
+{{- with $v.gateway.auditSinks -}}{{- $_ := set $c "audit_sinks" . -}}{{- end -}}
 {{- $_ := set $c "ops" (dict "listen" (printf ":%d" (int $v.gateway.listeners.ops.port))) -}}
 {{- if $v.gateway.listeners.proxy.enabled -}}
 {{- $proxy := dict "listen" (printf ":%d" (int $v.gateway.listeners.proxy.port)) -}}

@@ -13,10 +13,13 @@ import (
 )
 
 type Config struct {
-	CCP        CCPConfig        `yaml:"ccp"`
-	Proxy      ProxyConfig      `yaml:"proxy"`
-	Admin      AdminConfig      `yaml:"admin"`
-	AuditFile  string           `yaml:"audit_file"`
+	CCP       CCPConfig   `yaml:"ccp"`
+	Proxy     ProxyConfig `yaml:"proxy"`
+	Admin     AdminConfig `yaml:"admin"`
+	AuditFile string      `yaml:"audit_file"`
+	// AuditSinks forward each audit entry to a log collector (syslog or a webhook) as it is written.
+	// The audit file stays the record; a change here needs a restart.
+	AuditSinks []AuditSink      `yaml:"audit_sinks,omitempty"`
 	Connectors string           `yaml:"connectors_dir"`
 	Providers  []ProviderConfig `yaml:"providers"`
 	Callers    []Caller         `yaml:"callers"`
@@ -194,6 +197,11 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("watch_config: %w", err)
 	} else if set && d > 0 && d < time.Second {
 		return fmt.Errorf("watch_config %s is too frequent; use at least 1s", d)
+	}
+	for i, s := range c.AuditSinks {
+		if err := s.validate(i); err != nil {
+			return err
+		}
 	}
 	names := map[string]bool{}
 	for _, p := range c.Providers {
