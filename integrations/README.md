@@ -11,7 +11,7 @@ There are two kinds:
 - **Injecting proxy**: an HTTP API. The application calls it through the gateway's proxy and the gateway adds the credential. Nothing changes in the application except its proxy setting.
 - **CCP-compatible API**: a tool that already fetches credentials from a CCP-style endpoint. It only changes its base URL.
 
-39 integrations. Each page lists what the secret must contain, the connector, a test command, and exactly what the gateway sends.
+40 integrations. Each page lists what the secret must contain, the connector, a test command, and exactly what the gateway sends.
 
 ## AI & LLM
 
@@ -20,6 +20,7 @@ There are two kinds:
 | [AI agent tool (Python or TypeScript): fetch a credential just in time](docs/agent-framework-tool.md) | Generic | CCP-compatible API | `password` |
 | [Anthropic API](docs/anthropic.md) | Anthropic | Injecting proxy | `password` |
 | [BeyondTrust Pathfinder MCP gateway (MCP access token)](docs/pathfinder-mcp-gateway.md) | BeyondTrust | Injecting proxy | `password` |
+| [MCP gateway or MCP server (as a caller of the gateway)](docs/mcp-gateway-caller.md) | Generic | CCP-compatible API | `password` |
 | [OpenAI API](docs/openai.md) | OpenAI | Injecting proxy | `password` |
 
 ## Automation
