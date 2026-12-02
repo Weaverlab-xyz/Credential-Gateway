@@ -123,3 +123,14 @@ func TestApprovalSettingsAreValidated(t *testing.T) {
 		t.Fatalf("default grant is 15 minutes, got %v", d)
 	}
 }
+
+func TestCCPAccountAttributesAreChecked(t *testing.T) {
+	ok := Config{Providers: []ProviderConfig{{Name: "p", Type: "t"}}, Accounts: []CCPAccount{{Safe: "S", Object: "o", Provider: "p", Database: "orders", PolicyID: "x"}}}
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	bad := Config{Providers: ok.Providers, Accounts: []CCPAccount{{Safe: "S", Object: "o", Provider: "p", Address: "a" + string(rune(10)) + "b"}}}
+	if err := bad.Validate(); err == nil {
+		t.Fatal("a control character in an attribute must be refused")
+	}
+}

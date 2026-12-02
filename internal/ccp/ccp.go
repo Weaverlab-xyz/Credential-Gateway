@@ -7,9 +7,16 @@
 //
 // Supported lookup fields are Safe, Folder and Object (exact match). Folder is accepted
 // for compatibility and defaults to "Root"; accounts are identified by Safe + Object.
-// Any other Query field (UserName, Address, Database, PolicyID ...) or a QueryFormat
-// other than Exact is refused with 400 rather than silently ignored, because ignoring
-// a filter could hand back the wrong credential.
+//
+// UserName, Address, Database and PolicyID are accepted as filters (as parameters or in Query), but
+// only against attributes the account declares (username, address, database, policy_id): a
+// request that supplies one the account does not declare is refused with 400, and one that
+// supplies a different value is treated as not found (403). They are checked only for a caller
+// that is allowed the account. Any other Query field, or a QueryFormat other than Exact, is refused
+// with 400 rather than silently ignored, because ignoring a filter could hand back the wrong
+// credential. Other parameters real clients send (Reason, ConnectionTimeout,
+// FailRequestOnPasswordChange) do not change which credential is returned and are accepted;
+// Reason is recorded in the audit log as what the client said.
 //
 // Error bodies are {"ErrorCode","ErrorMsg"} with the gateway's own codes (CCGW...).
 package ccp
@@ -113,12 +120,34 @@ func fail(w http.ResponseWriter, status int, code, msg string) {
 }
 
 // lookup is what a request asks for.
-type lookup struct{ safe, folder, object string }
+type lookup struct {
+	safe, folder, object string
+	// filters are the optional CCP attributes the client supplied (keys: UserName, Address,
+	// Database, PolicyID), whether as parameters or inside Query.
+	filters map[string]string
+}
+
+// filterNames are the CCP attributes a client may filter by, in canonical spelling.
+var filterNames = []string{"UserName", "Address", "Database", "PolicyID"}
+
+func canonicalFilter(k string) (string, bool) {
+	for _, n := range filterNames {
+		if strings.EqualFold(n, k) {
+			return n, true
+		}
+	}
+	return "", false
+}
 
 // parseLookup reads the separate Safe/Folder/Object parameters and/or the
 // semicolon-separated Query parameter. Values given both ways must agree.
 func parseLookup(q url.Values) (lookup, error) {
-	l := lookup{safe: q.Get("Safe"), folder: q.Get("Folder"), object: q.Get("Object")}
+	l := lookup{safe: q.Get("Safe"), folder: q.Get("Folder"), object: q.Get("Object"), filters: map[string]string{}}
+	for _, n := range filterNames {
+		if v := q.Get(n); v != "" {
+			l.filters[n] = v
+		}
+	}
 	if f := q.Get("QueryFormat"); f != "" && !strings.EqualFold(f, "exact") {
 		return l, fmt.Errorf("unsupported QueryFormat %q (only Exact is supported)", f)
 	}
@@ -151,7 +180,17 @@ func parseLookup(q url.Values) (lookup, error) {
 		case "object":
 			err = set(&l.object, "Object", strings.TrimSpace(v))
 		default:
-			err = fmt.Errorf("unsupported Query field %q (use Safe, Folder or Object)", strings.TrimSpace(k))
+			name, ok := canonicalFilter(strings.TrimSpace(k))
+			if !ok {
+				err = fmt.Errorf("unsupported Query field %q (use Safe, Folder, Object, UserName, Address, Database or PolicyID)", strings.TrimSpace(k))
+				break
+			}
+			v = strings.TrimSpace(v)
+			if old, dup := l.filters[name]; dup && old != v {
+				err = fmt.Errorf("%s is given twice with different values", name)
+				break
+			}
+			l.filters[name] = v
 		}
 		if err != nil {
 			return l, err
@@ -222,6 +261,20 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	}
 	ev.Caller, ev.Provider = caller, acct.Provider
 	ev.Actor = actorOf(picked.Actor)
+	// Optional filters are checked only now, for a caller that is allowed this account, so that
+	// nobody else can use them to learn what exists.
+	if name, why := checkFilters(acct, lk.filters); why != "" {
+		if why == "unsupported" {
+			ev.Outcome, ev.Detail = "denied", "unsupported filter "+name
+			h.Audit.Log(ev)
+			fail(w, http.StatusBadRequest, CodeBadRequest, "This account does not support filtering by "+name+"; remove it from the request")
+			return
+		}
+		ev.Outcome, ev.Detail = "denied", "filter "+name+" does not match"
+		h.Audit.Log(ev)
+		fail(w, http.StatusForbidden, CodeDenied, "Account not found or access denied")
+		return
+	}
 	if h.CallerLimit != nil {
 		release, d := h.CallerLimit.Acquire(caller)
 		if !d.OK {
@@ -292,14 +345,55 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 			content = fields["content"]
 		}
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	resp := map[string]any{
 		"Content":  content,
-		"UserName": fields["username"],
-		"Address":  fields["address"],
+		"UserName": firstNonEmpty(fields["username"], acct.UserName),
+		"Address":  firstNonEmpty(fields["address"], acct.Address),
 		"Name":     lk.object,
 		"Safe":     lk.safe,
 		"Folder":   folder,
-	})
+	}
+	if acct.Database != "" {
+		resp["Database"] = acct.Database
+	}
+	if acct.PolicyID != "" {
+		resp["PolicyID"] = acct.PolicyID
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// checkFilters compares the filters a client supplied with what the account declares. It returns
+// the first filter that fails and why: "unsupported" (the account does not declare that attribute)
+// or "mismatch" (it declares a different value).
+func checkFilters(acct *config.CCPAccount, filters map[string]string) (name, why string) {
+	declared := map[string]string{"UserName": acct.UserName, "Address": acct.Address, "Database": acct.Database, "PolicyID": acct.PolicyID}
+	for _, n := range filterNames { // fixed order: the same request always fails the same way
+		got, asked := filters[n]
+		if !asked {
+			continue
+		}
+		want := declared[n]
+		switch {
+		case want == "":
+			return n, "unsupported"
+		case n == "UserName" || n == "Address":
+			if !strings.EqualFold(got, want) {
+				return n, "mismatch"
+			}
+		case got != want:
+			return n, "mismatch"
+		}
+	}
+	return "", ""
 }
 
 // errKind yields a short, secret-free description of a provider error.
