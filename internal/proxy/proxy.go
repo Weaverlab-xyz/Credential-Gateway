@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -281,6 +282,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Header.Set(reqid.Header, rid) // the destination's logs can be matched to ours
 	out.Header.Set("Traceparent", traceparent)
+	if c.ScrubResponseBody {
+		out.Header.Del("Accept-Encoding") // let the transport ask for gzip itself and decode it, so the body can be scanned
+	}
 	c.ShapeRequest(out) // header rules first: nothing configured there can override the credential
 	if err := c.Apply(out, fields); err != nil {
 		ev.Outcome, ev.Detail = "error", "inject: "+err.Error() // error names a field, never a value
@@ -312,16 +316,46 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	metrics.Default.Inc("ccgateway_upstream_responses_total", "connector", c.Name, "class", strconv.Itoa(resp.StatusCode/100)+"xx")
 	echoed := c.ShapeResponse(resp.Header, secrets)
+	var body []byte
+	scrubbed := 0
+	if c.ScrubResponseBody {
+		limit := c.ScrubMaxBytes
+		if limit <= 0 {
+			limit = connector.DefaultScrubMax
+		}
+		b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err != nil || int64(len(b)) > limit {
+			// Never pass on a body that could not be scanned in full.
+			ev.Outcome, ev.Detail = "error", "response body too large or unreadable to scrub"
+			h.Audit.Log(ev)
+			deny(w, http.StatusBadGateway, "the destination's response could not be scanned for credentials")
+			return
+		}
+		body, scrubbed = connector.ScrubBody(b, secrets)
+		resp.Header.Del("Content-Length")
+		resp.Header.Del("Content-Md5")
+		resp.Header.Del("Etag") // describes the unmodified body
+	}
 	for k, vs := range resp.Header {
 		for _, v := range vs {
 			w.Header().Add(k, v)
 		}
 	}
+	if c.ScrubResponseBody {
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	}
 	w.WriteHeader(resp.StatusCode) // redirects are passed through, never followed
-	io.Copy(w, resp.Body)
+	if c.ScrubResponseBody {
+		_, _ = w.Write(body) //nolint:gosec // a forwarded response with the credential removed: the gateway relays bytes, it does not render them
+	} else {
+		_, _ = io.Copy(w, resp.Body)
+	}
 	ev.Outcome, ev.Detail = "ok", strings.TrimSpace(resp.Status)
 	if echoed {
 		ev.Detail += "; a response header carried the credential and was removed"
+	}
+	if scrubbed > 0 {
+		ev.Detail += fmt.Sprintf("; the credential appeared %d time(s) in the response body and was removed", scrubbed)
 	}
 	h.Audit.Log(ev)
 }

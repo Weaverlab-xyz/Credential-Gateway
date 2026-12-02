@@ -88,6 +88,12 @@ type Connector struct {
 	// StripResponseHeaders removes these headers from the destination's response. A response
 	// header that echoes the injected credential is always removed, whatever is listed.
 	StripResponseHeaders []string `yaml:"strip_response_headers,omitempty"`
+	// ScrubResponseBody removes the injected credential from the destination's response body too
+	// (an API that echoes the key in an error message, a debug page). The response is held in memory
+	// and scanned, so it is not streamed; one larger than ScrubMaxBytes (default 2 MiB) is refused
+	// rather than passed on unscanned. Off by default.
+	ScrubResponseBody bool  `yaml:"scrub_response_body,omitempty"`
+	ScrubMaxBytes     int64 `yaml:"scrub_max_bytes,omitempty"`
 	// AllowInternalUpstream lets this connector reach loopback, link-local and cloud-metadata
 	// addresses. Off by default so a connector (or a DNS name) cannot be turned against the
 	// gateway's own services or the instance metadata endpoint.

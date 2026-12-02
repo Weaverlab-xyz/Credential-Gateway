@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -111,5 +112,44 @@ func TestInternalUpstreamIsRefusedByDefault(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("allow_internal_upstream must permit it, got %d", resp.StatusCode)
+	}
+}
+
+func TestResponseBodyScrubbingRemovesAnEchoedCredential(t *testing.T) {
+	r := newTunnelRigWith(t, anyone, "key.yaml", `name: key
+match: {host: HOST, path_prefix: /key}
+provider: wlc
+ref: {path: prod/token}
+inject: {type: header, header: X-Api-Key}
+callers: [app]
+scrub_response_body: true
+scrub_max_bytes: 1000
+`)
+	r.upstream.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.seen <- req.Header.Clone()
+		switch req.URL.Path {
+		case "/key/big":
+			_, _ = w.Write([]byte(strings.Repeat("x", 5000)))
+		default:
+			w.Header().Set("Etag", `"abc"`)
+			_, _ = w.Write([]byte(`{"error":"bad key ` + req.Header.Get("X-Api-Key") + `","ok":false}`))
+		}
+	})
+	resp := proxyDo(t, r, "GET", "/key/x", nil)
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	<-r.seen
+	if strings.Contains(string(b), "wlc-key") || !strings.Contains(string(b), "[REDACTED]") || !strings.Contains(string(b), `"ok":false`) {
+		t.Fatalf("the credential must be removed from the body, and nothing else: %q", b)
+	}
+	if resp.ContentLength != int64(len(b)) || resp.Header.Get("Etag") != "" {
+		t.Fatalf("length and validators must describe the rewritten body: len %d header %d etag %q", len(b), resp.ContentLength, resp.Header.Get("Etag"))
+	}
+	// a body that cannot be scanned in full is refused, never passed on
+	big := proxyDo(t, r, "GET", "/key/big", nil)
+	big.Body.Close()
+	<-r.seen
+	if big.StatusCode != http.StatusBadGateway {
+		t.Fatalf("an oversized response must not be passed on unscanned, got %d", big.StatusCode)
 	}
 }
