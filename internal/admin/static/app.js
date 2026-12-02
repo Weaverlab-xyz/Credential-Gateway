@@ -330,6 +330,11 @@ function callersView() {
         h('h3', {}, 'Access window and kill switch'),
         (() => { const cb = h('input', { type: 'checkbox', style: 'width:auto' }); cb.checked = !!c.disabled; cb.addEventListener('change', () => { if (cb.checked) c.disabled = true; else delete c.disabled; });
           return h('label', {}, h('span', {}, cb, ' Suspended: this caller is refused at once (save to apply)')); })(),
+        h('button', { class: 'btn danger', 'data-write': true, onclick: async () => {
+          if (!c.name) return alert('Save the caller first.');
+          if (!confirm('Take back what "' + c.name + '" may have been handed? Cached values of its secrets are dropped and their leases revoked. Other callers of the same secrets get a fresh value on their next request.')) return;
+          try { const r = await api('POST', '/api/callers/' + encodeURIComponent(c.name) + '/revoke'); alert('Revoked: ' + r.secrets_revoked + ' cached secret(s).'); } catch (e) { alert(e.message); }
+        } }, 'Revoke its secrets now'),
         field('Valid from (optional)', text('not_before', '2026-12-01T09:00:00Z'), 'RFC 3339 time. Before it, the caller is refused.'),
         field('Expires (optional)', text('expires', '2026-12-01T17:00:00Z'), 'RFC 3339 time. From it on, the caller is refused: a grant given to an agent for a job ends with the job.'),
         h('h3', {}, 'Network'),

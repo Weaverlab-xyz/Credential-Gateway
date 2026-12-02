@@ -79,6 +79,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/preview/connector", s.auth(s.previewConnector))
 	mux.HandleFunc("POST /api/test/provider", s.auth(s.testProvider))
 	mux.HandleFunc("POST /api/test/ref", s.auth(s.testRef))
+	mux.HandleFunc("POST /api/callers/{name}/revoke", s.auth(s.writable(s.revokeCaller)))
 	mux.HandleFunc("GET /api/approvals", s.auth(s.approvalsList))
 	mux.HandleFunc("POST /api/approvals/{id}/approve", s.auth(s.writable(s.approve)))
 	mux.HandleFunc("POST /api/approvals/{id}/deny", s.auth(s.writable(s.deny)))

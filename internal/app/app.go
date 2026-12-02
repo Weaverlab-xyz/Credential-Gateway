@@ -43,6 +43,8 @@ type App struct {
 	// lastFP is the fingerprint of the config as last loaded, so the file watcher can tell a
 	// change it has not applied yet from one that something else (the console, SIGHUP) did.
 	lastFP atomic.Value
+	// expired remembers which time-boxed callers were already revoked when their window ended.
+	expired expiryTracker
 }
 
 // Build validates a config and constructs a full runtime without installing it.
@@ -148,7 +150,8 @@ func approvalsPossible(cfg *config.Config, who string) error {
 func ConnectorLimits(conns *connector.Set, fleetSize int) map[string]*limits.Limiter {
 	out := map[string]*limits.Limiter{}
 	for _, c := range conns.All() {
-		lc := limits.Config{RPS: c.Limits.RPS, Burst: c.Limits.Burst, CallerRPS: c.Limits.CallerRPS, CallerBurst: c.Limits.CallerBurst, MaxConcurrent: c.Limits.MaxConcurrent}
+		lc := limits.Config{RPS: c.Limits.RPS, Burst: c.Limits.Burst, CallerRPS: c.Limits.CallerRPS, CallerBurst: c.Limits.CallerBurst,
+			ActorRPS: c.Limits.ActorRPS, ActorBurst: c.Limits.ActorBurst, MaxConcurrent: c.Limits.MaxConcurrent}
 		if lc.Enabled() {
 			out[c.Name] = limits.New(lc, fleetSize)
 		}
@@ -158,10 +161,11 @@ func ConnectorLimits(conns *connector.Set, fleetSize int) map[string]*limits.Lim
 
 // CCPLimit builds the per-caller limiter of the CCP endpoint, or nil when none is configured.
 func CCPLimit(cfg *config.Config) *limits.Limiter {
-	if cfg.CCP.CallerRateLimitRPS <= 0 {
+	if cfg.CCP.CallerRateLimitRPS <= 0 && cfg.CCP.ActorRateLimitRPS <= 0 {
 		return nil
 	}
-	return limits.New(limits.Config{CallerRPS: cfg.CCP.CallerRateLimitRPS, CallerBurst: cfg.CCP.CallerRateLimitBurst}, cfg.FleetSize)
+	return limits.New(limits.Config{CallerRPS: cfg.CCP.CallerRateLimitRPS, CallerBurst: cfg.CCP.CallerRateLimitBurst,
+		ActorRPS: cfg.CCP.ActorRateLimitRPS, ActorBurst: cfg.CCP.ActorRateLimitBurst}, cfg.FleetSize)
 }
 
 // Load reads the config file, builds, and installs the new state. On any error
@@ -190,8 +194,19 @@ func (a *App) load() error {
 	if old := a.state.Load(); old != nil {
 		st.Broker.Adopt(old.Broker, func(safe string) bool { return sameSafe(old.Cfg, cfg, safe) })
 	}
-	if old := a.state.Swap(st); old != nil {
+	old := a.state.Swap(st)
+	if old != nil {
 		old.Broker.Close()
+		// A caller that has just been disabled loses what it was handed, not only its future access.
+		for i := range cfg.Callers {
+			c := &cfg.Callers[i]
+			if !c.Disabled {
+				continue
+			}
+			if was := old.Cfg.CallerByName(c.Name); was != nil && !was.Disabled {
+				a.revokeIn(st, c.Name, "caller disabled")
+			}
+		}
 	}
 	if fp, err := a.fingerprint(); err == nil {
 		a.lastFP.Store(fp)

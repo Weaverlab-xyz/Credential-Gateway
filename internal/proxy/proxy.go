@@ -205,7 +205,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	// Limits come after the caller is authorized (so a stranger cannot spend or probe them) and
 	// before the credential is fetched (so a refused request costs the Safe nothing).
 	if lim := h.Limits[c.Name]; lim != nil {
-		release, d := lim.Acquire(caller)
+		release, d := lim.Acquire(caller, picked.Actor.Subject)
 		if !d.OK {
 			ev.Outcome, ev.Detail = "limited", "limit: "+d.Reason
 			h.Audit.Log(ev)

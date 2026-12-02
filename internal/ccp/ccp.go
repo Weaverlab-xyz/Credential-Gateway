@@ -276,7 +276,7 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.CallerLimit != nil {
-		release, d := h.CallerLimit.Acquire(caller)
+		release, d := h.CallerLimit.Acquire(caller, picked.Actor.Subject)
 		if !d.OK {
 			ev.Outcome, ev.Detail = "limited", "caller rate limit"
 			h.Audit.Log(ev)

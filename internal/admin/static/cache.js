@@ -111,6 +111,8 @@ function limitsBox(obj) {
       num('burst', 'Burst for the above', 'default: this instance\'s share'),
       num('caller_rps', 'Each caller: requests per second', 'e.g. 5'),
       num('caller_burst', 'Burst for each caller', 'default: this instance\'s share'),
+      num('actor_rps', 'Each verified actor (an agent run, a pod): requests per second', 'e.g. 2'),
+      num('actor_burst', 'Burst for each actor', 'default: this instance\'s share'),
       num('max_concurrent', 'Requests in flight at once (per instance)', 'e.g. 10'),
       num('max_request_bytes', 'Largest request body (bytes)', 'e.g. 1048576')));
 }

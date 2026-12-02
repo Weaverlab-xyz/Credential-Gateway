@@ -107,12 +107,14 @@ type Limits struct {
 	Burst           int     `yaml:"burst,omitempty"`             // bucket size for rps
 	CallerRPS       float64 `yaml:"caller_rps,omitempty"`        // each caller separately
 	CallerBurst     int     `yaml:"caller_burst,omitempty"`      // bucket size for caller_rps
+	ActorRPS        float64 `yaml:"actor_rps,omitempty"`         // each verified actor (an agent run, a pod) separately
+	ActorBurst      int     `yaml:"actor_burst,omitempty"`       // bucket size for actor_rps
 	MaxConcurrent   int     `yaml:"max_concurrent,omitempty"`    // requests in flight at once, per instance
 	MaxRequestBytes int64   `yaml:"max_request_bytes,omitempty"` // largest request body accepted
 }
 
 func (l Limits) validate(name string) error {
-	if l.RPS < 0 || l.CallerRPS < 0 || l.Burst < 0 || l.CallerBurst < 0 || l.MaxConcurrent < 0 || l.MaxRequestBytes < 0 {
+	if l.RPS < 0 || l.CallerRPS < 0 || l.ActorRPS < 0 || l.ActorBurst < 0 || l.Burst < 0 || l.CallerBurst < 0 || l.MaxConcurrent < 0 || l.MaxRequestBytes < 0 {
 		return fmt.Errorf("connector %s: limits must not be negative", name)
 	}
 	return nil

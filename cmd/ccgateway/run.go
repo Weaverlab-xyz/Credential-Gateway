@@ -94,6 +94,7 @@ func run(ctx context.Context, cfgPath string) error {
 		a.WatchConfig(ctx, d) // picks up Kubernetes ConfigMap updates
 		log.Printf("watching the configuration for changes every %s", d)
 	}
+	a.WatchExpiry(ctx, 15*time.Second) // takes back a time-boxed caller's secrets when its window ends
 	ready.Store(true)
 
 	var runErr error

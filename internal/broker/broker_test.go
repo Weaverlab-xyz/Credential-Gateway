@@ -481,3 +481,28 @@ func TestUnknownSafe(t *testing.T) {
 		t.Fatal("expected an error for an unknown safe")
 	}
 }
+
+func TestRevokeDropsOneSecretAndItsLease(t *testing.T) {
+	f := newFake()
+	f.set(func(f *fake) { f.leaseFor = time.Hour })
+	b := newBroker(f)
+	defer b.Close()
+	get(t, b, broker.Policy{TTL: time.Minute})
+	get(t, b, broker.Policy{TTL: time.Minute})
+	if f.gens.Load() != 1 {
+		t.Fatalf("setup: expected one generation, got %d", f.gens.Load())
+	}
+	if !b.Revoke("f", ref) {
+		t.Fatal("there was a value to revoke")
+	}
+	if f.revoked.Load() != 1 {
+		t.Fatalf("revoking must revoke the lease at the safe: %d", f.revoked.Load())
+	}
+	get(t, b, broker.Policy{TTL: time.Minute})
+	if f.gens.Load() != 2 {
+		t.Fatalf("after a revoke the next request must fetch a fresh value: %d", f.gens.Load())
+	}
+	if b.Revoke("f", provider.Ref{"other": "x"}) {
+		t.Fatal("revoking something never fetched has nothing to drop")
+	}
+}
