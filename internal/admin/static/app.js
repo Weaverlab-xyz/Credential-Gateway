@@ -353,6 +353,8 @@ function callersView() {
         field('Subjects (exact)', jwtList('subject', 'system:serviceaccount:billing:api')),
         field('Subject prefixes', jwtList('subject_prefix', 'system:serviceaccount:billing:')),
         field('Other claims (key=value)', claims),
+        field('Acting party (delegation tokens)', jwtList('act_subject', 'mcp-gateway-1'), 'For a token issued so one party acts for another (RFC 8693): the party presenting it, from the act claim, for example an MCP gateway speaking for an agent. The subject rules above then describe the agent.'),
+        field('Acting party prefixes', jwtList('act_subject_prefix', 'mcp-gateway-')),
         field('Claims to record in the audit log', list('audit_claims', 'azp\nrun_id', c, 2), 'Names of verified token claims (an agent id, a run id) written to the audit log with every request this caller makes. Only the claims listed here are logged.'),
         field('Key set URL (optional)', jwtText('jwks_url', 'https://.../keys'), 'Default: the issuer\'s discovery document.'),
         field('Key set FILE (optional)', jwtText('jwks_file', '/etc/ccgateway/jwks.json'), 'For private clusters: export the key set into a mounted file.'),
