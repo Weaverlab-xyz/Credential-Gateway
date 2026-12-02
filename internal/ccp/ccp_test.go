@@ -229,3 +229,78 @@ func TestAFilterThatDoesNotMatchIsNotFoundAndOneTheAccountLacksIsRefused(t *test
 		t.Fatalf("a stranger must get the usual 403 whatever filters it sends: %d %v", code, m)
 	}
 }
+
+// fieldsSafe returns whatever fields it was built with.
+type fieldsSafe map[string]string
+
+func (fieldsSafe) Name() string { return "fake" }
+func (fieldsSafe) Type() string { return "fake" }
+func (f fieldsSafe) Get(context.Context, provider.Ref) (*provider.Secret, error) {
+	cp := map[string]string{}
+	for k, v := range f {
+		cp[k] = v
+	}
+	return &provider.Secret{Fields: cp, Release: provider.NopRelease}, nil
+}
+
+func serverWithFields(t *testing.T, acct config.CCPAccount, fields map[string]string) *httptest.Server {
+	t.Helper()
+	acct.Safe, acct.Object, acct.Provider, acct.Callers = "Prod", "db-reader", "fake", []string{"app"}
+	cfg := &config.Config{
+		Callers:   []config.Caller{{Name: "app", AppID: "billing", CIDRs: []string{"127.0.0.0/8"}}},
+		Accounts:  []config.CCPAccount{acct},
+		Providers: []config.ProviderConfig{{Name: "fake", Type: "fake"}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	br := broker.New()
+	br.Add(fieldsSafe(fields), broker.Policy{})
+	al, _ := audit.Open("")
+	srv := httptest.NewServer((&ccp.Handler{Cfg: cfg, Broker: br, Audit: al}).Routes())
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestContentFieldReturnsASecretWhoseFieldIsNotCalledPassword(t *testing.T) {
+	srv := serverWithFields(t, config.CCPAccount{ContentField: "test"}, map[string]string{"test": "the-value"})
+	code, m := get(t, srv, "AppID=billing&Safe=Prod&Object=db-reader")
+	if code != 200 || m["Content"] != "the-value" {
+		t.Fatalf("content_field should name the field to return: %d %v", code, m)
+	}
+}
+
+func TestASecretWithNoUsableFieldIsAnErrorNotAnEmptyPassword(t *testing.T) {
+	// the field is called "test" and the account does not say so: answering 200 with an empty
+	// Content would look like success and fail later, somewhere else
+	srv := serverWithFields(t, config.CCPAccount{}, map[string]string{"test": "the-value"})
+	code, m := get(t, srv, "AppID=billing&Safe=Prod&Object=db-reader")
+	msg, _ := m["ErrorMsg"].(string)
+	if code != 502 || m["ErrorCode"] != ccp.CodeUnavailable || !strings.Contains(msg, "test") || !strings.Contains(msg, "content_field") {
+		t.Fatalf("expected 502 naming the field and the setting: %d %v", code, m)
+	}
+	if strings.Contains(msg, "the-value") {
+		t.Fatalf("a field NAME may be reported, never its value: %q", msg)
+	}
+	// a named field the secret does not have is also an error
+	srv2 := serverWithFields(t, config.CCPAccount{ContentField: "nope"}, map[string]string{"test": "the-value"})
+	if code, m := get(t, srv2, "AppID=billing&Safe=Prod&Object=db-reader"); code != 502 || strings.Contains(m["ErrorMsg"].(string), "the-value") {
+		t.Fatalf("a missing content_field: %d %v", code, m)
+	}
+}
+
+func TestTheDefaultFieldOrderIsUnchanged(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fields map[string]string
+		want   string
+	}{
+		"password wins": {map[string]string{"password": "p", "text": "t", "content": "c"}, "p"},
+		"then text":     {map[string]string{"text": "t", "content": "c"}, "t"},
+		"then content":  {map[string]string{"content": "c"}, "c"},
+	} {
+		srv := serverWithFields(t, config.CCPAccount{}, tc.fields)
+		if code, m := get(t, srv, "AppID=billing&Safe=Prod&Object=db-reader"); code != 200 || m["Content"] != tc.want {
+			t.Fatalf("%s: %d %v", name, code, m)
+		}
+	}
+}
