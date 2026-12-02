@@ -198,6 +198,9 @@ func TestFullValuesRenderAConfigTheGatewayAccepts(t *testing.T) {
 	if !cfg.Proxy.MITM.Enabled() || cfg.Proxy.MITM.CAKey != "/etc/ccgateway-mitm/ca.key" {
 		t.Fatalf("mitm not wired: %+v", cfg.Proxy.MITM)
 	}
+	if cfg.Admin.API.Issuer != "https://login.example.com" || cfg.Admin.API.Audience != "ccgateway-api" {
+		t.Fatalf("admin.api was not rendered: %+v", cfg.Admin.API)
+	}
 	if len(cfg.TrustedProxies) != 1 || !cfg.CCP.ProxyProtocol || cfg.Proxy.ProxyProtocol {
 		t.Fatalf("trusted proxies / PROXY protocol not wired: %v %+v %+v", cfg.TrustedProxies, cfg.CCP, cfg.Proxy)
 	}

@@ -22,6 +22,7 @@ import (
 )
 
 type env struct {
+	admin  *admin.Server
 	srv    *httptest.Server
 	client *http.Client
 	cfg    string
@@ -30,7 +31,10 @@ type env struct {
 	psAuth chan string
 }
 
-func setup(t *testing.T) *env {
+func setup(t *testing.T) *env { return setupWith(t, "") }
+
+// setupWith starts a console whose admin: block has extra lines appended (each indented two spaces).
+func setupWith(t *testing.T, adminExtra string) *env {
 	t.Setenv("GW_ADMIN_TOKEN", "letmein")
 	t.Setenv("WLC_PAT", "pat-123")
 	t.Setenv("PS_PAT", "ps-pat-456")
@@ -62,14 +66,15 @@ func setup(t *testing.T) *env {
 	e.conns = filepath.Join(dir, "connectors")
 	os.Mkdir(e.conns, 0o700)
 	e.cfg = filepath.Join(dir, "config.yaml")
-	os.WriteFile(e.cfg, []byte("connectors_dir: "+filepath.ToSlash(e.conns)+"\nadmin:\n  listen: 127.0.0.1:0\n  insecure_http: true\n  token_env: GW_ADMIN_TOKEN\n"), 0o600)
+	os.WriteFile(e.cfg, []byte("connectors_dir: "+filepath.ToSlash(e.conns)+"\nadmin:\n  listen: 127.0.0.1:0\n  insecure_http: true\n  token_env: GW_ADMIN_TOKEN\n"+adminExtra), 0o600)
 
 	al, _ := audit.Open("")
 	a := &app.App{Path: e.cfg, Audit: al}
 	if err := a.Load(); err != nil {
 		t.Fatal(err)
 	}
-	e.srv = httptest.NewServer((&admin.Server{App: a}).Routes())
+	e.admin = &admin.Server{App: a}
+	e.srv = httptest.NewServer(e.admin.Routes())
 	t.Cleanup(e.srv.Close)
 	jar, _ := cookiejar.New(nil)
 	e.client = &http.Client{Jar: jar}

@@ -145,6 +145,7 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- $_ := set $admin "tls_cert" "/etc/ccgateway-tls/tls.crt" -}}
 {{- $_ := set $admin "tls_key" "/etc/ccgateway-tls/tls.key" -}}
 {{- end -}}
+{{- with $v.gateway.admin.api -}}{{- $_ := set $admin "api" . -}}{{- end -}}
 {{- $_ := set $c "admin" $admin -}}
 {{- end -}}
 {{- with $v.safes -}}{{- $_ := set $c "providers" . -}}{{- end -}}
