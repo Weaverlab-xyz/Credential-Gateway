@@ -83,6 +83,14 @@ type JWTMatch struct {
 	Subject       []string          `yaml:"subject,omitempty"`        // exact sub
 	SubjectPrefix []string          `yaml:"subject_prefix,omitempty"` // sub prefix
 	Claims        map[string]string `yaml:"claims,omitempty"`         // other string claims that must equal
+
+	// Delegation (RFC 8693). A token issued so that one party acts on behalf of another carries the
+	// principal in sub and the party acting in the "act" claim. These match the OUTERMOST actor, the
+	// one presenting the token (for example an MCP gateway), so a caller can say "only this gateway
+	// may speak for these agents". They are rules in their own right: a token with no act claim
+	// never matches a caller that sets them.
+	ActSubject       []string `yaml:"act_subject,omitempty"`
+	ActSubjectPrefix []string `yaml:"act_subject_prefix,omitempty"`
 }
 
 // parseNetOrIP accepts "10.0.0.0/8" or a single address.
@@ -170,8 +178,13 @@ func (j *JWTMatch) validate(caller string) error {
 			return fmt.Errorf("caller %q: jwt.jwks_url must be https", caller)
 		}
 	}
-	if len(j.Subject) == 0 && len(j.SubjectPrefix) == 0 && len(j.Claims) == 0 {
-		return fmt.Errorf("caller %q: jwt needs subject, subject_prefix or claims: otherwise every token from this issuer would be accepted", caller)
+	if len(j.Subject) == 0 && len(j.SubjectPrefix) == 0 && len(j.Claims) == 0 && len(j.ActSubject) == 0 && len(j.ActSubjectPrefix) == 0 {
+		return fmt.Errorf("caller %q: jwt needs subject, subject_prefix, claims, act_subject or act_subject_prefix: otherwise every token from this issuer would be accepted", caller)
+	}
+	for _, p := range j.ActSubjectPrefix {
+		if p == "" {
+			return fmt.Errorf("caller %q: act_subject_prefix must not be empty", caller)
+		}
 	}
 	return nil
 }

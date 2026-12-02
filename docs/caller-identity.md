@@ -153,6 +153,35 @@ callers:
     audit_claims: [run_id]
 ```
 
+## On behalf of: an MCP gateway or other intermediary speaking for an agent
+
+Often the workload that calls the gateway is not the identity you care about. An MCP gateway, an orchestrator or a tool server makes the request, but **for** a particular agent or user. A plain identity token names only the intermediary, so the audit log could say only "the MCP gateway asked", and a per-run limit or an approval would be shared by every agent behind it.
+
+A delegation token (RFC 8693 token exchange) names both: `sub` is the agent (or user) the request is for, and the `act` claim names the party acting for it.
+
+```json
+{"sub": "agent:planner-3", "act": {"sub": "mcp-gateway-1"}, "iss": "...", "aud": "ccgateway", "exp": 1700000000}
+```
+
+The gateway verifies it like any identity token (signature, issuer, audience, expiry) and then:
+
+- records the **agent** as the verified actor and **who presented the token** as `acted_by` in the audit log (`"actor": {"subject": "agent:planner-3", "acted_by": ["mcp-gateway-1"]}`; a chain of delegations is listed outermost first, up to five deep);
+- uses the agent as the actor for **per-actor limits** and **approvals**, so each agent behind the gateway has its own budget and its own approvals;
+- lets you require who may speak for them, with `act_subject` / `act_subject_prefix`, which match the party that presented the token. A token with no `act` claim never matches a caller that sets them.
+
+```yaml
+callers:
+  - name: agents-via-mcp-gateway
+    jwt:
+      issuer: https://login.example.com
+      audience: ccgateway
+      subject_prefix: ["agent:"]            # the agents it may speak for
+      act_subject: ["mcp-gateway-1"]        # and the only party that may do the speaking
+    audit_claims: [run_id]
+```
+
+The gateway only reads the token it is given: whether your identity provider can issue delegation tokens (token exchange with an actor) is up to it, and the intermediary has to obtain one per agent or request and present it as the Bearer token. Where that is not available, the intermediary can send an `X-Agent-Id` header that the gateway records as **asserted** (never trusted), which is better than nothing but is not proof.
+
 ## What has been tested
 
 Tested in this repository: network ranges, trusted proxies and X-Forwarded-For (including forged and malformed headers), the PROXY protocol listener, certificate name matching, shared tokens (rotation, short secrets, the proxy forms, the header never reaching the upstream), tokens carried through CONNECT tunnels, and identity tokens against a local OIDC issuer (discovery, key URL, key file, wrong audience, issuer, signer, subject, claim and expiry).
