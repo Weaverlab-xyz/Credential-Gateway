@@ -81,6 +81,7 @@ reads=$(stat | sed -E 's/.*"value_reads":([0-9]+).*/\1/')
 pass "61 requests -> $reads Safe read(s)"
 
 # 3. rolling restart with zero failed requests (load generator runs inside the cluster)
+kubectl -n $NS delete pod load --ignore-not-found --wait=true >/dev/null # a leftover from an earlier run would make the next line fail
 kubectl -n $NS run load --image=curlimages/curl:8.11.1 --image-pull-policy=IfNotPresent --restart=Never --command -- sh -c \
   "ok=0; bad=0; end=\$((\$(date +%s)+60)); while [ \$(date +%s) -lt \$end ]; do if curl -sf -o /dev/null -x $PROXY http://mocksafe:8080/echo; then ok=\$((ok+1)); else bad=\$((bad+1)); fi; sleep 0.05; done; echo ok=\$ok bad=\$bad"
 kubectl -n $NS wait --for=condition=Ready pod/load --timeout=60s
