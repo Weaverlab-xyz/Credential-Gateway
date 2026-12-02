@@ -17,6 +17,7 @@
 An MCP gateway or MCP server is a non-human workload that holds, or needs, many credentials: one for each API its tools call. The
 Credential Gateway can be where those come from, so they are not left as standing secrets in environment variables or config files.
 This is about supplying credentials to it, not about deciding which MCP servers an agent may use (other tools do that).
+For the token an agent uses to reach BeyondTrust's Pathfinder MCP gateway itself, see the **Pathfinder MCP gateway** entry.
 
 ## What the secret must contain
 
