@@ -146,6 +146,8 @@ type CCPAccount struct {
 	Callers  []string          `yaml:"callers"`
 	// Cache overrides the Safe's default cache policy for this account.
 	Cache CachePolicy `yaml:"cache,omitempty"`
+	// Approval makes a human approve before this account's credential is handed out.
+	Approval Approval `yaml:"approval,omitempty"`
 }
 
 func Load(path string) (*Config, error) {
@@ -215,6 +217,9 @@ func (c *Config) Validate() error {
 	}
 	for _, a := range c.Accounts {
 		if err := a.Cache.Validate("ccp account " + a.Safe + "/" + a.Object); err != nil {
+			return err
+		}
+		if err := a.Approval.Validate("ccp account " + a.Safe + "/" + a.Object); err != nil {
 			return err
 		}
 		if !names[a.Provider] {

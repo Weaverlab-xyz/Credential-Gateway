@@ -114,3 +114,22 @@ function limitsBox(obj) {
       num('max_concurrent', 'Requests in flight at once (per instance)', 'e.g. 10'),
       num('max_request_bytes', 'Largest request body (bytes)', 'e.g. 1048576')));
 }
+
+// Approval box for a connector or CCP account: a person must approve before the credential is handed out.
+function approvalBox(obj) {
+  const get = k => (obj.approval && obj.approval[k] != null) ? String(obj.approval[k]) : '';
+  const set = (k, v) => { obj.approval = obj.approval || {}; if (v === '' || v === false) delete obj.approval[k]; else obj.approval[k] = v; if (!Object.keys(obj.approval).length) delete obj.approval; };
+  const req = h('input', { type: 'checkbox', style: 'width:auto' }); req.checked = !!(obj.approval && obj.approval.required);
+  const ttl = h('input', { value: get('grant_ttl'), placeholder: '15m (default, up to 24h)' });
+  const uses = h('input', { value: get('uses'), placeholder: 'any number within the time', inputmode: 'numeric' });
+  req.addEventListener('change', () => set('required', req.checked));
+  ttl.addEventListener('input', () => set('grant_ttl', ttl.value.trim()));
+  uses.addEventListener('input', () => { const n = parseInt(uses.value, 10); set('uses', isFinite(n) && n > 0 ? n : ''); });
+  return h('details', { open: !!obj.approval },
+    h('summary', {}, 'Approval (optional)'),
+    h('div', {},
+      h('p', { class: 'help' }, 'A person approves in the Approvals tab before the credential is handed out. Needs the console in writable mode. Approvals are kept in memory on this gateway and are forgotten on restart.'),
+      h('label', {}, h('span', {}, req, ' Require approval')),
+      h('label', {}, 'Longest approval'), ttl,
+      h('label', {}, 'Requests per approval'), uses));
+}

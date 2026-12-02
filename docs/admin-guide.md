@@ -164,6 +164,7 @@ Text and file values are only decrypted for the one exact secret you reference; 
 2. **Safe** and the **secret reference** (path, or system + account, or folder + title). Use **Test secret reference**; it confirms the secret exists and lists its *field names* (values are never shown).
 3. **How to inject**: Basic, Bearer, custom header, query parameter, a header template (e.g. `Token {{.password}}`), an OAuth 2.0 client-credentials exchange, or AWS Signature Version 4 signing ([upstream-auth.md](upstream-auth.md)).
 4. **Allowed callers**: tick who may use it. Nobody is allowed by default.
+   A connector can also require a person to approve before it hands out a credential ([approvals.md](approvals.md)).
    Optional per connector: HTTP methods, header rules and an egress guard ([routing-and-safety.md](routing-and-safety.md)), and request limits ([limits.md](limits.md)).
 5. Save. The page shows the exact `curl` an application would use.
 

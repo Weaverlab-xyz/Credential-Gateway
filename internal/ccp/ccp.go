@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/approval"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
@@ -42,6 +43,7 @@ const (
 	CodeBadRequest  = "CCGW003" // malformed or unsupported query
 	CodeMethod      = "CCGW004" // not a GET
 	CodeRateLimited = "CCGW005" // this caller is asking too fast: retry after Retry-After
+	CodeApproval    = "CCGW006" // a person must approve this request first; retry once it is approved
 )
 
 type Handler struct {
@@ -54,6 +56,8 @@ type Handler struct {
 	Identity *identity.Matcher
 	// CallerLimit caps how fast one caller may fetch credentials; nil = no cap.
 	CallerLimit *limits.Limiter
+	// Approvals holds pending requests and grants for accounts that need approval; nil = approval.Shared.
+	Approvals *approval.Store
 
 	once sync.Once
 	id   *identity.Matcher
@@ -207,6 +211,11 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	}
 	if !allowed {
 		ev.Outcome, ev.Detail = "denied", "unknown account or caller not permitted"
+		if acct != nil {
+			if n, why, ok := identity.Blocked(matched, acct.Callers); ok {
+				ev.Detail = "caller " + n + " is " + why // for the audit log only: the client gets the same 403
+			}
+		}
 		h.Audit.Log(ev)
 		fail(w, http.StatusForbidden, CodeDenied, "Account not found or access denied")
 		return
@@ -224,6 +233,28 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer release()
+	}
+
+	if acct.Approval.Required {
+		ttl, _ := acct.Approval.TTL()
+		store := h.Approvals
+		if store == nil {
+			store = approval.Shared
+		}
+		dec := store.Check(approval.Info{Caller: caller, Subject: picked.Actor.Subject, Target: "ccp:" + acct.Safe + "/" + acct.Object,
+			Reason: ev.Asserted["Reason"], Policy: approval.Policy{GrantTTL: ttl, Uses: acct.Approval.Uses}})
+		if !dec.Allowed {
+			ev.Outcome = "approval_required"
+			ev.Detail = "request " + dec.PendingID
+			if dec.Full {
+				ev.Detail = "too many requests are waiting for approval"
+			}
+			h.Audit.Log(ev)
+			w.Header().Set("Retry-After", "30")
+			fail(w, http.StatusForbidden, CodeApproval, "A person must approve this request first. Request "+dec.PendingID+": retry once it is approved.")
+			return
+		}
+		ev.Ref["approved_by"], ev.Ref["grant"] = dec.Approver, dec.GrantID
 	}
 
 	var fields map[string]string

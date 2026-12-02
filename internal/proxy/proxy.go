@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/approval"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
@@ -47,6 +48,8 @@ type Handler struct {
 	Identity *identity.Matcher
 	// Limits holds the limiter of each connector that has limits, keyed by connector name.
 	Limits map[string]*limits.Limiter
+	// Approvals holds pending requests and grants for connectors that need approval; nil = approval.Shared.
+	Approvals *approval.Store
 
 	once     sync.Once
 	shared   *http.Transport // refuses internal upstream addresses
@@ -184,9 +187,13 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Connector, ev.Provider = c.Name, c.Provider
-	picked, ok := identity.Pick(h.callersOf(r), c.Callers)
+	matchedHere := h.callersOf(r)
+	picked, ok := identity.Pick(matchedHere, c.Callers)
 	if !ok {
 		ev.Outcome, ev.Detail = "denied", "caller not permitted"
+		if n, why, blocked := identity.Blocked(matchedHere, c.Callers); blocked {
+			ev.Detail = "caller " + n + " is " + why // for the audit log only: the client gets the same 403
+		}
 		h.Audit.Log(ev)
 		deny(w, http.StatusForbidden, "no connector permits this destination")
 		return
@@ -217,6 +224,28 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, max) // also stops a body that lies about its length
+	}
+
+	if c.Approval.Required {
+		ttl, _ := c.Approval.TTL()
+		store := h.Approvals
+		if store == nil {
+			store = approval.Shared
+		}
+		dec := store.Check(approval.Info{Caller: caller, Subject: picked.Actor.Subject, Target: "connector:" + c.Name,
+			Reason: ev.Asserted["Reason"], Policy: approval.Policy{GrantTTL: ttl, Uses: c.Approval.Uses}})
+		if !dec.Allowed {
+			ev.Outcome, ev.Detail = "approval_required", "request "+dec.PendingID
+			if dec.Full {
+				ev.Detail = "too many requests are waiting for approval"
+			}
+			h.Audit.Log(ev)
+			w.Header().Set("Retry-After", "30")
+			w.Header().Set("X-Approval-Request", dec.PendingID)
+			deny(w, http.StatusForbidden, "a person must approve this request first (request "+dec.PendingID+"); retry once it is approved")
+			return
+		}
+		ev.Ref["approved_by"], ev.Ref["grant"] = dec.Approver, dec.GrantID
 	}
 
 	fields, err := h.read(r.Context(), c)
@@ -348,6 +377,15 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ok {
 		ev.Outcome, ev.Detail = "denied", "no connector for host or caller not permitted"
+		for _, c := range h.Connectors.All() {
+			if c.Match.Host != key {
+				continue
+			}
+			if n, why, blocked := identity.Blocked(matched, c.Callers); blocked {
+				ev.Detail = "caller " + n + " is " + why
+				break
+			}
+		}
 		h.Audit.Log(ev)
 		deny(w, http.StatusForbidden, "no connector permits this destination")
 		return

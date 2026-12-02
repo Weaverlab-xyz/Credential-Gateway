@@ -77,3 +77,49 @@ func TestAuditSettingsAreValidated(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTimeBoxSettingsAreValidated(t *testing.T) {
+	for name, tc := range map[string]struct {
+		c    Caller
+		want string
+	}{
+		"ok":        {Caller{Name: "a", CIDRs: []string{"10.0.0.0/8"}, NotBefore: "2026-12-01T09:00:00Z", Expires: "2026-12-02T09:00:00+01:00"}, ""},
+		"bad time":  {Caller{Name: "a", CIDRs: []string{"10.0.0.0/8"}, Expires: "tomorrow"}, "RFC 3339"},
+		"date only": {Caller{Name: "a", CIDRs: []string{"10.0.0.0/8"}, Expires: "2026-12-31"}, "RFC 3339"},
+		"backwards": {Caller{Name: "a", CIDRs: []string{"10.0.0.0/8"}, NotBefore: "2026-12-02T00:00:00Z", Expires: "2026-12-01T00:00:00Z"}, "after not_before"},
+	} {
+		err := validate(Config{Callers: []Caller{tc.c}})
+		switch {
+		case tc.want == "" && err != nil:
+			t.Fatalf("%s: %v", name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Fatalf("%s: %v should mention %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestApprovalSettingsAreValidated(t *testing.T) {
+	for name, tc := range map[string]struct {
+		a    Approval
+		want string
+	}{
+		"off":            {Approval{}, ""},
+		"required":       {Approval{Required: true}, ""},
+		"with ttl":       {Approval{Required: true, GrantTTL: "30m", Uses: 3}, ""},
+		"ttl without it": {Approval{GrantTTL: "30m"}, "only apply with approval.required"},
+		"bad ttl":        {Approval{Required: true, GrantTTL: "soon"}, "grant_ttl"},
+		"ttl too long":   {Approval{Required: true, GrantTTL: "48h"}, "between 1s and 24h"},
+		"negative uses":  {Approval{Required: true, Uses: -1}, "uses"},
+	} {
+		err := tc.a.Validate("x")
+		switch {
+		case tc.want == "" && err != nil:
+			t.Fatalf("%s: %v", name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Fatalf("%s: %v should mention %q", name, err, tc.want)
+		}
+	}
+	if d, _ := (Approval{Required: true}).TTL(); d != 15*60*1e9 {
+		t.Fatalf("default grant is 15 minutes, got %v", d)
+	}
+}

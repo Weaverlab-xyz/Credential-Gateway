@@ -342,3 +342,48 @@ func TestRememberedIdentityTravelsWithTheContext(t *testing.T) {
 		t.Fatalf("remembered: %v %v", got, ok)
 	}
 }
+
+func TestSuspendedAndTimeBoxedCallers(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	mk := func(c config.Caller) *Matcher {
+		m := NewMatcher(cfgOf(t, nil, c), nil)
+		m.Now = func() time.Time { return now }
+		return m
+	}
+	lan := config.Caller{Name: "job", CIDRs: []string{"10.0.0.0/8"}}
+	r := func() *http.Request { return req("10.1.1.1:1", nil) }
+
+	// active
+	c := lan
+	c.NotBefore, c.Expires = "2026-12-01T09:00:00Z", "2026-12-01T17:00:00Z"
+	if got := mk(c).Match(r(), "", CCP); len(got) != 1 {
+		t.Fatalf("inside its window the caller works: %v", got)
+	}
+	for name, tc := range map[string]struct {
+		c   config.Caller
+		why string
+	}{
+		"disabled": {config.Caller{Name: "job", CIDRs: lan.CIDRs, Disabled: true}, "disabled"},
+		"expired":  {config.Caller{Name: "job", CIDRs: lan.CIDRs, Expires: "2026-12-01T12:00:00Z"}, "expired"},
+		"not yet":  {config.Caller{Name: "job", CIDRs: lan.CIDRs, NotBefore: "2026-12-01T12:00:01Z"}, "not valid yet"},
+	} {
+		m := mk(tc.c)
+		if got := m.Match(r(), "", CCP); len(got) != 0 {
+			t.Fatalf("%s: an inactive caller must not match: %v", name, got)
+		}
+		rs := m.Identify(r(), "", CCP)
+		if _, ok := Pick(rs, []string{"job"}); ok {
+			t.Fatalf("%s: an inactive caller must never be picked", name)
+		}
+		if n, why, ok := Blocked(rs, []string{"job"}); !ok || n != "job" || why != tc.why {
+			t.Fatalf("%s: Blocked = %q %q %v", name, n, why, ok)
+		}
+		if _, _, ok := Blocked(rs, []string{"someone-else"}); ok {
+			t.Fatalf("%s: a caller not allowed here is not reported as blocked here", name)
+		}
+	}
+	// a request that would not have matched anyway is not reported
+	if rs := mk(config.Caller{Name: "job", CIDRs: []string{"192.0.2.0/24"}, Disabled: true}).Identify(r(), "", CCP); len(rs) != 0 {
+		t.Fatalf("disabled callers are only reported when the request would have matched: %+v", rs)
+	}
+}

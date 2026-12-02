@@ -81,6 +81,8 @@ type Connector struct {
 	Cache config.CachePolicy `yaml:"cache,omitempty"`
 	// Limits protects the destination (and the gateway) from a caller that asks for too much.
 	Limits Limits `yaml:"limits,omitempty"`
+	// Approval makes a human approve before this connector injects a credential for a caller.
+	Approval config.Approval `yaml:"approval,omitempty"`
 	// RequestHeaders adds or removes headers on the way to the destination.
 	RequestHeaders HeaderOps `yaml:"request_headers,omitempty"`
 	// StripResponseHeaders removes these headers from the destination's response. A response
@@ -121,6 +123,9 @@ func (c *Connector) validate() error {
 		return err
 	}
 	if err := c.validateRouting(); err != nil {
+		return err
+	}
+	if err := c.Approval.Validate("connector " + c.Name); err != nil {
 		return err
 	}
 	c.Match.Host = strings.ToLower(c.Match.Host)
