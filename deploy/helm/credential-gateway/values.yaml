@@ -45,6 +45,11 @@ gateway:
   # Request headers copied into the audit log as "asserted": what a client says about itself (an agent
   # id, a task id). Kept apart from the verified actor and never used to decide anything.
   auditHeaders: []        # e.g. ["X-Agent-Id", "X-Task-Id"]
+  # Forward the audit log to a collector as well as stdout (docs/audit-sinks.md). Tokens are files
+  # from secretMounts (token_file), never values. Delivery is best effort and never slows a request.
+  auditSinks: []
+  #   - {type: webhook, url: https://splunk.example.com:8088/services/collector/raw, header: Authorization, prefix: "Splunk ", token_file: /var/run/secrets/siem/token}
+  #   - {type: syslog, address: syslog.example.com:6514, network: tcp+tls}
   # Optional HTTPS interception for clients that use CONNECT. The Secret holds ca.crt and ca.key
   # (make them with: ccgateway gen-ca -permit <domains>). Clients must trust ca.crt.
   mitm:

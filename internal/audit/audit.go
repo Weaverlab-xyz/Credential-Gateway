@@ -51,6 +51,10 @@ type Logger struct {
 	// It must not block and must not log.
 	OnEvent func(Event)
 
+	// sink, if set, receives every record's exact JSON line (the one written to the file, hash
+	// and all) after it is recorded. It must not block: a slow collector must never slow a request.
+	sink func(line []byte)
+
 	mu   sync.Mutex
 	f    *os.File
 	std  bool // f is stdout: never close or fsync it
@@ -103,6 +107,13 @@ func digest(e Event) string {
 	return hex.EncodeToString(h[:])
 }
 
+// SetSink makes fn receive the JSON line of every record from now on. fn must not block.
+func (l *Logger) SetSink(fn func(line []byte)) {
+	l.mu.Lock()
+	l.sink = fn
+	l.mu.Unlock()
+}
+
 // Log appends an event.
 func (l *Logger) Log(e Event) {
 	l.mu.Lock()
@@ -114,10 +125,13 @@ func (l *Logger) Log(e Event) {
 	if l.OnEvent != nil {
 		defer l.OnEvent(e)
 	}
+	b, _ := json.Marshal(e)
+	if l.sink != nil {
+		defer l.sink(b)
+	}
 	if l.f == nil {
 		return
 	}
-	b, _ := json.Marshal(e)
 	// A failed audit write must never be silent: surface it on stderr so
 	// operators can alert on it (the chain will then show the gap).
 	if _, err := l.f.Write(append(b, '\n')); err != nil {

@@ -179,3 +179,38 @@ func TestAdminAPISettingsAreValidated(t *testing.T) {
 		t.Fatalf("settings without an issuer: %v", err)
 	}
 }
+
+func TestAuditSinkSettingsAreValidated(t *testing.T) {
+	for name, tc := range map[string]struct {
+		s    AuditSink
+		want string
+	}{
+		"webhook ok":            {AuditSink{Type: "webhook", URL: "https://siem.example.com/ingest", TokenEnv: "SIEM_TOKEN", Prefix: "Bearer "}, ""},
+		"webhook loopback http": {AuditSink{Type: "webhook", URL: "http://127.0.0.1:9000/x"}, ""},
+		"syslog ok":             {AuditSink{Type: "syslog", Address: "syslog.example.com:6514"}, ""},
+		"syslog udp ok":         {AuditSink{Type: "syslog", Network: "udp", Address: "10.0.0.5:514", Facility: "authpriv"}, ""},
+		"no type":               {AuditSink{}, "type must be"},
+		"http webhook":          {AuditSink{Type: "webhook", URL: "http://siem.example.com/x"}, "must be https"},
+		"credentials in url":    {AuditSink{Type: "webhook", URL: "https://u:p@siem.example.com/x"}, "must not carry credentials"},
+		"pasted token":          {AuditSink{Type: "webhook", URL: "https://siem.example.com/x", TokenEnv: "abc-def-0123456789-real-token"}, "NAME of an environment variable"},
+		"both token sources":    {AuditSink{Type: "webhook", URL: "https://s.example.com/x", TokenEnv: "T", TokenFile: "/f"}, "not both"},
+		"prefix without token":  {AuditSink{Type: "webhook", URL: "https://s.example.com/x", Prefix: "Bearer "}, "need token_env"},
+		"bad format":            {AuditSink{Type: "webhook", URL: "https://s.example.com/x", Format: "xml"}, "format"},
+		"syslog no address":     {AuditSink{Type: "syslog"}, "needs address"},
+		"syslog bad network":    {AuditSink{Type: "syslog", Address: "h:1", Network: "sctp"}, "network"},
+		"syslog bad facility":   {AuditSink{Type: "syslog", Address: "h:1", Facility: "nope"}, "facility"},
+		"syslog with webhook":   {AuditSink{Type: "syslog", Address: "h:1", URL: "https://x.example"}, "webhook sink"},
+		"webhook with syslog":   {AuditSink{Type: "webhook", URL: "https://x.example/y", Facility: "local0"}, "syslog sink"},
+		"queue too small":       {AuditSink{Type: "syslog", Address: "h:1", Queue: 5}, "queue"},
+		"bad interval":          {AuditSink{Type: "syslog", Address: "h:1", FlushInterval: "1ms"}, "flush_interval"},
+	} {
+		c := Config{AuditSinks: []AuditSink{tc.s}}
+		err := c.Validate()
+		switch {
+		case tc.want == "" && err != nil:
+			t.Fatalf("%s: %v", name, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Fatalf("%s: %v should mention %q", name, err, tc.want)
+		}
+	}
+}

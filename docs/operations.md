@@ -91,6 +91,10 @@ ops:
 
 Labels are limited to names you configured: a connector, and a caller's configured name. They never contain a secret, a credential, a network address, a certificate or a token.
 
+### Forwarding the audit log
+
+The audit log can also be sent to a SIEM or syslog collector as it is written: see [audit-sinks.md](audit-sinks.md). Metrics: `ccgateway_audit_sink_events_total{sink,result}` (sent, dropped) and `ccgateway_audit_sink_queue{sink}`; alert on a rising `dropped`.
+
 ### Request IDs and tracing
 
 Every request has an ID. The gateway uses the caller's `X-Request-Id` when it is a sane token (letters, digits and `._:-`, up to 128 characters) and makes one otherwise. The ID is returned to the caller in the `X-Request-Id` response header (refusals included, so a caller can quote it), sent to the destination in the same header, and written to the audit log as `request_id`.

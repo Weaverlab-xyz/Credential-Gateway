@@ -198,6 +198,9 @@ func TestFullValuesRenderAConfigTheGatewayAccepts(t *testing.T) {
 	if !cfg.Proxy.MITM.Enabled() || cfg.Proxy.MITM.CAKey != "/etc/ccgateway-mitm/ca.key" {
 		t.Fatalf("mitm not wired: %+v", cfg.Proxy.MITM)
 	}
+	if len(cfg.AuditSinks) != 2 || cfg.AuditSinks[0].TokenFile != "/var/run/secrets/ps/siem-token" || cfg.AuditSinks[1].Address != "syslog.example.com:6514" {
+		t.Fatalf("audit_sinks were not rendered: %+v", cfg.AuditSinks)
+	}
 	if cfg.Admin.API.Issuer != "https://login.example.com" || cfg.Admin.API.Audience != "ccgateway-api" {
 		t.Fatalf("admin.api was not rendered: %+v", cfg.Admin.API)
 	}
