@@ -71,6 +71,10 @@ type CCPConfig struct {
 	// (requests per second for the whole fleet; each instance takes its share). 0 = no cap.
 	CallerRateLimitRPS   float64 `yaml:"caller_rate_limit_rps,omitempty"`
 	CallerRateLimitBurst int     `yaml:"caller_rate_limit_burst,omitempty"`
+	// ActorRateLimitRPS and ActorRateLimitBurst do the same per verified actor (one agent run, one
+	// pod), so one looping run cannot use up the budget of the others behind the same caller.
+	ActorRateLimitRPS   float64 `yaml:"actor_rate_limit_rps,omitempty"`
+	ActorRateLimitBurst int     `yaml:"actor_rate_limit_burst,omitempty"`
 }
 
 // AdminConfig configures the web console. Until OIDC/SSO lands, admins sign
@@ -260,8 +264,8 @@ func (c *Config) Validate() error {
 		}
 		c.trustedNets = append(c.trustedNets, n)
 	}
-	if c.CCP.CallerRateLimitRPS < 0 || c.CCP.CallerRateLimitBurst < 0 {
-		return fmt.Errorf("ccp.caller_rate_limit_rps and caller_rate_limit_burst must not be negative")
+	if c.CCP.CallerRateLimitRPS < 0 || c.CCP.CallerRateLimitBurst < 0 || c.CCP.ActorRateLimitRPS < 0 || c.CCP.ActorRateLimitBurst < 0 {
+		return fmt.Errorf("ccp rate limits (caller_rate_limit_*, actor_rate_limit_*) must not be negative")
 	}
 	if (c.CCP.ProxyProtocol || c.Proxy.ProxyProtocol) && len(c.trustedNets) == 0 {
 		return fmt.Errorf("proxy_protocol needs trusted_proxies: only your load balancer may supply the client address")

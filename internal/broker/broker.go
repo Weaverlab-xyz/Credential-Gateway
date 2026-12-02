@@ -371,6 +371,25 @@ func (b *Broker) Clear(name string) int {
 	return n
 }
 
+// Revoke drops the cached value of one secret, zeroing it and revoking its lease if it has one.
+// It reports whether there was a value. The next request for the secret fetches a fresh one.
+func (b *Broker) Revoke(name string, ref provider.Ref) bool {
+	k := key(name, ref)
+	b.mu.Lock()
+	e := b.entries[k]
+	delete(b.entries, k)
+	b.mu.Unlock()
+	if e == nil {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dead = true
+	had := e.fields != nil
+	e.dropLocked()
+	return had
+}
+
 // Adopt moves cached entries from a previous broker into this one for safes whose
 // definition did not change, so saving a config change in the console does not throw
 // away warm caches (and, for Password Safe, force new check-outs). Entries for other

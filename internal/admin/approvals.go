@@ -25,6 +25,18 @@ func (s *Server) approvalsList(w http.ResponseWriter, _ *http.Request) {
 	jsonOut(w, 200, map[string]any{"pending": p, "grants": g})
 }
 
+// revokeCaller takes back what a caller may have been handed: its secrets are dropped from the cache
+// and their leases revoked. The same happens automatically when a caller is disabled or expires.
+func (s *Server) revokeCaller(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if s.App.State().Cfg.CallerByName(name) == nil {
+		jerr(w, 404, "no such caller")
+		return
+	}
+	n := s.App.RevokeCaller(name, "revoked from the console by "+s.who(r))
+	jsonOut(w, 200, map[string]any{"caller": name, "secrets_revoked": n})
+}
+
 func (s *Server) logApproval(r *http.Request, outcome string, info approval.Info, detail string) {
 	s.App.Audit.Log(audit.Event{Kind: "approval", Outcome: outcome, Caller: info.Caller,
 		Actor: actorFor(info), Ref: map[string]string{"target": info.Target, "by": s.who(r)}, Detail: detail})

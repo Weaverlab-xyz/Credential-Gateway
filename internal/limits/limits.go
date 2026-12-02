@@ -10,6 +10,7 @@ package limits
 
 import (
 	"math"
+	"sort"
 	"sync"
 	"time"
 )
@@ -61,16 +62,21 @@ type Config struct {
 	Burst         int     // bucket size for RPS; default: this instance's share, at least 1
 	CallerRPS     float64 // each caller separately, requests per second for the whole fleet
 	CallerBurst   int
+	ActorRPS      float64 // each verified actor (an agent run, a pod) separately, per second for the whole fleet
+	ActorBurst    int
 	MaxConcurrent int // requests in flight at once on this instance
 }
 
 // Enabled reports whether the config limits anything.
-func (c Config) Enabled() bool { return c.RPS > 0 || c.CallerRPS > 0 || c.MaxConcurrent > 0 }
+func (c Config) Enabled() bool {
+	return c.RPS > 0 || c.CallerRPS > 0 || c.ActorRPS > 0 || c.MaxConcurrent > 0
+}
 
 // Reasons a request is refused; they are metric label values.
 const (
 	ReasonRate        = "rate"
 	ReasonCallerRate  = "caller_rate"
+	ReasonActorRate   = "actor_rate"
 	ReasonConcurrency = "concurrency"
 )
 
@@ -90,14 +96,27 @@ type Limiter struct {
 
 	mu      sync.Mutex
 	callers map[string]*bucket
+	actors  map[string]*actorBucket
 }
+
+// actorBucket is a bucket for one verified actor, remembered while it is active. Actors come and
+// go (every agent run may be a new one), so the table is bounded and idle entries are dropped.
+type actorBucket struct {
+	b    *bucket
+	used time.Time
+}
+
+const (
+	maxActors     = 20000
+	actorIdleTime = 10 * time.Minute
+)
 
 // New builds a Limiter. fleetSize is how many gateway instances share the rate budgets (<=1: one).
 func New(cfg Config, fleetSize int) *Limiter {
 	if fleetSize < 1 {
 		fleetSize = 1
 	}
-	l := &Limiter{cfg: cfg, fleet: fleetSize, callers: map[string]*bucket{}}
+	l := &Limiter{cfg: cfg, fleet: fleetSize, callers: map[string]*bucket{}, actors: map[string]*actorBucket{}}
 	if cfg.RPS > 0 {
 		l.all = newBucket(cfg.RPS, cfg.Burst, fleetSize)
 	}
@@ -130,6 +149,42 @@ func (l *Limiter) callerBucket(caller string) *bucket {
 	return b
 }
 
+// actorBucket finds or makes the bucket of one verified actor. A full table first drops actors
+// idle for ten minutes; if it is still full the least recently used tenth goes.
+func (l *Limiter) actorBucket(actor string) *bucket {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if ab := l.actors[actor]; ab != nil {
+		ab.used = now
+		return ab.b
+	}
+	if len(l.actors) >= maxActors {
+		for k, ab := range l.actors {
+			if now.Sub(ab.used) > actorIdleTime {
+				delete(l.actors, k)
+			}
+		}
+		if len(l.actors) >= maxActors {
+			type kv struct {
+				k string
+				t time.Time
+			}
+			all := make([]kv, 0, len(l.actors))
+			for k, ab := range l.actors {
+				all = append(all, kv{k, ab.used})
+			}
+			sort.Slice(all, func(i, j int) bool { return all[i].t.Before(all[j].t) })
+			for _, e := range all[:len(all)/10+1] {
+				delete(l.actors, e.k)
+			}
+		}
+	}
+	ab := &actorBucket{b: newBucket(l.cfg.ActorRPS, l.cfg.ActorBurst, l.fleet), used: now}
+	l.actors[actor] = ab
+	return ab.b
+}
+
 func ceilSecond(d time.Duration) time.Duration {
 	if d < time.Second {
 		return time.Second
@@ -137,9 +192,11 @@ func ceilSecond(d time.Duration) time.Duration {
 	return (d + time.Second - 1) / time.Second * time.Second
 }
 
-// Acquire admits or refuses a request from caller. On success the returned release must be called
-// when the request finishes (it frees a concurrency slot); it is always safe to call.
-func (l *Limiter) Acquire(caller string) (release func(), d Decision) {
+// Acquire admits or refuses a request from caller. actor is the verified identity behind it (a
+// token's subject), or empty when there is none, in which case only the caller-level limits apply.
+// On success the returned release must be called when the request finishes (it frees a concurrency
+// slot); it is always safe to call.
+func (l *Limiter) Acquire(caller, actor string) (release func(), d Decision) {
 	noop := func() {}
 	var taken []*bucket
 	refund := func() {
@@ -163,6 +220,11 @@ func (l *Limiter) Acquire(caller string) (release func(), d Decision) {
 	}
 	if l.cfg.CallerRPS > 0 {
 		if dec := take(l.callerBucket(caller), ReasonCallerRate); dec != nil {
+			return noop, *dec
+		}
+	}
+	if l.cfg.ActorRPS > 0 && actor != "" {
+		if dec := take(l.actorBucket(actor), ReasonActorRate); dec != nil {
 			return noop, *dec
 		}
 	}

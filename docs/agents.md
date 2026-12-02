@@ -21,9 +21,9 @@ Prefer identities that expire by themselves and that you do not have to store: a
 | Control | What it does | Doc |
 |---|---|---|
 | Per-connector `methods` | a read-only credential for GET, a separate scoped one for writes | [routing-and-safety.md](routing-and-safety.md) |
-| `limits` | a per-caller request rate and concurrency cap, so a looping agent cannot hammer an API or a Safe | [limits.md](limits.md) |
+| `limits` | a per-caller and per-agent-run request rate and concurrency cap, so a looping run cannot hammer an API or a Safe, or starve its siblings | [limits.md](limits.md) |
 | `not_before` / `expires` | access that ends with the job | [caller-identity.md](caller-identity.md) |
-| `disabled: true` | the kill switch: refused at once | [caller-identity.md](caller-identity.md) |
+| `disabled: true` | the kill switch: refused at once, and the secrets and leases it could hold are taken back | [caller-identity.md](caller-identity.md) |
 | `approval` | a person approves before a sensitive credential is handed out | [approvals.md](approvals.md) |
 
 ## Keep the credential out of the agent's reach
@@ -50,6 +50,6 @@ Which variables a given tool honors, how it trusts a custom CA, and whether it i
 ## Where it stops today
 
 - **Approvals are single-instance** and need a writable console, so they are not available in the Kubernetes chart yet.
-- The kill switch and time windows stop *new* requests; they do not take back a credential already handed out. Short-lived credentials limit that.
+- The kill switch and time windows take back cached values and revocable leases, but cannot recall a static secret an agent already copied (rotate it in the Safe) or a lease the destination cannot revoke. Short-lived credentials limit that.
 - Response scrubbing buffers the response, so it is not for streaming APIs.
 - **MCP.** A *remote* MCP server reached over HTTP is just another API: a connector for its host can inject its bearer token. MCP servers that run locally over stdio are not covered. We have not built an MCP server or an integration with BeyondTrust's Pathfinder MCP gateway, and how the two should fit (the gateway behind the MCP gateway as the credential source, or in front of it) is an open design question that needs a decision before anything is built.

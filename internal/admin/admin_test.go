@@ -549,3 +549,22 @@ func TestApprovalsAPIApproveDenyRevokeAreAuditedAndNeedTheHeader(t *testing.T) {
 		t.Fatalf("deny: %d", code)
 	}
 }
+
+func TestRevokeCallerEndpoint(t *testing.T) {
+	e := setup(t)
+	e.login(t)
+	if code, _ := e.do("POST", "/api/callers/agent/revoke", nil, true); code != 404 {
+		t.Fatalf("an unknown caller is a 404: %d", code)
+	}
+	if code, body := e.do("PUT", "/api/config", map[string]any{"providers": []any{}, "ccp_accounts": []any{},
+		"callers": []any{map[string]any{"name": "agent", "cidrs": []string{"10.0.0.0/8"}}}}, true); code != 200 {
+		t.Fatalf("setup: %d %v", code, body)
+	}
+	if code, _ := e.do("POST", "/api/callers/agent/revoke", nil, false); code == 200 {
+		t.Fatal("revoking needs the anti-CSRF header like any change")
+	}
+	code, body := e.do("POST", "/api/callers/agent/revoke", nil, true)
+	if code != 200 || body["caller"] != "agent" || body["secrets_revoked"] == nil {
+		t.Fatalf("revoke: %d %v", code, body)
+	}
+}

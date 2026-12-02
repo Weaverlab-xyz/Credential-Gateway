@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -245,4 +246,86 @@ func TestWatcherNoticesConnectorFileChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, "the new connector to load", func() bool { return len(a.State().Conns.All()) == 1 })
+}
+
+const agentCfg = `providers:
+  - {name: s, type: countingsafe, cache_ttl: 1m, token: x}
+callers:
+  - {name: agent, cidrs: [10.0.0.0/8]%s}
+  - {name: other, cidrs: [10.0.0.0/8]}
+ccp_accounts:
+  - {safe: Prod, object: db, provider: s, ref: {k: v}, callers: [agent]}
+`
+
+func TestRevokeCallerTakesBackWhatItMayHaveBeenHanded(t *testing.T) {
+	fetches.Store(0)
+	a, _ := setup(t, fmtAgent(""))
+	read(t, a)
+	read(t, a)
+	if fetches.Load() != 1 {
+		t.Fatalf("setup: %d fetches", fetches.Load())
+	}
+	if n := a.RevokeCaller("agent", "test"); n != 1 {
+		t.Fatalf("one secret was cached for this caller, revoked %d", n)
+	}
+	read(t, a)
+	if fetches.Load() != 2 {
+		t.Fatalf("a revoked secret is fetched afresh: %d", fetches.Load())
+	}
+	read(t, a)
+	if n := a.RevokeCaller("other", "test"); n != 0 {
+		t.Fatalf("a caller with no secrets revokes nothing, got %d", n)
+	}
+	read(t, a)
+	if fetches.Load() != 2 {
+		t.Fatalf("revoking an unrelated caller must leave the cache alone: %d", fetches.Load())
+	}
+}
+
+func fmtAgent(extra string) string { return strings.Replace(agentCfg, "%s", extra, 1) }
+
+func TestDisablingACallerByReloadRevokesItsSecrets(t *testing.T) {
+	fetches.Store(0)
+	a, path := setup(t, fmtAgent(""))
+	read(t, a)
+	if err := os.WriteFile(path, []byte(fmtAgent(", disabled: true")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Load(); err != nil {
+		t.Fatal(err)
+	}
+	read(t, a)
+	if fetches.Load() != 2 {
+		t.Fatalf("disabling a caller must drop what it could have been handed (fetches=%d)", fetches.Load())
+	}
+	// reloading with the caller still disabled is not a new disabling
+	if err := a.Load(); err != nil {
+		t.Fatal(err)
+	}
+	read(t, a)
+	if fetches.Load() != 2 {
+		t.Fatalf("an unchanged disabled caller must not revoke again (fetches=%d)", fetches.Load())
+	}
+}
+
+func TestExpiryRevokesOnceWhenTheWindowEnds(t *testing.T) {
+	fetches.Store(0)
+	a, _ := setup(t, fmtAgent(`, expires: "2026-12-01T00:00:00Z"`))
+	read(t, a)
+	a.SweepExpired(time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)) // before the end
+	read(t, a)
+	if fetches.Load() != 1 {
+		t.Fatalf("nothing is revoked before the window ends (fetches=%d)", fetches.Load())
+	}
+	now := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	a.SweepExpired(now)
+	read(t, a)
+	if fetches.Load() != 2 {
+		t.Fatalf("the end of the window must take back the secrets (fetches=%d)", fetches.Load())
+	}
+	a.SweepExpired(now.Add(time.Hour))
+	read(t, a)
+	if fetches.Load() != 2 {
+		t.Fatalf("an expiry is handled once (fetches=%d)", fetches.Load())
+	}
 }
