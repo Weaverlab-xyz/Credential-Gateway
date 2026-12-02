@@ -2,51 +2,35 @@
 
 [![CI](https://github.com/Weaverlab-xyz/Credential-Gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/Weaverlab-xyz/Credential-Gateway/actions/workflows/ci.yml)
 
-A safe-agnostic gateway that gives downstream applications plug-and-play access to
-BeyondTrust-managed credentials, similar in spirit to Idira/CyberArk CCP and its connector
-marketplace, but not limited to credential rotation.
+A gateway that lets applications, automation and AI agents use BeyondTrust-managed credentials without holding them. It is
+a CCP-compatible credential service and a credential-injecting proxy in front of BeyondTrust **Password Safe**, **Secrets Safe**
+and **Workload Credentials**, in the spirit of the Idira/CyberArk CCP and its connector marketplace, but aimed at non-human identities
+rather than only credential rotation.
 
 Two front-ends share one core:
 
-| Front-end | What apps do |
+| Front-end | What applications do |
 |---|---|
-| **CCP-compatible API** `GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=` | Existing CCP-integrated apps keep their code and point at the gateway. |
-| **Injecting forward proxy** | Apps send plain `http://` proxy requests; the gateway fetches the secret and injects it (basic, bearer, header, query, template), then forwards to the upstream, over HTTPS by default. No app change beyond a proxy setting. |
+| **CCP-compatible API** `GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=` | Applications already written for a CCP keep their code and point at the gateway. |
+| **Injecting forward proxy** | Applications send ordinary proxy requests; the gateway fetches the secret and adds it to the request (basic, bearer, header, query, template, OAuth client credentials, AWS request signing) and forwards it over HTTPS. The application never sees the credential. |
 
-Back-ends (providers), selectable per connector/account, any number of instances:
+Back-ends (Safes), chosen per connector or account, any number of each:
 
-- `workloadcreds`: BeyondTrust Workload Credentials: static secrets and dynamic secrets with lease caching/revocation. Best fit for non-human credentials.
+- `workloadcreds`: Workload Credentials, static and dynamic secrets with lease caching and revocation. The best fit for non-human credentials.
 - `passwordsafe`: managed accounts (request, credential, **always** check-in).
-- `secretssafe`: Secrets Safe credential, text and file secrets.
+- `secretssafe`: credential, text and file secrets.
 
-Adding a downstream app is a connector YAML file in `connectors/`, with no code. Adding a safe is a
-package implementing `provider.Provider`.
+Adding an application is a connector file (or a form in the console), with no code. Adding a Safe type is a package implementing `provider.Provider`.
 
-## Caching
+## What it gives you
 
-Off by default, and set per Safe with per-connector overrides: a TTL, background refresh-ahead, and a **conditional refresh** that asks the Safe whether a secret *changed* (Password Safe `LastChangeDate`, Secrets Safe `SecretValueModifiedOn`, Workload Credentials `version`) instead of reading it again. It keeps busy applications under the Safes' rate limits. Values are memory-only and never in the console listing; saving a config keeps the cache warm. See [docs/caching.md](docs/caching.md).
-
-## Running several instances
-
-For Kubernetes or a load-balanced pair: a per-Safe **rate-limit budget** split across the fleet (weighted by real API calls), a **429 cooldown** that honors `Retry-After` with jitter and answers clients `503` + `Retry-After`, probes and Prometheus **metrics** on an ops listener, JSON logs, audit to stdout, **automatic config reload** when the file changes, a graceful drain on shutdown, and a **read-only console** for declaratively managed config. See [docs/operations.md](docs/operations.md). The audit log can be forwarded to a SIEM or syslog collector: [docs/audit-sinks.md](docs/audit-sinks.md).
-
-On Kubernetes, use the Helm chart in [deploy/helm/credential-gateway](deploy/helm/credential-gateway): independent replicas, rolling restarts with no dropped requests, autoscaling, a PodDisruptionBudget, NetworkPolicy and config from a ConfigMap. See [docs/kubernetes.md](docs/kubernetes.md). For AI agents and other non-human identities (secretless proxying, identity tokens, approvals, kill switch, attribution), see [docs/agents.md](docs/agents.md). Releases (signed binaries, image and chart) are described in [docs/releasing.md](docs/releasing.md).
-
-## Integrations
-
-A catalog of ready-made integrations, like a marketplace: GitHub, GitLab, Slack, Jira and Confluence, ServiceNow, Splunk, PagerDuty, Jenkins, OpenAI, Anthropic and more, plus generic templates for any Bearer, Basic, API-key or query-key API, and guides for tools that natively speak the CCP API (Ansible, Jenkins pipelines, your own scripts). In the console open **Integrations**, click **Use this integration**, and choose the Safe and the secret. Browse them in [integrations/](integrations/README.md); each one is a YAML file whose behavior is checked by tests.
-
-## Web console
-
-An embedded admin console (no extra install) configures safes, connectors, callers and CCP accounts, with
-**Test connection** / **Test secret reference** buttons, an audit viewer and hot reload. It never stores or accepts
-secret values: safe credentials (Pathfinder PATs, API keys) are entered as environment-variable or file references.
-See [docs/admin-guide.md](docs/admin-guide.md). Everything the console does is also an API with a Swagger UI and OAuth 2.0 access tokens: see [docs/management-api.md](docs/management-api.md).
-
-## Platforms
-
-Runs on **Linux** and **Windows** (and in a container) as a single binary: a hardened systemd unit on Linux, a native Windows service
-(`ccgateway service install`), and a non-root image. Both OS service paths are tested in CI. See [docs/deployment.md](docs/deployment.md).
+- **Secretless access.** Through the proxy a workload calls an API and never holds the key. Where it must receive a credential, CCP delivers it just in time, short-lived and logged.
+- **Strong caller identity.** Network range, client certificate (name, DNS or SPIFFE ID), shared token, and identity tokens from Kubernetes, cloud VMs and CI; every identifier you set must match. Default deny. → [caller-identity.md](docs/caller-identity.md)
+- **Control over agents and jobs.** Limits per caller and per agent run, time-boxed access, a kill switch that also takes back cached secrets and leases, and human approval for sensitive credentials. → [agents.md](docs/agents.md), [limits.md](docs/limits.md), [approvals.md](docs/approvals.md)
+- **Attribution.** Every audit record names the verified actor and, separately, what the client claimed; request and trace IDs follow the request to the destination; records can be forwarded to a SIEM. → [audit-sinks.md](docs/audit-sinks.md)
+- **Protection for the Safes.** Caching with change-marker revalidation, a per-Safe rate budget split across a fleet, and 429 handling that honors `Retry-After`. → [caching.md](docs/caching.md), [operations.md](docs/operations.md)
+- **Safe by construction.** The gateway never stores a secret (credentials are environment-variable or file references); connectors cannot be pointed at loopback or cloud-metadata addresses; an API's echo of a credential is removed from responses. → [routing-and-safety.md](docs/routing-and-safety.md)
+- **Operable.** A web console, a management API with a Swagger UI and OAuth 2.0 access, a Helm chart, Windows service and systemd unit, probes and metrics.
 
 ## Quick start (about five minutes)
 
@@ -74,26 +58,47 @@ cat ./ccgateway-config/admin.token                     # 4. the console password
 5. In the console, follow the **Get started** checklist: connect a Safe, allow a caller, connect an application, try it. The console
    builds the exact command to test with. Nothing needs hand-editing, and you never type a secret into it.
 
-Full walkthrough: [docs/getting-started.md](docs/getting-started.md). To run it as a service at boot, see
-[docs/deployment.md](docs/deployment.md). Other commands: `ccgateway version`, `ccgateway -verify-audit audit.jsonl`,
-`ccgateway gen-ca` (HTTPS interception), `ccgateway service ...` (Windows).
+Other commands: `ccgateway version`, `ccgateway -verify-audit audit.jsonl`, `ccgateway gen-ca` (HTTPS interception), `ccgateway gen-token` (a shared token for a caller), `ccgateway service ...` (Windows).
+
+## Documentation
+
+| I want to... | Read |
+|---|---|
+| Get going | [getting-started.md](docs/getting-started.md), then [admin-guide.md](docs/admin-guide.md) (the console) |
+| Connect an application | [integrations/](integrations/README.md) (ready-made setups), [upstream-auth.md](docs/upstream-auth.md) (OAuth, AWS signing), [routing-and-safety.md](docs/routing-and-safety.md) |
+| Decide who may call, and for how long | [caller-identity.md](docs/caller-identity.md), [approvals.md](docs/approvals.md), [limits.md](docs/limits.md) |
+| Use it for AI agents and other non-human identities | [agents.md](docs/agents.md) |
+| Run it | [deployment.md](docs/deployment.md) (Linux, Windows, container), [kubernetes.md](docs/kubernetes.md), [operations.md](docs/operations.md), [caching.md](docs/caching.md) |
+| Watch and audit it | [operations.md](docs/operations.md) (probes, metrics, tracing), [audit-sinks.md](docs/audit-sinks.md) |
+| Automate it | [management-api.md](docs/management-api.md) (OpenAPI, Swagger UI, OAuth 2.0) |
+| Release or publish it | [releasing.md](docs/releasing.md), [public-release-checklist.md](docs/public-release-checklist.md) |
+| Report a vulnerability or contribute | [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 ## Security model
 
-- **Default deny.** No matching connector/account, or caller not permitted, gives 403, and the two cases are indistinguishable to the caller.
-- **Callers**: every identifier configured on a caller must match (AND): source CIDR, client certificate (CN, DNS or URI SAN), a shared token, an identity token (Kubernetes service account, cloud or CI OIDC token), and, on the CCP endpoint only, `AppID`. `AppID` is a label, not a secret; pair it with something stronger. The client address is the TCP peer: `X-Forwarded-For` and the PROXY protocol count only from `trusted_proxies`. See [docs/caller-identity.md](docs/caller-identity.md).
-- **Proxy**: client-supplied `Authorization`/`Proxy-Authorization` are stripped before injection; redirects are not followed (credentials never follow a redirect to another host); `CONNECT` is refused unless `proxy.mitm` is configured (then only for hosts with a connector the caller may use, with a per-host certificate from a customer-supplied, name-constrained CA); a plaintext upstream requires `allow_plaintext: true` per connector.
-- **Secrets** live only in memory, are zeroed after use, and never appear in logs or the audit trail. Safe hold (Password Safe request) is released right after the read; failures also release.
-- **Caching** is per provider (`cache_ttl`, default off). Leave Password Safe uncached unless rotation on check-in is not in play.
-- **Audit** is hash-chained JSONL; `-verify-audit` detects edits and truncation.
+- **Default deny.** No matching connector or account, or a caller that is not permitted, gives 403, and the two cases are indistinguishable to the caller.
+- **Callers.** Every identifier configured on a caller must match (AND). `AppID` is a label, not a secret: pair it with something stronger. The client address is the TCP peer; `X-Forwarded-For` and the PROXY protocol count only from `trusted_proxies`. A caller can be disabled or time-boxed. See [caller-identity.md](docs/caller-identity.md).
+- **Proxy.** Client-supplied `Authorization` and `Proxy-Authorization` are stripped before injection; redirects are not followed, so a credential never follows a redirect to another host; `CONNECT` is refused unless `proxy.mitm` is configured (then only for hosts with a connector the caller may use, with a per-host certificate from a customer-supplied, name-constrained CA); a plaintext destination needs `allow_plaintext: true`; loopback, link-local and cloud-metadata destinations need `allow_internal_upstream: true`.
+- **Secrets** live only in memory, are zeroed after use, and never appear in logs, metrics or the audit trail. A Password Safe hold is released right after the read; failures release it too. The gateway refuses a literal secret in configuration.
+- **Caching** is per Safe (`cache_ttl`, default off). Leave Password Safe uncached unless rotation on check-in is not in play.
+- **Audit** is hash-chained JSON lines; `-verify-audit` detects edits and truncation. Each record names the verified actor and the request ID.
+- **Management.** The console and API are served on the admin listener, with TLS. Sign in with an OIDC provider (authorization code with PKCE), a break-glass token, or an OAuth 2.0 access token with scopes for the API.
 
-## Known limits / next steps
+## Status and known limits
 
-- Workload Credentials authenticates with workload identity (a platform-issued OIDC token read from a file, no provisioned secret) or, as a fallback, a Pathfinder PAT. Password Safe/Secrets Safe use an API Key Policy registration (key + RunAs user, plus an extra `token=` PAT factor if required) or an OAuth client. The console signs admins in with OIDC SSO (authorization code + PKCE, no client secret, default-deny authorization) and/or a break-glass admin token supplied by reference.
-- If check-in fails after a successful read, the broker currently fails the request (fail closed).
-- Verified against mock safes only. A live run against real Password Safe/Secrets Safe and Workload Credentials tenants has not been done.
+The gateway has been tested thoroughly against **mock Safes and local test identity providers**, on Linux and Windows, in a kind cluster, and in CI (including real systemd and Windows-service tests). It has **not** been run against live BeyondTrust tenants, a real cloud or cluster identity issuer, a real SIEM, or a browser sign-in through an actual identity provider. Catalog entries marked *from-docs* were written from public documentation and have not been run.
 
-## Support and status
+Things to know before relying on it:
+
+- **Approvals are single-instance** and need a writable console, so they are not available in the Kubernetes chart (whose console is read-only). A restart forgets them (it fails closed). See [approvals.md](docs/approvals.md).
+- **Taking back access has limits.** Disabling a caller drops cached values and revokes revocable leases; it cannot recall a static secret a workload already copied (rotate it in the Safe) or a lease the destination cannot revoke (AWS STS credentials expire on their own).
+- **Response-body scrubbing buffers the response**, so it is not for streaming APIs. It catches a credential echoed as sent, not one the destination transforms.
+- **The audit log**: syslog over TCP gives no delivery acknowledgement; each process (each replica) keeps its own hash chain. See [audit-sinks.md](docs/audit-sinks.md).
+- **The management API** accepts JWT access tokens only (no opaque tokens), a token cannot be revoked at the gateway before it expires, and Safes, callers and CCP accounts are saved together. Settings that live only in `config.yaml` (listeners, TLS files, `trusted_proxies`) are not editable through it.
+- **Not built:** HMAC request signing other than AWS, mutual TLS to the destination, user-interactive OAuth flows, a protocol proxy for databases or SSH, and any MCP-specific features.
+- If a Password Safe check-in fails after a successful read, the request fails (fail closed).
+
+## Support and status of the project
 
 This is an open-source project released under the [Apache License 2.0](LICENSE). Unless stated otherwise it is **not** an officially
 supported BeyondTrust product: use GitHub issues for bugs and questions and read [SECURITY.md](SECURITY.md) to report vulnerabilities.

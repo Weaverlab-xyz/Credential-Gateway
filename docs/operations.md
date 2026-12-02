@@ -127,7 +127,7 @@ its listeners and finishes in-flight requests. That gives a load balancer or Kub
 drop requests. Keep `shutdown_delay` plus the 15-second drain shorter than your platform's termination grace period (30 seconds by default in Kubernetes).
 `/healthz` stays `200` while draining, so a liveness probe does not kill the pod early.
 
-A port that cannot be opened (already in use, bad address) is now a clear error at startup, naming the listener and address, instead of a failure later.
+A port that cannot be opened (already in use, bad address) is a clear error at startup that names the listener and address.
 
 ## Configuration managed outside the console
 

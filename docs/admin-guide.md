@@ -9,7 +9,7 @@ using the web console. You do not need to write YAML or call safe APIs yourself.
 |---|---|
 | **Safe** | A BeyondTrust source of secrets that the gateway reads from: Workload Credentials, Password Safe (managed accounts) or Secrets Safe. You can add several of each. |
 | **Connector** | A rule for the injecting proxy: *requests to this host get this secret injected this way, for these callers*. |
-| **Caller** | An application allowed to use the gateway, identified by network range, client certificate and/or AppID. |
+| **Caller** | An application, job or agent allowed to use the gateway, identified by network range, client certificate, a shared token, an identity token and/or AppID. Every identifier you set must match ([caller-identity.md](caller-identity.md)). |
 | **CCP account** | A mapping from a CCP request (`AppID`, `Safe`, `Object`) to a safe secret, for apps already using a CCP-style API. |
 
 The gateway **never stores secrets**. For Workload Credentials it can authenticate with **workload identity** (a short-lived token your platform issues, so no secret is provisioned at all). Password Safe and Secrets Safe need one credential per safe, supplied by your platform (section 3). Everything else is fetched from the safes on demand.
@@ -238,7 +238,7 @@ Add CCP accounts to serve `GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=`
 
 ## 7. Audit
 
-**Audit** shows the newest events: who asked for what, allowed or denied, and which safe. Secret values are never logged.
+**Audit** shows the newest events: who asked for what, allowed or denied, and which safe. Each entry carries the verified actor (a token's subject, a certificate's identity), what the client claimed about itself, and a request ID that also reaches the destination. Secret values are never logged. The log can also be forwarded to a SIEM ([audit-sinks.md](audit-sinks.md)).
 **Verify hash chain** detects edited or truncated logs. Also available from the command line: `ccgateway -verify-audit audit.jsonl`.
 
 ## 8. Troubleshooting
@@ -247,7 +247,10 @@ Add CCP accounts to serve `GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=`
 |---|---|
 | Test connection says *authentication failed* | Token/key wrong or expired; PAT factor not enabled on the registration; gateway IP not allowed by the API registration. |
 | *env var … is empty* | The variable is not set in the gateway **process** environment (services need a restart to see new machine variables). |
-| Proxy returns 403 | No connector matches the host/path, or the caller is not in the connector's allowed list (the two look identical on purpose). |
+| Proxy returns 403 | No connector matches the host, path and method, or the caller is not in the connector's allowed list (the two look identical on purpose). Open **Audit**: the detail also says if the caller is disabled, expired or not yet valid, or that a person must approve first. |
+| CCP returns 403 | Same, for the account. `CCGW006` means a person must approve it first ([approvals.md](approvals.md)). |
+| 429 from the gateway | A limit you set was reached ([limits.md](limits.md)); `Retry-After` says when to retry. A `503` with `Retry-After` is the *Safe* rate limiting the gateway ([operations.md](operations.md)). |
+| Proxy returns 502 *upstream unreachable* | The destination is down, or it is a loopback, link-local or cloud-metadata address and the connector lacks `allow_internal_upstream` ([routing-and-safety.md](routing-and-safety.md)). |
 | Proxy returns 502 *credential unavailable* | Open **Audit**, see the detail; use **Test secret reference** on the connector. |
 | Saving is refused | The message names the problem (unknown safe or caller, bad name, literal secret). |
 
