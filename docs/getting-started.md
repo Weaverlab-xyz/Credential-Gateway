@@ -75,8 +75,9 @@ If **Test connection** fails, the message says why; see the table at the end.
 
 ## 5. Decide who may use the gateway
 
-Open **Callers & CCP** and add a caller: an application or machine, matched by source network range, client certificate and/or AppID. Every identifier
-you set must match, and an AppID alone is only a label, so pair it with a network range.
+Open **Callers & CCP** and add a caller: an application or machine, matched by source network range, client certificate, a shared token, an identity token (Kubernetes, cloud, CI) and/or AppID.
+Every identifier you set must match, and an AppID alone is only a label, so pair it with something stronger. For a first try a network range is enough; for anything real, see
+[caller-identity.md](caller-identity.md) for what to choose on premises, in cloud VMs, in Kubernetes and in cloud containers.
 
 To try things from the same computer, click **Add test caller for this computer** on the Get started tab. It creates a caller that matches only `127.0.0.1`.
 
@@ -87,7 +88,7 @@ To try things from the same computer, click **Add test caller for this computer*
 1. **Destination host**, for example `api.example.com`, and optionally a path prefix such as `/v1`.
 2. **Safe** and the **secret** to use (path, or system and account, or folder and title).
    Click **Test secret reference**: it confirms the secret exists and lists its *field names*, never values.
-3. **How to inject**: Basic, Bearer, a custom header, a query parameter, or a template.
+3. **How to inject**: Basic, Bearer, a custom header, a query parameter, a template, an OAuth 2.0 client-credentials exchange, or AWS request signing (see [upstream-auth.md](upstream-auth.md)).
 4. **Allowed callers**: tick who may use it. If none is ticked, nobody can.
 
 **Through the CCP-compatible API** (applications that already call a CCP-style endpoint): open **Callers & CCP, Add CCP account** and map a Safe/Object name
