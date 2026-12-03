@@ -33,4 +33,4 @@ Settings → Branches (a ruleset on `main`):
 
 Packages:
 - [ ] Make the image and chart packages public (Package settings → Change visibility)
-- [ ] Cut `v0.1.0` and run through the verification steps in [releasing.md](releasing.md) from a clean machine
+- [ ] Cut the first release (`v26.0.0`) and run through the verification steps in [releasing.md](releasing.md) from a clean machine
