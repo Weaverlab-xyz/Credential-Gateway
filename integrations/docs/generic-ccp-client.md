@@ -30,7 +30,7 @@ Fields used: `password`.
 2. Add a **caller** for the application: its network range (and an AppID, which is only a label, so never use it alone).
 3. Add a **CCP account**: choose the Safe name and Object name the application will ask for, map them to a Safe and secret, and tick the caller.
 4. Call the endpoint (below). A request that does not match gets `403` with the same body whether the account does not exist or the caller is not allowed.
-5. Supported lookups: `Safe`, `Folder` (accepted, defaults to `Root`) and `Object`, as separate parameters or as `Query=Safe=X;Folder=Y;Object=Z`. Other query fields and a `QueryFormat` other than `Exact` get `400` (error code `CCGW003`).
+5. Supported lookups: `Safe`, `Folder` (accepted, defaults to `Root`) and `Object`, as separate parameters or as `Query=Safe=X;Folder=Y;Object=Z`. Without `Object` the gateway can find the one account matching `UserName`, `Address`, `Database` or `PolicyID`; `QueryFormat=Regexp` is supported. Other query fields and formats get `400` (error code `CCGW003`).
 
 ## Examples
 
