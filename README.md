@@ -24,7 +24,7 @@ Adding an application is a connector file (or a form in the console), with no co
 
 ## What it gives you
 
-- **Secretless access.** Through the proxy a workload calls an API and never holds the key. Where it must receive a credential, CCP delivers it just in time, short-lived and logged.
+- **Credentials the application never holds.** Through the proxy a workload calls an API and never holds the key. Where it must receive a credential, CCP delivers it just in time, short-lived and logged.
 - **Strong caller identity.** Network range, client certificate (name, DNS or SPIFFE ID), shared token, and identity tokens from Kubernetes, cloud VMs and CI; every identifier you set must match. Default deny. → [caller-identity.md](docs/caller-identity.md)
 - **Control over agents and jobs.** Limits per caller and per agent run, time-boxed access, a kill switch that also takes back cached secrets and leases, and human approval for sensitive credentials. → [agents.md](docs/agents.md), [limits.md](docs/limits.md), [approvals.md](docs/approvals.md)
 - **Attribution.** Every audit record names the verified actor and, separately, what the client claimed; request and trace IDs follow the request to the destination; records can be forwarded to a SIEM. → [audit-sinks.md](docs/audit-sinks.md)
