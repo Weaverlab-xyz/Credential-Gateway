@@ -7,6 +7,10 @@ a CCP-compatible credential service and a credential-injecting proxy in front of
 and **Workload Credentials**, in the spirit of the Idira/CyberArk CCP and its connector marketplace, but aimed at non-human identities
 rather than only credential rotation.
 
+**Where it fits.** For workload identity (proving what a workload is, and protocol-level injection into databases and clouds) use
+BeyondTrust **Secretless**. This gateway is the CCP-compatible, caching layer in front of the Safes, with drop-in integrations for
+applications that already speak CCP. See [positioning.md](docs/positioning.md).
+
 Two front-ends share one core:
 
 | Front-end | What applications do |
@@ -64,6 +68,7 @@ Other commands: `ccgateway version`, `ccgateway -verify-audit audit.jsonl`, `ccg
 
 | I want to... | Read |
 |---|---|
+| Decide between this gateway and Secretless | [positioning.md](docs/positioning.md) |
 | Get going | [getting-started.md](docs/getting-started.md), then [admin-guide.md](docs/admin-guide.md) (the console) |
 | Connect an application | [integrations/](integrations/README.md) (ready-made setups), [upstream-auth.md](docs/upstream-auth.md) (OAuth, AWS signing), [routing-and-safety.md](docs/routing-and-safety.md) |
 | Decide who may call, and for how long | [caller-identity.md](docs/caller-identity.md), [approvals.md](docs/approvals.md), [limits.md](docs/limits.md) |
