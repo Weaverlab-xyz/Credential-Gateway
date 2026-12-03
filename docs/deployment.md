@@ -92,8 +92,22 @@ docker run -d --name ccgateway --restart unless-stopped \
   ccgateway
 ```
 
-The image runs as a non-root user. Mount the config folder at `/etc/ccgateway` (the entrypoint is
+The image runs as a non-root user (uid 65532). Mount the config folder at `/etc/ccgateway` (the entrypoint is
 `ccgateway -config /etc/ccgateway/config.yaml`) and secrets as files under `/run/secrets`, referenced by `*_file` options.
+
+An empty config volume means the gateway cannot start. Create the first configuration once, **before** the `docker run` above. The volume must be
+writable by the image's user, and the entrypoint has to be overridden because the image's own entrypoint is the server:
+
+```bash
+docker volume create ccgateway-config
+docker run --rm -v ccgateway-config:/v busybox chown 65532:65532 /v
+docker run --rm --entrypoint /ccgateway -v ccgateway-config:/etc/ccgateway \
+  ghcr.io/weaverlab-xyz/credential-gateway:26.0.0 init -dir /etc/ccgateway -listen 0.0.0.0
+docker run --rm -v ccgateway-config:/etc/ccgateway busybox cat /etc/ccgateway/admin.token   # the console password
+```
+
+`-listen 0.0.0.0` matters inside a container: `init` otherwise binds to `127.0.0.1`, which a published port cannot reach. Publish the console only on the
+host's loopback, as in the example (`-p 127.0.0.1:9443:9443`). The `init` command uses the published image; if you built your own as `ccgateway`, use that name there instead.
 The console is the easiest way to configure a container: bind it to `127.0.0.1` and reach it with an SSH tunnel or `kubectl port-forward`.
 
 In **Kubernetes**, use a Secret mounted as files (or a projected service-account token for Workload Credentials workload
