@@ -13,7 +13,6 @@ import (
 	"strings"
 	"text/template"
 
-
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 )
 
