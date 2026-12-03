@@ -58,7 +58,7 @@ cat ./ccgateway-config/admin.token                     # 4. the console password
 5. In the console, follow the **Get started** checklist: connect a Safe, allow a caller, connect an application, try it. The console
    builds the exact command to test with. Nothing needs hand-editing, and you never type a secret into it.
 
-Other commands: `ccgateway version`, `ccgateway -verify-audit audit.jsonl`, `ccgateway gen-ca` (HTTPS interception), `ccgateway gen-token` (a shared token for a caller), `ccgateway service ...` (Windows).
+Other commands: `ccgateway check` (says whether a config would start and each Safe is reachable, reading no secret; `-offline` skips the Safes), `ccgateway version`, `ccgateway -verify-audit audit.jsonl`, `ccgateway gen-ca` (HTTPS interception), `ccgateway gen-token` (a shared token for a caller), `ccgateway service ...` (Windows).
 
 ## Documentation
 

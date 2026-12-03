@@ -133,4 +133,6 @@ Safe it came from, and the outcome, never the secret. The fourth step on the che
 | `connection refused` on the proxy or CCP port | That listener is off or bound to another address. Check `proxy:` / `ccp:` in `config.yaml` (`init` binds to `127.0.0.1`). Changing listeners needs a restart. |
 | Saving is refused | The message names the problem (unknown Safe or caller, a literal secret, a bad name). Nothing is changed when a save is refused. |
 
+**Check a setup without starting it.** `ccgateway check -config config.yaml` loads the configuration and connector files, confirms the callers, Safes and cache settings are consistent, and calls each Safe's authentication check. It reads no secret and writes nothing, and exits 1 if anything fails, so it also fits a deployment pipeline. Add `-offline` to check the files only.
+
 More: [admin-guide.md](admin-guide.md) (everything the console does) and [deployment.md](deployment.md) (services and containers).

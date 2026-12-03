@@ -5,6 +5,7 @@
 //	ccgateway init                       create a ready-to-run config folder (start here)
 //	ccgateway -config config.yaml        run the gateway
 //	ccgateway service install|...        manage the Windows service (Windows only)
+//	ccgateway check [-config f] [-offline]  say whether a config would start and each Safe is reachable
 //	ccgateway gen-token                  print a random token for a caller's token_env / token_file
 //	ccgateway gen-ca -permit <domains>   create a name-constrained CA for HTTPS interception
 //	ccgateway -verify-audit audit.jsonl  verify an audit log's hash chain
@@ -62,6 +63,9 @@ func main() {
 			return
 		case "init":
 			initCommand(os.Args[2:])
+			return
+		case "check":
+			checkCommand(os.Args[2:])
 			return
 		case "gen-token":
 			genToken()
