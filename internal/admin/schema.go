@@ -29,6 +29,7 @@ var common = []Field{
 	{Key: "rate_limit_rps", Label: "Rate limit: fleet budget (API calls per second)", Kind: "float", Help: "The whole fleet's budget for this Safe, in API calls per second (a Password Safe read is about 4 calls). Each gateway instance gets its share. Leave empty for no budget."},
 	{Key: "rate_limit_burst", Label: "Rate limit: burst", Kind: "int", Help: "How many calls can be made at once before pacing starts. Defaults to this instance's per-second share."},
 	{Key: "cache_stale_if_error", Label: "Serve stale if the Safe is unavailable", Kind: "text", Help: "e.g. 10m. When the Safe cannot be reached or is rate limiting, keep using a cached value for this long past its TTL. Never covers a missing secret or a denied permission. Empty = off. Max 24h. Not for credentials that rotate faster than this."},
+	{Key: "cache_negative_ttl", Label: "Remember \"not found\"", Kind: "text", Help: "e.g. 30s. Remember that a secret was not found for this long so a client that keeps asking does not make the gateway ask the Safe each time. A secret created in the meantime stays hidden that long. Max 5m. Empty = off."},
 	{Key: "cache_refresh_ahead", Label: "Refresh ahead", Kind: "text", Help: "e.g. 30s. Refresh in the background when this much of the TTL is left, so callers rarely wait. Must be shorter than the TTL."},
 }
 

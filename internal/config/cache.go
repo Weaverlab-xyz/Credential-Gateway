@@ -11,6 +11,10 @@ import (
 // is refused rather than silently honored.
 const MaxCacheTTL = 24 * time.Hour
 
+// MaxNegativeTTL caps how long "not found" is remembered: a secret created in the meantime stays
+// invisible that long, so it is kept short.
+const MaxNegativeTTL = 5 * time.Minute
+
 // CachePolicy is how a consumer wants secrets cached. On a connector or CCP account it
 // overrides the Safe's default; an empty field inherits.
 //
@@ -27,6 +31,12 @@ type CachePolicy struct {
 	// Safe cannot be reached or is rate limiting. It never covers "not found", "forbidden" or an
 	// authentication failure, so removing a secret or a permission still takes effect at once.
 	StaleIfError string `yaml:"stale_if_error,omitempty"`
+	// NegativeTTL remembers a "not found" answer for this long, so a client that keeps asking for a
+	// secret that does not exist does not make the gateway ask the Safe every time. Max 5m.
+	NegativeTTL string `yaml:"negative_ttl,omitempty"`
+	// Warm reads the secret in the background when the gateway starts or its configuration changes,
+	// so the first request is served from the cache. Connectors and CCP accounts only; needs a ttl.
+	Warm bool `yaml:"warm,omitempty"`
 }
 
 // ParseCacheDuration parses a cache duration. An empty string means "not set" (inherit);
@@ -67,6 +77,11 @@ func (c CachePolicy) Validate(where string) error {
 	} else if stale > MaxCacheTTL {
 		return fmt.Errorf("%s: cache stale_if_error %s is over the %s limit", where, stale, MaxCacheTTL)
 	}
+	if neg, _, err := ParseCacheDuration(c.NegativeTTL); err != nil {
+		return fmt.Errorf("%s: cache negative_ttl: %w", where, err)
+	} else if neg > MaxNegativeTTL {
+		return fmt.Errorf("%s: cache negative_ttl %s is over the %s limit", where, neg, MaxNegativeTTL)
+	}
 	if ttlSet && aheadSet && ttl > 0 && ahead >= ttl {
 		return fmt.Errorf("%s: cache refresh_ahead (%s) must be shorter than ttl (%s)", where, ahead, ttl)
 	}
@@ -75,5 +90,5 @@ func (c CachePolicy) Validate(where string) error {
 
 // CachePolicy returns the Safe's default policy from its flat cache_* fields.
 func (p ProviderConfig) CachePolicy() CachePolicy {
-	return CachePolicy{TTL: p.CacheTTL, RefreshAhead: p.CacheRefreshAhead, Conditional: p.CacheConditional, StaleIfError: p.CacheStaleIfError}
+	return CachePolicy{TTL: p.CacheTTL, RefreshAhead: p.CacheRefreshAhead, Conditional: p.CacheConditional, StaleIfError: p.CacheStaleIfError, NegativeTTL: p.CacheNegativeTTL}
 }

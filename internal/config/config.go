@@ -139,6 +139,8 @@ type ProviderConfig struct {
 	CacheConditional  *bool  `yaml:"cache_conditional,omitempty"`
 	// CacheStaleIfError: serve a cached value this much past its ttl when the Safe is unreachable. Default off.
 	CacheStaleIfError string `yaml:"cache_stale_if_error,omitempty"`
+	// CacheNegativeTTL remembers "not found" for this long (max 5m). Default off.
+	CacheNegativeTTL string `yaml:"cache_negative_ttl,omitempty"`
 	// RateLimitRPS is the whole fleet's budget for this Safe in API calls per second (0 = no
 	// budget); each instance gets RateLimitRPS / fleet_size. RateLimitBurst is the bucket size.
 	RateLimitRPS   float64        `yaml:"rate_limit_rps,omitempty"`
