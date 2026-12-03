@@ -329,3 +329,43 @@ func TestExpiryRevokesOnceWhenTheWindowEnds(t *testing.T) {
 		t.Fatalf("an expiry is handled once (fetches=%d)", fetches.Load())
 	}
 }
+
+func TestWarmReadsMarkedAccountsIntoTheCacheAtLoad(t *testing.T) {
+	fetches.Store(0)
+	cfg := "providers:\n  - {name: s, type: countingsafe, cache_ttl: 1m, token: x}\ncallers: [{name: app, cidrs: [10.0.0.0/8]}]\n" +
+		"ccp_accounts:\n  - {safe: S, object: warm-me, provider: s, ref: {k: v}, callers: [app], cache: {warm: true}}\n" +
+		"  - {safe: S, object: leave-me, provider: s, ref: {k: other}, callers: [app]}\n"
+	a, _ := setup(t, cfg)
+	deadline := time.Now().Add(3 * time.Second)
+	for fetches.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond) // a second, unmarked read would show up here
+	if fetches.Load() != 1 {
+		t.Fatalf("only the marked account should be read ahead, fetches=%d", fetches.Load())
+	}
+	// the first real request is now a cache hit
+	if _, err := a.State().Broker.Get(context.Background(), "s", provider.Ref{"k": "v"}); err != nil {
+		t.Fatal(err)
+	}
+	if fetches.Load() != 1 {
+		t.Fatalf("the warmed value should serve the request, fetches=%d", fetches.Load())
+	}
+}
+
+func TestWarmWithoutATTLIsRefusedAtLoad(t *testing.T) {
+	cfg := "providers:\n  - {name: s, type: countingsafe, token: x}\ncallers: [{name: app, cidrs: [10.0.0.0/8]}]\n" +
+		"ccp_accounts:\n  - {safe: S, object: o, provider: s, ref: {k: v}, callers: [app], cache: {warm: true}}\n"
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	al, _ := audit.Open("")
+	a := &app.App{Path: p, Audit: al}
+	provider.Register("countingsafe", func(name string, _ map[string]any) (provider.Provider, error) { return counting{name}, nil })
+	err := a.Load()
+	if err == nil || !strings.Contains(err.Error(), "warm") {
+		t.Fatalf("warm without a ttl is a mistake that must stop the load, got %v", err)
+	}
+}

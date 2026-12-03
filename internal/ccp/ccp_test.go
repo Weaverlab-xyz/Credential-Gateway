@@ -94,7 +94,8 @@ func TestUnsupportedQueriesAreRefusedNotIgnored(t *testing.T) {
 	cases := map[string]string{
 		"unsupported field UserName": "AppID=billing&Query=" + url.QueryEscape("Safe=Prod;Object=db-reader;UserName=admin"),
 		"unsupported field Address":  "AppID=billing&Query=" + url.QueryEscape("Safe=Prod;Object=db-reader;Address=x"),
-		"regexp format":              "AppID=billing&QueryFormat=Regexp&Query=" + url.QueryEscape("Safe=Prod;Object=db-.*"),
+		"unknown query format":       "AppID=billing&QueryFormat=Fuzzy&Query=" + url.QueryEscape("Safe=Prod;Object=db-reader"),
+		"bad regular expression":     "AppID=billing&QueryFormat=Regexp&Query=" + url.QueryEscape("Safe=Prod;Object=db-("),
 		"conflicting safe":           "AppID=billing&Safe=Dev&Query=" + url.QueryEscape("Safe=Prod;Object=db-reader"),
 		"not key=value":              "AppID=billing&Query=" + url.QueryEscape("Safe=Prod;db-reader"),
 	}
@@ -302,5 +303,78 @@ func TestTheDefaultFieldOrderIsUnchanged(t *testing.T) {
 		if code, m := get(t, srv, "AppID=billing&Safe=Prod&Object=db-reader"); code != 200 || m["Content"] != tc.want {
 			t.Fatalf("%s: %d %v", name, code, m)
 		}
+	}
+}
+
+// searchServer has three accounts: two the caller may use, one it may not.
+func searchServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	cfg := &config.Config{
+		Callers: []config.Caller{{Name: "app", AppID: "billing", CIDRs: []string{"127.0.0.0/8"}}, {Name: "other", AppID: "other", CIDRs: []string{"127.0.0.0/8"}}},
+		Accounts: []config.CCPAccount{
+			{Safe: "Prod", Object: "db-reader", Provider: "fake", Callers: []string{"app"}, UserName: "reader", Address: "db01"},
+			{Safe: "Prod", Object: "db-writer", Provider: "fake", Callers: []string{"app"}, UserName: "writer", Address: "db01"},
+			{Safe: "Prod", Object: "db-admin", Provider: "fake", Callers: []string{"other"}, UserName: "admin", Address: "db01"},
+		},
+		Providers: []config.ProviderConfig{{Name: "fake", Type: "fake"}},
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	br := broker.New()
+	br.Add(fakeSafe{}, broker.Policy{})
+	al, _ := audit.Open("")
+	srv := httptest.NewServer((&ccp.Handler{Cfg: cfg, Broker: br, Audit: al}).Routes())
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestAnAccountCanBeFoundByItsAttributesWhenObjectIsNotGiven(t *testing.T) {
+	srv := searchServer(t)
+	code, m := get(t, srv, "AppID=billing&Safe=Prod&UserName=WRITER")
+	if code != 200 || m["Name"] != "db-writer" || m["Safe"] != "Prod" {
+		t.Fatalf("a unique match should be served as that account: %d %v", code, m)
+	}
+	// Address alone matches three accounts, but this caller may use two: ambiguous.
+	code, m = get(t, srv, "AppID=billing&Address=db01")
+	if code != 400 || m["ErrorCode"] != ccp.CodeBadRequest {
+		t.Fatalf("two permitted matches must be refused as ambiguous: %d %v", code, m)
+	}
+	// The other caller may use only one of the three, so for it the same query is unambiguous.
+	if code, m = get(t, srv, "AppID=other&Address=db01"); code != 200 || m["Name"] != "db-admin" {
+		t.Fatalf("matches the caller may not use do not count: %d %v", code, m)
+	}
+	// A Safe alone never picks an account.
+	if code, m = get(t, srv, "AppID=billing&Safe=Prod"); code != 403 || m["ErrorCode"] != ccp.CodeDenied {
+		t.Fatalf("a Safe alone must not pick an account: %d %v", code, m)
+	}
+	// Nothing matching is the same answer as forbidden.
+	if code, m = get(t, srv, "AppID=billing&UserName=nobody"); code != 403 || m["ErrorCode"] != ccp.CodeDenied {
+		t.Fatalf("no match: %d %v", code, m)
+	}
+}
+
+func TestRegexpQueryFormatMatchesWholeValuesCaseInsensitively(t *testing.T) {
+	srv := searchServer(t)
+	q := func(s string) string { return "AppID=billing&QueryFormat=Regexp&Query=" + url.QueryEscape(s) }
+	if code, m := get(t, srv, q("Safe=prod;Object=db-w.*")); code != 200 || m["Name"] != "db-writer" {
+		t.Fatalf("pattern: %d %v", code, m)
+	}
+	if code, m := get(t, srv, q("Safe=Prod;Object=db-.*")); code != 400 {
+		t.Fatalf("two permitted accounts match: want ambiguous, got %d %v", code, m)
+	}
+	if code, m := get(t, srv, q("Safe=Prod;Object=db")); code != 403 {
+		t.Fatalf("a pattern must match the whole value, not a part: %d %v", code, m)
+	}
+	if code, m := get(t, srv, "AppID=billing&QueryFormat=Regexp&Query="+url.QueryEscape("Object="+strings.Repeat("a", 300))); code != 400 {
+		t.Fatalf("an over-long pattern is refused: %d %v", code, m)
+	}
+}
+
+func TestTheResponseSaysNoPasswordChangeIsInProgress(t *testing.T) {
+	srv := server(t, fakeSafe{})
+	code, m := get(t, srv, "AppID=billing&Safe=Prod&Object=db-reader")
+	if code != 200 || m["PasswordChangeInProcess"] != false {
+		t.Fatalf("%d %v", code, m)
 	}
 }

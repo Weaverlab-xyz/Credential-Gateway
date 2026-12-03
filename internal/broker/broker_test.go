@@ -506,3 +506,146 @@ func TestRevokeDropsOneSecretAndItsLease(t *testing.T) {
 		t.Fatal("revoking something never fetched has nothing to drop")
 	}
 }
+
+func TestStaleIfErrorServesAnOldValueWhileTheSafeIsDown(t *testing.T) {
+	f := newFake()
+	b := newBroker(f)
+	pol := broker.Policy{TTL: 50 * time.Millisecond, StaleIfError: 2 * time.Second}
+	if got := get(t, b, pol); got != "pw-v1" {
+		t.Fatal(got)
+	}
+	time.Sleep(80 * time.Millisecond) // past the TTL
+	f.set(func(f *fake) { f.getErr = errors.New("connection refused") })
+	ctx, served := broker.WithServed(context.Background())
+	m, err := b.GetWith(ctx, "f", ref, pol)
+	if err != nil || m["password"] != "pw-v1" {
+		t.Fatalf("an outage should be covered by the stale value: %v %v", m, err)
+	}
+	if !served.Stale || served.Age < 50*time.Millisecond {
+		t.Fatalf("the caller must be told the value was stale: %+v", served)
+	}
+	if b.Stats().Stale != 1 {
+		t.Fatalf("stale count: %+v", b.Stats())
+	}
+	// the Safe is left alone for a moment instead of being asked again by every request
+	before := f.gens.Load()
+	for i := 0; i < 5; i++ {
+		get(t, b, pol)
+	}
+	if f.gens.Load() != before {
+		t.Fatal("a failing safe must not be called on every request")
+	}
+	if b.Stats().Entries[0].Stale < 2 {
+		t.Fatal("per-entry stale count should grow")
+	}
+}
+
+func TestStaleIfErrorNeverCoversGoneOrDeniedOrOutOfWindow(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err    error
+		window time.Duration
+		wait   time.Duration
+	}{
+		"not found":             {provider.ErrNotFound, time.Hour, 80 * time.Millisecond},
+		"forbidden":             {provider.ErrForbidden, time.Hour, 80 * time.Millisecond},
+		"login failed":          {provider.ErrUnauthorized, time.Hour, 80 * time.Millisecond},
+		"past the stale window": {errors.New("down"), 20 * time.Millisecond, 200 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake()
+			b := newBroker(f)
+			pol := broker.Policy{TTL: 50 * time.Millisecond, StaleIfError: tc.window}
+			get(t, b, pol)
+			time.Sleep(tc.wait)
+			f.set(func(f *fake) { f.getErr = tc.err })
+			if _, err := b.GetWith(context.Background(), "f", ref, pol); err == nil {
+				t.Fatal("the error must reach the caller")
+			}
+		})
+	}
+}
+
+func TestStaleIfErrorIsOffByDefaultAndRateLimitCounts(t *testing.T) {
+	f := newFake()
+	b := newBroker(f)
+	off := broker.Policy{TTL: 50 * time.Millisecond}
+	get(t, b, off)
+	time.Sleep(80 * time.Millisecond)
+	f.set(func(f *fake) { f.getErr = errors.New("down") })
+	if _, err := b.GetWith(context.Background(), "f", ref, off); err == nil {
+		t.Fatal("without stale_if_error an outage must fail")
+	}
+	// rate limiting is an outage for this purpose
+	f2 := newFake()
+	b2 := newBroker(f2)
+	on := broker.Policy{TTL: 50 * time.Millisecond, StaleIfError: time.Second}
+	get(t, b2, on)
+	time.Sleep(80 * time.Millisecond)
+	f2.set(func(f *fake) { f.getErr = &provider.RateLimitError{RetryAfter: time.Second} })
+	if m, err := b2.GetWith(context.Background(), "f", ref, on); err != nil || m["password"] != "pw-v1" {
+		t.Fatalf("a 429 should be covered: %v %v", m, err)
+	}
+}
+
+func TestStaleIfErrorRecoversWhenTheSafeComesBack(t *testing.T) {
+	f := newFake()
+	b := newBroker(f)
+	pol := broker.Policy{TTL: 50 * time.Millisecond, StaleIfError: time.Minute}
+	get(t, b, pol)
+	time.Sleep(80 * time.Millisecond)
+	f.set(func(f *fake) { f.getErr = errors.New("down") })
+	get(t, b, pol) // stale
+	f.set(func(f *fake) { f.getErr = nil; f.value = "v2"; f.marker = "m2"; f.changed = true })
+	time.Sleep(5100 * time.Millisecond) // past the retry pause
+	if got := get(t, b, pol); got != "pw-v2" {
+		t.Fatalf("once the safe is back the fresh value must be used, got %s", got)
+	}
+}
+
+func TestNegativeTTLRemembersNotFoundAndNothingElse(t *testing.T) {
+	f := newFake()
+	f.set(func(f *fake) { f.getErr = provider.ErrNotFound })
+	b := newBroker(f)
+	pol := broker.Policy{TTL: time.Minute, NegativeTTL: 200 * time.Millisecond}
+	var calls atomic.Int32
+	// count Get calls through the fake: gens only counts successes, so use a failing probe
+	for i := 0; i < 4; i++ {
+		if _, err := b.GetWith(context.Background(), "f", ref, pol); !errors.Is(err, provider.ErrNotFound) {
+			t.Fatalf("want not found, got %v", err)
+		}
+		calls.Add(1)
+	}
+	if b.Stats().Errors != 1 {
+		t.Fatalf("the safe should have been asked once, errors=%d", b.Stats().Errors)
+	}
+	if b.Stats().Negative != 3 {
+		t.Fatalf("three answers should come from the remembered result: %+v", b.Stats())
+	}
+	// once the secret exists and the memory has expired, it is found
+	f.set(func(f *fake) { f.getErr = nil })
+	time.Sleep(250 * time.Millisecond)
+	if got := get(t, b, pol); got != "pw-v1" {
+		t.Fatalf("after the window the safe is asked again: %s", got)
+	}
+}
+
+func TestNegativeTTLIsOffByDefaultAndIgnoresForbidden(t *testing.T) {
+	f := newFake()
+	f.set(func(f *fake) { f.getErr = provider.ErrNotFound })
+	b := newBroker(f)
+	for i := 0; i < 3; i++ {
+		_, _ = b.GetWith(context.Background(), "f", ref, broker.Policy{TTL: time.Minute})
+	}
+	if b.Stats().Errors != 3 {
+		t.Fatalf("without negative_ttl every request asks the safe: %d", b.Stats().Errors)
+	}
+	f.set(func(f *fake) { f.getErr = provider.ErrForbidden })
+	pol := broker.Policy{TTL: time.Minute, NegativeTTL: time.Minute}
+	before := b.Stats().Errors
+	for i := 0; i < 3; i++ {
+		_, _ = b.GetWith(context.Background(), "f", ref, pol)
+	}
+	if b.Stats().Errors-before != 3 {
+		t.Fatal("forbidden must never be remembered")
+	}
+}

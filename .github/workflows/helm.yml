@@ -4,8 +4,9 @@ on:
   push:
     branches: [main]
     paths: ["deploy/helm/**", "tools/mocksafe/**", "deploy/Dockerfile", ".github/workflows/helm.yml", "internal/**"]
+  # No path filter on pull requests: lint-and-render and kind-e2e are required checks on main, and a check
+  # that is skipped by a path filter never reports, which leaves the PR waiting for it forever.
   pull_request:
-    paths: ["deploy/helm/**", "tools/mocksafe/**", "deploy/Dockerfile", ".github/workflows/helm.yml", "internal/**"]
 
 permissions:
   contents: read

@@ -50,8 +50,21 @@ cache:
 | `ttl` | How long a value is acceptable to this consumer, like `30s`, `5m`, `1h`. `off` (or `0`) means no caching. Maximum `24h`: a longer cache would outlive normal credential rotation, so it is refused when the config loads. |
 | `refresh_ahead` | When this much of the TTL is left, a hit also refreshes the value in the background, so requests rarely wait. Must be shorter than `ttl` (an inherited window longer than a short TTL is shortened to half of it). |
 | `conditional` | After the TTL, ask the Safe whether the secret **changed** (a cheap request) instead of reading it again. Default `true`. |
+| `negative_ttl` | Remember a "not found" answer for this long (max `5m`), so a client that keeps asking for a missing secret does not make the gateway ask the Safe every time. A secret created in the meantime stays hidden that long. Never applied to "forbidden" or errors. Default off. |
+| `warm` | Connectors and CCP accounts only: read the secret into the cache in the background when the gateway starts or its configuration changes, so the first request is a cache hit. Needs a `ttl`. Reads are paced by the Safe's rate budget; a failure is logged and the first request reads the Safe as usual. For Password Safe a warm read checks the account out exactly as a request would, so leave it off where check-in rotates the password. Default off. |
+| `stale_if_error` | If the Safe cannot be reached or is rate limiting, keep using the cached value for this long past its `ttl`. Default off. See below. |
 
 Bad values are rejected when the config is loaded or saved, never discovered at runtime.
+
+## Keeping applications up when the Safe is not (`stale_if_error`)
+
+With `stale_if_error: 10m` on a Safe (`cache_stale_if_error`), a connector or a CCP account, a value that is past its `ttl` is still served for up to 10 more minutes when reading the Safe **fails because it is unavailable or rate limiting** (a network error, a 5xx, a 429). Applications keep working through a Safe outage or maintenance window.
+
+- It never covers `not found`, `forbidden` or a failed login: removing a secret or a permission, or revoking the gateway's own access, still takes effect at once.
+- It never outlives a dynamic secret's lease.
+- While the Safe is failing, the gateway leaves it alone for a few seconds between attempts instead of retrying on every request, so an outage is not made worse.
+- Every stale response is recorded in the audit log (`served from the cache past its ttl`) and counted in `ccgateway_cache_events_total{event="served_stale"}` and on the Cache tab.
+- It is off by default. Do not use it for a credential that rotates faster than `ttl` plus `stale_if_error`: after a rotation the stale value no longer works, and the Safe being down is exactly when you cannot tell.
 
 ## How a request is served
 

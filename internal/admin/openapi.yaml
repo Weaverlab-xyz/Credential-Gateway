@@ -541,6 +541,8 @@ components:
         type: {type: string, enum: [workloadcreds, passwordsafe, secretssafe]}
         cache_ttl: {type: string, example: 5m}
         cache_refresh_ahead: {type: string, example: 30s}
+        cache_stale_if_error: {type: string, example: 10m}
+        cache_negative_ttl: {type: string, example: 30s}
         cache_conditional: {type: boolean}
         rate_limit_rps: {type: number, minimum: 0}
         rate_limit_burst: {type: integer, minimum: 0}
@@ -597,6 +599,9 @@ components:
         ttl: {type: string}
         refresh_ahead: {type: string}
         conditional: {type: boolean}
+        stale_if_error: {type: string}
+        negative_ttl: {type: string}
+        warm: {type: boolean, description: Read this secret into the cache in the background at start and after a configuration change. Needs a ttl.}
     Approval:
       type: object
       properties:
