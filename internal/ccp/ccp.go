@@ -312,10 +312,11 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var fields map[string]string
+	readCtx, served := broker.WithServed(r.Context())
 	if pol, ok := h.Policies[AccountKey(acct.Safe, acct.Object)]; ok {
-		fields, err = h.Broker.GetWith(r.Context(), acct.Provider, provider.Ref(acct.Ref), pol)
+		fields, err = h.Broker.GetWith(readCtx, acct.Provider, provider.Ref(acct.Ref), pol)
 	} else {
-		fields, err = h.Broker.Get(r.Context(), acct.Provider, provider.Ref(acct.Ref))
+		fields, err = h.Broker.GetWith(readCtx, acct.Provider, provider.Ref(acct.Ref), h.Broker.Default(acct.Provider))
 	}
 	if err != nil {
 		ev.Outcome, ev.Detail = "error", errKind(err)
@@ -344,6 +345,9 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Outcome = "ok"
+	if served.Stale {
+		ev.Detail = "served from the cache past its ttl: the Safe was unavailable"
+	}
 	h.Audit.Log(ev)
 
 	w.Header().Set("Content-Type", "application/json")

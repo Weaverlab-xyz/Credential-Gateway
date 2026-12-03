@@ -250,6 +250,11 @@ func ResolvePolicy(base broker.Policy, over config.CachePolicy) (broker.Policy, 
 	if over.Conditional != nil {
 		pol.Conditional = *over.Conditional
 	}
+	if d, set, err := config.ParseCacheDuration(over.StaleIfError); err != nil {
+		return pol, err
+	} else if set {
+		pol.StaleIfError = d
+	}
 	if pol.TTL > 0 && pol.RefreshAhead >= pol.TTL {
 		pol.RefreshAhead = pol.TTL / 2
 	}
@@ -318,13 +323,13 @@ func (a *App) RegisterMetrics(r *metrics.Registry) {
 	r.Gauge("ccgateway_build_info", "Build information.", func() []metrics.Sample {
 		return []metrics.Sample{{Labels: map[string]string{"version": version.Version, "info": version.Info()}, Value: 1}}
 	})
-	r.CounterFunc("ccgateway_cache_events_total", "Cache outcomes: hit, miss, revalidated (confirmed unchanged), refetched, refreshed_ahead, error.", func() []metrics.Sample {
+	r.CounterFunc("ccgateway_cache_events_total", "Cache outcomes: hit, miss, revalidated (confirmed unchanged), refetched, refreshed_ahead, error, served_stale (a cached value used past its ttl because the Safe was unavailable).", func() []metrics.Sample {
 		s := a.State().Broker.Stats()
 		ev := func(name string, v int64) metrics.Sample {
 			return metrics.Sample{Labels: map[string]string{"event": name}, Value: float64(v)}
 		}
 		return []metrics.Sample{ev("hit", s.Hits), ev("miss", s.Misses), ev("revalidated", s.Revalidated), ev("refetched", s.Refetched),
-			ev("refreshed_ahead", s.Ahead), ev("error", s.Errors)}
+			ev("refreshed_ahead", s.Ahead), ev("error", s.Errors), ev("served_stale", s.Stale)}
 	})
 	r.Gauge("ccgateway_cache_entries", "Values currently cached, by Safe.", func() []metrics.Sample {
 		count := map[string]float64{}

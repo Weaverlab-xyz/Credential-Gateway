@@ -18,10 +18,15 @@ const MaxCacheTTL = 24 * time.Hour
 //	  ttl: 5m             # "off" (or 0s) disables caching for this consumer
 //	  refresh_ahead: 30s  # refresh in the background when this much life remains
 //	  conditional: true   # after ttl, check a cheap change marker instead of re-reading
+//	  stale_if_error: 10m # if the Safe is down or rate limiting, serve the cached value this much longer
 type CachePolicy struct {
 	TTL          string `yaml:"ttl,omitempty"`
 	RefreshAhead string `yaml:"refresh_ahead,omitempty"`
 	Conditional  *bool  `yaml:"conditional,omitempty"`
+	// StaleIfError lets a consumer keep using a cached value for this long past its ttl when the
+	// Safe cannot be reached or is rate limiting. It never covers "not found", "forbidden" or an
+	// authentication failure, so removing a secret or a permission still takes effect at once.
+	StaleIfError string `yaml:"stale_if_error,omitempty"`
 }
 
 // ParseCacheDuration parses a cache duration. An empty string means "not set" (inherit);
@@ -57,6 +62,11 @@ func (c CachePolicy) Validate(where string) error {
 	if err != nil {
 		return fmt.Errorf("%s: cache refresh_ahead: %w", where, err)
 	}
+	if stale, _, err := ParseCacheDuration(c.StaleIfError); err != nil {
+		return fmt.Errorf("%s: cache stale_if_error: %w", where, err)
+	} else if stale > MaxCacheTTL {
+		return fmt.Errorf("%s: cache stale_if_error %s is over the %s limit", where, stale, MaxCacheTTL)
+	}
 	if ttlSet && aheadSet && ttl > 0 && ahead >= ttl {
 		return fmt.Errorf("%s: cache refresh_ahead (%s) must be shorter than ttl (%s)", where, ahead, ttl)
 	}
@@ -65,5 +75,5 @@ func (c CachePolicy) Validate(where string) error {
 
 // CachePolicy returns the Safe's default policy from its flat cache_* fields.
 func (p ProviderConfig) CachePolicy() CachePolicy {
-	return CachePolicy{TTL: p.CacheTTL, RefreshAhead: p.CacheRefreshAhead, Conditional: p.CacheConditional}
+	return CachePolicy{TTL: p.CacheTTL, RefreshAhead: p.CacheRefreshAhead, Conditional: p.CacheConditional, StaleIfError: p.CacheStaleIfError}
 }

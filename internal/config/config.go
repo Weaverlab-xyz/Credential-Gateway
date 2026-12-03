@@ -139,6 +139,8 @@ type ProviderConfig struct {
 	// Optional extras for the Safe default: background refresh and conditional revalidation.
 	CacheRefreshAhead string `yaml:"cache_refresh_ahead,omitempty"`
 	CacheConditional  *bool  `yaml:"cache_conditional,omitempty"`
+	// CacheStaleIfError: serve a cached value this much past its ttl when the Safe is unreachable. Default off.
+	CacheStaleIfError string `yaml:"cache_stale_if_error,omitempty"`
 	// RateLimitRPS is the whole fleet's budget for this Safe in API calls per second (0 = no
 	// budget); each instance gets RateLimitRPS / fleet_size. RateLimitBurst is the bucket size.
 	RateLimitRPS   float64        `yaml:"rate_limit_rps,omitempty"`
