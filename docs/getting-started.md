@@ -88,7 +88,7 @@ To try things from the same computer, click **Add test caller for this computer*
 1. **Destination host**, for example `api.example.com`, and optionally a path prefix such as `/v1`.
 2. **Safe** and the **secret** to use (path, or system and account, or folder and title).
    Click **Test secret reference**: it confirms the secret exists and lists its *field names*, never values.
-3. **How to inject**: Basic, Bearer, a custom header, a query parameter, a template, an OAuth 2.0 client-credentials exchange, or AWS request signing (see [upstream-auth.md](upstream-auth.md)).
+3. **How to inject**: Basic, Bearer, a custom header, a query parameter, a template.
 4. **Allowed callers**: tick who may use it. If none is ticked, nobody can.
 
 **Through the CCP-compatible API** (applications that already call a CCP-style endpoint): open **Callers & CCP, Add CCP account** and map a Safe/Object name

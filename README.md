@@ -12,7 +12,7 @@ Two front-ends share one core:
 | Front-end | What applications do |
 |---|---|
 | **CCP-compatible API** `GET /AIMWebService/api/Accounts?AppID=&Safe=&Object=` | Applications already written for a CCP keep their code and point at the gateway. |
-| **Injecting forward proxy** | Applications send ordinary proxy requests; the gateway fetches the secret and adds it to the request (basic, bearer, header, query, template, OAuth client credentials, AWS request signing) and forwards it over HTTPS. The application never sees the credential. |
+| **Injecting forward proxy** | Applications send ordinary proxy requests; the gateway fetches the secret and adds it to the request (basic, bearer, header, query, template) and forwards it over HTTPS. The application never sees the credential. |
 
 Back-ends (Safes), chosen per connector or account, any number of each:
 
@@ -65,7 +65,7 @@ Other commands: `ccgateway version`, `ccgateway -verify-audit audit.jsonl`, `ccg
 | I want to... | Read |
 |---|---|
 | Get going | [getting-started.md](docs/getting-started.md), then [admin-guide.md](docs/admin-guide.md) (the console) |
-| Connect an application | [integrations/](integrations/README.md) (ready-made setups), [upstream-auth.md](docs/upstream-auth.md) (OAuth, AWS signing), [routing-and-safety.md](docs/routing-and-safety.md) |
+| Connect an application | [integrations/](integrations/README.md) (ready-made setups), [routing-and-safety.md](docs/routing-and-safety.md) |
 | Decide who may call, and for how long | [caller-identity.md](docs/caller-identity.md), [approvals.md](docs/approvals.md), [limits.md](docs/limits.md) |
 | Use it for AI agents and other non-human identities | [agents.md](docs/agents.md) |
 | Run it | [deployment.md](docs/deployment.md) (Linux, Windows, container), [kubernetes.md](docs/kubernetes.md), [operations.md](docs/operations.md), [caching.md](docs/caching.md) |
@@ -95,7 +95,7 @@ Things to know before relying on it:
 - **Response-body scrubbing buffers the response**, so it is not for streaming APIs. It catches a credential echoed as sent, not one the destination transforms.
 - **The audit log**: syslog over TCP gives no delivery acknowledgement; each process (each replica) keeps its own hash chain. See [audit-sinks.md](docs/audit-sinks.md).
 - **The management API** accepts JWT access tokens only (no opaque tokens), a token cannot be revoked at the gateway before it expires, and Safes, callers and CCP accounts are saved together. Settings that live only in `config.yaml` (listeners, TLS files, `trusted_proxies`) are not editable through it.
-- **Not built:** HMAC request signing other than AWS, mutual TLS to the destination, user-interactive OAuth flows, a protocol proxy for databases or SSH, and any MCP-specific features.
+- **Not built, and out of scope:** AWS request signing and OAuth token exchange toward the destination, delegation tokens, HMAC signing, mutual TLS to the destination, user-interactive OAuth flows, a protocol proxy for databases or SSH, and any MCP-specific features.
 - If a Password Safe check-in fails after a successful read, the request fails (fail closed).
 
 ## Support and status of the project

@@ -30,7 +30,6 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/limits"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
-	"github.com/Weaverlab-xyz/Credential-Gateway/internal/oauth2cc"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/reqid"
 )
@@ -58,52 +57,13 @@ type Handler struct {
 
 	idOnce sync.Once
 	id     *identity.Matcher
-
-	tokens oauth2cc.Exchanger // access tokens for connectors that use the client credentials grant
-}
-
-// exchangeToken puts an access token for c in fields, exchanging the secret's client credentials
-// at the connector's token endpoint (or reusing a cached token). The exchange goes out through the
-// same address policy as the request itself.
-func (h *Handler) exchangeToken(ctx context.Context, c *connector.Connector, fields map[string]string) error {
-	pick := func(explicit string, defaults ...string) string {
-		names := defaults
-		if explicit != "" {
-			names = []string{explicit}
-		}
-		for _, n := range names {
-			if v := fields[n]; v != "" {
-				return v
-			}
-		}
-		return ""
-	}
-	id := pick(c.Inject.ClientIDField, "client_id", "username")
-	secret := pick(c.Inject.ClientSecretField, "client_secret", "password")
-	if id == "" || secret == "" {
-		return errors.New("secret has no client id / client secret fields")
-	}
-	hc := &http.Client{
-		Transport:     h.transport(c.AllowInternalUpstream),
-		Timeout:       20 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // the secret must not follow a redirect
-	}
-	tok, err := h.tokens.Token(ctx, hc, oauth2cc.Params{
-		Key: c.Name, TokenURL: c.Inject.TokenURL, ClientID: id, ClientSecret: secret,
-		Scope: c.Inject.Scope, Audience: c.Inject.Audience, AuthStyle: c.Inject.AuthStyle,
-	})
-	if err != nil {
-		return err
-	}
-	fields[connector.AccessTokenField] = tok
-	return nil
 }
 
 func actorOf(a identity.Actor) *audit.Actor {
-	if a.Subject == "" && a.Issuer == "" && len(a.Via) == 0 && len(a.Claims) == 0 && len(a.ActedBy) == 0 {
+	if a.Subject == "" && a.Issuer == "" && len(a.Via) == 0 && len(a.Claims) == 0 {
 		return nil
 	}
-	return &audit.Actor{Subject: a.Subject, Issuer: a.Issuer, Via: a.Via, Claims: a.Claims, ActedBy: a.ActedBy}
+	return &audit.Actor{Subject: a.Subject, Issuer: a.Issuer, Via: a.Via, Claims: a.Claims}
 }
 
 func (h *Handler) matcher() *identity.Matcher {
@@ -271,14 +231,6 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	out.Host = r.URL.Host
 	for _, hh := range hopHeaders {
 		out.Header.Del(hh)
-	}
-	if c.Inject.Type == connector.InjectOAuth2 {
-		if err := h.exchangeToken(r.Context(), c, fields); err != nil {
-			ev.Outcome, ev.Detail = "error", "token exchange: "+err.Error() // names a status or error code, never a value
-			h.Audit.Log(ev)
-			deny(w, http.StatusBadGateway, "credential unavailable")
-			return
-		}
 	}
 	out.Header.Set(reqid.Header, rid) // the destination's logs can be matched to ours
 	out.Header.Set("Traceparent", traceparent)

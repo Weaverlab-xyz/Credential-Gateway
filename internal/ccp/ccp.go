@@ -85,10 +85,10 @@ func (h *Handler) asserted(r *http.Request, reason string) map[string]string {
 }
 
 func actorOf(a identity.Actor) *audit.Actor {
-	if a.Subject == "" && a.Issuer == "" && len(a.Via) == 0 && len(a.Claims) == 0 && len(a.ActedBy) == 0 {
+	if a.Subject == "" && a.Issuer == "" && len(a.Via) == 0 && len(a.Claims) == 0 {
 		return nil
 	}
-	return &audit.Actor{Subject: a.Subject, Issuer: a.Issuer, Via: a.Via, Claims: a.Claims, ActedBy: a.ActedBy}
+	return &audit.Actor{Subject: a.Subject, Issuer: a.Issuer, Via: a.Via, Claims: a.Claims}
 }
 
 func (h *Handler) matcher() *identity.Matcher {
