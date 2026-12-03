@@ -122,7 +122,9 @@ for _ in $(seq 1 20); do c curl -sf -o /dev/null -x "$PROXY" http://mocksafe:808
 pass "scaled to 4 replicas"
 
 # 7. PDB and metrics
-kubectl -n $NS get pdb | grep -q credential-gateway || fail "PodDisruptionBudget missing"
+# Capture first: with pipefail, `grep -q` closing the pipe early can SIGPIPE kubectl and fail the step at random (exit 141).
+pdbs=$(kubectl -n $NS get pdb --no-headers)
+case "$pdbs" in *credential-gateway*) ;; *) fail "PodDisruptionBudget missing" ;; esac
 # Look at a pod that is not being deleted: after the rolling restart an old pod can still be
 # draining, and a draining pod correctly reports "not ready".
 ready=0
