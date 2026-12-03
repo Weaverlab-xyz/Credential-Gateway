@@ -644,7 +644,11 @@ func policyView(p broker.Policy) map[string]any {
 	if p.RefreshAhead > 0 {
 		ahead = p.RefreshAhead.String()
 	}
-	return map[string]any{"ttl": ttl, "refresh_ahead": ahead, "conditional": p.Conditional}
+	stale := "off"
+	if p.StaleIfError > 0 {
+		stale = p.StaleIfError.String()
+	}
+	return map[string]any{"ttl": ttl, "refresh_ahead": ahead, "conditional": p.Conditional, "stale_if_error": stale}
 }
 
 // cacheStats reports counters, a value-free listing of cached entries, and the effective

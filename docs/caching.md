@@ -50,8 +50,19 @@ cache:
 | `ttl` | How long a value is acceptable to this consumer, like `30s`, `5m`, `1h`. `off` (or `0`) means no caching. Maximum `24h`: a longer cache would outlive normal credential rotation, so it is refused when the config loads. |
 | `refresh_ahead` | When this much of the TTL is left, a hit also refreshes the value in the background, so requests rarely wait. Must be shorter than `ttl` (an inherited window longer than a short TTL is shortened to half of it). |
 | `conditional` | After the TTL, ask the Safe whether the secret **changed** (a cheap request) instead of reading it again. Default `true`. |
+| `stale_if_error` | If the Safe cannot be reached or is rate limiting, keep using the cached value for this long past its `ttl`. Default off. See below. |
 
 Bad values are rejected when the config is loaded or saved, never discovered at runtime.
+
+## Keeping applications up when the Safe is not (`stale_if_error`)
+
+With `stale_if_error: 10m` on a Safe (`cache_stale_if_error`), a connector or a CCP account, a value that is past its `ttl` is still served for up to 10 more minutes when reading the Safe **fails because it is unavailable or rate limiting** (a network error, a 5xx, a 429). Applications keep working through a Safe outage or maintenance window.
+
+- It never covers `not found`, `forbidden` or a failed login: removing a secret or a permission, or revoking the gateway's own access, still takes effect at once.
+- It never outlives a dynamic secret's lease.
+- While the Safe is failing, the gateway leaves it alone for a few seconds between attempts instead of retrying on every request, so an outage is not made worse.
+- Every stale response is recorded in the audit log (`served from the cache past its ttl`) and counted in `ccgateway_cache_events_total{event="served_stale"}` and on the Cache tab.
+- It is off by default. Do not use it for a credential that rotates faster than `ttl` plus `stale_if_error`: after a rotation the stale value no longer works, and the Safe being down is exactly when you cannot tell.
 
 ## How a request is served
 
