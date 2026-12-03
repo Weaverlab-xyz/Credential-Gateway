@@ -13,8 +13,6 @@ import (
 	"strings"
 	"text/template"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 )
 
@@ -243,7 +241,7 @@ func Load(dir string) (*Set, error) {
 			return nil, err
 		}
 		var c Connector
-		if err := yaml.Unmarshal(b, &c); err != nil {
+		if err := config.DecodeStrict(b, &c); err != nil {
 			return nil, fmt.Errorf("%s: %w", e.Name(), err)
 		}
 		if err := c.validate(); err != nil {

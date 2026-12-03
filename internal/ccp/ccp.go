@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -126,7 +127,14 @@ type lookup struct {
 	// filters are the optional CCP attributes the client supplied (keys: UserName, Address,
 	// Database, PolicyID), whether as parameters or inside Query.
 	filters map[string]string
+	// re holds the compiled patterns when QueryFormat=Regexp: each value is a regular expression
+	// that must match a whole account property, case-insensitively. nil = exact matching.
+	re map[string]*regexp.Regexp
 }
+
+// maxPattern bounds a client-supplied regular expression. Go's engine runs in linear time, so this
+// only keeps requests small.
+const maxPattern = 256
 
 // filterNames are the CCP attributes a client may filter by, in canonical spelling.
 var filterNames = []string{"UserName", "Address", "Database", "PolicyID"}
@@ -149,12 +157,14 @@ func parseLookup(q url.Values) (lookup, error) {
 			l.filters[n] = v
 		}
 	}
-	if f := q.Get("QueryFormat"); f != "" && !strings.EqualFold(f, "exact") {
-		return l, fmt.Errorf("unsupported QueryFormat %q (only Exact is supported)", f)
+	f := q.Get("QueryFormat")
+	regex := strings.EqualFold(f, "regexp")
+	if f != "" && !regex && !strings.EqualFold(f, "exact") {
+		return l, fmt.Errorf("unsupported QueryFormat %q (use Exact or Regexp)", f)
 	}
 	raw := q.Get("Query")
 	if raw == "" {
-		return l, nil
+		return l, compilePatterns(&l, regex)
 	}
 	set := func(dst *string, key, v string) error {
 		if *dst != "" && *dst != v {
@@ -197,7 +207,7 @@ func parseLookup(q url.Values) (lookup, error) {
 			return l, err
 		}
 	}
-	return l, nil
+	return l, compilePatterns(&l, regex)
 }
 
 func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
@@ -231,23 +241,34 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 		folder = "Root"
 	}
 
-	var acct *config.CCPAccount
-	for i := range h.Cfg.Accounts {
-		a := &h.Cfg.Accounts[i]
-		if lk.safe != "" && lk.object != "" && a.Safe == lk.safe && a.Object == lk.object {
-			acct = a
-			break
-		}
-	}
 	// Unknown account and unauthorized caller get the same answer so callers
 	// cannot enumerate what exists.
 	matched := h.matcher().Identify(r, appID, identity.CCP)
+	cands := h.find(lk)
+	var acct *config.CCPAccount
 	var caller string
 	var picked identity.Result
 	allowed := false
-	if acct != nil {
-		picked, allowed = identity.Pick(matched, acct.Callers)
-		caller = picked.Name
+	permitted := 0
+	for _, a := range cands {
+		if p, ok := identity.Pick(matched, a.Callers); ok {
+			permitted++
+			acct, picked, allowed, caller = a, p, true, p.Name
+		}
+	}
+	if permitted > 1 {
+		// Said only to a caller that may use more than one match, so it reveals nothing it could not already ask for.
+		ev.Outcome, ev.Detail = "denied", fmt.Sprintf("query matches %d accounts this caller may use", permitted)
+		h.Audit.Log(ev)
+		fail(w, http.StatusBadRequest, CodeBadRequest, "The query matches more than one account; give Safe and Object, or more of UserName and Address")
+		return
+	}
+	if permitted == 0 && len(cands) == 1 {
+		acct = cands[0] // for the audit detail below
+	}
+	if allowed {
+		lk.safe, lk.object = acct.Safe, acct.Object
+		ev.Ref["safe"], ev.Ref["object"] = acct.Safe, acct.Object
 	}
 	if !allowed {
 		ev.Outcome, ev.Detail = "denied", "unknown account or caller not permitted"
@@ -312,10 +333,11 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var fields map[string]string
+	readCtx, served := broker.WithServed(r.Context())
 	if pol, ok := h.Policies[AccountKey(acct.Safe, acct.Object)]; ok {
-		fields, err = h.Broker.GetWith(r.Context(), acct.Provider, provider.Ref(acct.Ref), pol)
+		fields, err = h.Broker.GetWith(readCtx, acct.Provider, provider.Ref(acct.Ref), pol)
 	} else {
-		fields, err = h.Broker.Get(r.Context(), acct.Provider, provider.Ref(acct.Ref))
+		fields, err = h.Broker.GetWith(readCtx, acct.Provider, provider.Ref(acct.Ref), h.Broker.Default(acct.Provider))
 	}
 	if err != nil {
 		ev.Outcome, ev.Detail = "error", errKind(err)
@@ -344,6 +366,9 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Outcome = "ok"
+	if served.Stale {
+		ev.Detail = "served from the cache past its ttl: the Safe was unavailable"
+	}
 	h.Audit.Log(ev)
 
 	w.Header().Set("Content-Type", "application/json")
@@ -355,6 +380,8 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 		"Name":     lk.object,
 		"Safe":     lk.safe,
 		"Folder":   folder,
+		// The gateway reads Safes; it never changes a password, so a change is never in progress.
+		"PasswordChangeInProcess": false,
 	}
 	if acct.Database != "" {
 		resp["Database"] = acct.Database
@@ -363,6 +390,73 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 		resp["PolicyID"] = acct.PolicyID
 	}
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// compilePatterns turns the lookup's values into whole-value, case-insensitive patterns when the
+// client asked for QueryFormat=Regexp.
+func compilePatterns(l *lookup, regex bool) error {
+	if !regex {
+		return nil
+	}
+	l.re = map[string]*regexp.Regexp{}
+	for key, v := range map[string]string{"Safe": l.safe, "Object": l.object, "UserName": l.filters["UserName"], "Address": l.filters["Address"],
+		"Database": l.filters["Database"], "PolicyID": l.filters["PolicyID"]} {
+		if v == "" {
+			continue
+		}
+		if len(v) > maxPattern {
+			return fmt.Errorf("%s pattern is longer than %d characters", key, maxPattern)
+		}
+		re, err := regexp.Compile("(?i)^(?:" + v + ")$")
+		if err != nil {
+			return fmt.Errorf("%s is not a valid regular expression", key)
+		}
+		l.re[key] = re
+	}
+	return nil
+}
+
+// find returns the configured accounts a request may mean. With Safe and Object both given and exact
+// matching it is the one account with that pair (the usual case, and what filters are then checked
+// against). Otherwise every account whose declared attributes all match: Safe and Object, and the
+// UserName, Address, Database and PolicyID the client supplied (an account that does not declare an
+// attribute the client asked for does not match). A request with only a Safe (or nothing) matches nothing.
+func (h *Handler) find(lk lookup) []*config.CCPAccount {
+	var out []*config.CCPAccount
+	exact := lk.re == nil && lk.safe != "" && lk.object != ""
+	if !exact && lk.object == "" && len(lk.filters) == 0 {
+		return nil // a Safe alone is never enough to pick an account
+	}
+	for i := range h.Cfg.Accounts {
+		a := &h.Cfg.Accounts[i]
+		if exact {
+			if a.Safe == lk.safe && a.Object == lk.object {
+				return []*config.CCPAccount{a}
+			}
+			continue
+		}
+		if lk.has("Safe", a.Safe, lk.safe) && lk.has("Object", a.Object, lk.object) &&
+			lk.has("UserName", a.UserName, lk.filters["UserName"]) && lk.has("Address", a.Address, lk.filters["Address"]) &&
+			lk.has("Database", a.Database, lk.filters["Database"]) && lk.has("PolicyID", a.PolicyID, lk.filters["PolicyID"]) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// has reports whether an account's value for key satisfies what the client asked for (anything, if it asked for nothing).
+func (l lookup) has(key, have, want string) bool {
+	switch {
+	case want == "":
+		return true
+	case have == "":
+		return false
+	case l.re != nil:
+		return l.re[key].MatchString(have)
+	case key == "UserName" || key == "Address":
+		return strings.EqualFold(have, want)
+	}
+	return have == want
 }
 
 // contentOf picks the value returned as Content: the account's content_field if it sets one,

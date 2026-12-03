@@ -18,20 +18,29 @@ function cacheBox(obj, getSafe) {
   };
   const inherited = () => {
     const sf = getSafe() || {};
-    return { ttl: sf.cache_ttl || 'off', ahead: sf.cache_refresh_ahead || 'off' };
+    return { ttl: sf.cache_ttl || 'off', ahead: sf.cache_refresh_ahead || 'off', stale: sf.cache_stale_if_error || 'off', neg: sf.cache_negative_ttl || 'off' };
   };
   const draw = () => {
     const inh = inherited();
     const ttl = h('input', { value: get('ttl'), placeholder: 'inherits the Safe: ' + inh.ttl });
+    const stale = h('input', { value: get('stale_if_error'), placeholder: 'inherits the Safe: ' + inh.stale });
+    const neg = h('input', { value: get('negative_ttl'), placeholder: 'inherits the Safe: ' + inh.neg });
+    const warm = h('input', { type: 'checkbox', style: 'width:auto' }); warm.checked = !!(obj.cache && obj.cache.warm);
+    warm.addEventListener('change', () => { obj.cache = obj.cache || {}; if (warm.checked) obj.cache.warm = true; else delete obj.cache.warm; if (!Object.keys(obj.cache).length) delete obj.cache; });
     const ahead = h('input', { value: get('refresh_ahead'), placeholder: 'inherits the Safe: ' + inh.ahead });
     ttl.addEventListener('input', () => set('ttl', ttl.value));
     ahead.addEventListener('input', () => set('refresh_ahead', ahead.value));
+    stale.addEventListener('input', () => set('stale_if_error', stale.value));
+    neg.addEventListener('input', () => set('negative_ttl', neg.value));
     box.replaceChildren(h('details', { open: !!obj.cache },
       h('summary', {}, 'Caching (optional)'),
       h('div', {},
         h('p', { class: 'help' }, 'How long this connector may reuse a value read from the Safe, like 30s, 5m or 1h (max 24h). Enter off to always read the Safe. Empty uses the Safe default. A rotating password should not be cached longer than its rotation interval.'),
         h('label', {}, 'Cache TTL'), ttl,
-        h('label', {}, 'Refresh ahead', h('div', { class: 'help' }, 'Refresh in the background when this much life is left, so requests rarely wait. Must be shorter than the TTL.')), ahead)));
+        h('label', {}, 'Refresh ahead', h('div', { class: 'help' }, 'Refresh in the background when this much life is left, so requests rarely wait. Must be shorter than the TTL.')), ahead,
+        h('label', {}, 'Serve stale if the Safe is unavailable', h('div', { class: 'help' }, 'Keep using a cached value this long past the TTL when the Safe cannot be reached or is rate limiting. Never covers a missing secret or a denied permission. Off by default.')), stale,
+        h('label', {}, 'Remember "not found"', h('div', { class: 'help' }, 'Remember that the secret was not found this long (max 5m), so a client that keeps asking does not make the gateway ask the Safe each time. A secret created in the meantime stays hidden that long.')), neg,
+        h('label', {}, h('span', {}, warm, ' Read into the cache at start'), h('div', { class: 'help' }, 'Reads this secret in the background when the gateway starts or its configuration changes, so the first request is served from the cache. Needs a cache TTL. For Password Safe it checks the account out like a request would.')))));
   };
   draw();
   return box;
@@ -68,6 +77,8 @@ function cacheView() {
         tile('Served from cache', served, 'hits ' + st.hits + ', confirmed unchanged ' + st.revalidated),
         tile('Read from the Safe', reads, 'full reads since start'),
         tile('Refreshed ahead', st.refreshed_ahead, 'background refreshes'),
+        tile('Served stale', st.served_stale, 'cached value used while the Safe was unavailable'),
+        tile('Not found, remembered', st.served_not_found, 'answered without asking the Safe'),
         tile('Errors', st.errors, 'failed reads')),
       h('div', { class: 'card' }, h('div', { class: 'row' },
         h('h2', {}, 'Cached values (' + st.entries.length + ')'),
@@ -79,9 +90,9 @@ function cacheView() {
           : h('p', { class: 'help' }, 'Nothing is cached right now. Values appear here after the first request for a Safe or connector that has a cache TTL.')),
       h('div', { class: 'card' }, h('h2', {}, 'Effective policies'),
         h('p', { class: 'help' }, 'What each Safe, connector and CCP account will actually do. An override replaces the Safe default for that connector or account.'),
-        h('table', {}, h('tr', {}, ['', 'Name', 'Safe', 'TTL', 'Refresh ahead', 'Check marker first', 'Source'].map(t => h('th', {}, t))),
-          ...data.safes.map(s => h('tr', {}, h('td', {}, 'safe'), h('td', {}, s.name), h('td', {}, ''), h('td', {}, s.ttl), h('td', {}, s.refresh_ahead), h('td', {}, s.conditional ? 'yes' : 'no'), h('td', {}, 'default'))),
-          ...data.consumers.map(c => h('tr', {}, h('td', {}, c.kind), h('td', {}, c.name), h('td', {}, c.safe), h('td', {}, c.ttl), h('td', {}, c.refresh_ahead), h('td', {}, c.conditional ? 'yes' : 'no'), h('td', {}, c.overridden ? 'override' : 'Safe default')))),
+        h('table', {}, h('tr', {}, ['', 'Name', 'Safe', 'TTL', 'Refresh ahead', 'Stale if error', 'Check marker first', 'Source'].map(t => h('th', {}, t))),
+          ...data.safes.map(s => h('tr', {}, h('td', {}, 'safe'), h('td', {}, s.name), h('td', {}, ''), h('td', {}, s.ttl), h('td', {}, s.refresh_ahead), h('td', {}, s.stale_if_error), h('td', {}, s.conditional ? 'yes' : 'no'), h('td', {}, 'default'))),
+          ...data.consumers.map(c => h('tr', {}, h('td', {}, c.kind), h('td', {}, c.name), h('td', {}, c.safe), h('td', {}, c.ttl), h('td', {}, c.refresh_ahead), h('td', {}, c.stale_if_error), h('td', {}, c.conditional ? 'yes' : 'no'), h('td', {}, c.overridden ? 'override' : 'Safe default')))),
         h('p', { class: 'help' }, 'Set a default on the Safe form, and an override on a connector or CCP account. "Check marker first" means that after the TTL the gateway asks the Safe whether the secret changed (a cheap request) instead of reading it again.'))
     );
   };

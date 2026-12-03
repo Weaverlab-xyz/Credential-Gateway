@@ -3,12 +3,15 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"math"
 	"net/http"
 	"reflect"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/approval"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
@@ -34,6 +37,16 @@ type State struct {
 	Conns    *connector.Set
 	CCP      http.Handler
 	Proxy    http.Handler
+	// Warm lists the consumers that ask to be read into the cache in the background after a load.
+	Warm []WarmTarget
+}
+
+// WarmTarget is one secret to read ahead of the first request.
+type WarmTarget struct {
+	Name     string // for the log: the connector name or the CCP account
+	Provider string
+	Ref      provider.Ref
+	Policy   broker.Policy
 }
 
 type App struct {
@@ -117,6 +130,16 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 		}
 		connPol[c.Name] = pol
 	}
+	var warm []WarmTarget
+	for _, c := range conns.All() {
+		if c.Cache.Warm {
+			if connPol[c.Name].TTL <= 0 {
+				br.Close()
+				return nil, fmt.Errorf("connector %s: cache.warm needs a cache ttl (its own or the Safe's): there is nothing to keep warm without one", c.Name)
+			}
+			warm = append(warm, WarmTarget{Name: "connector " + c.Name, Provider: c.Provider, Ref: provider.Ref(c.Ref), Policy: connPol[c.Name]})
+		}
+	}
 	acctPol := map[string]broker.Policy{}
 	for _, a := range cfg.Accounts {
 		pol, err := ResolvePolicy(br.Default(a.Provider), a.Cache)
@@ -125,13 +148,20 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 			return nil, fmt.Errorf("ccp account %s/%s: %w", a.Safe, a.Object, err)
 		}
 		acctPol[ccp.AccountKey(a.Safe, a.Object)] = pol
+		if a.Cache.Warm {
+			if pol.TTL <= 0 {
+				br.Close()
+				return nil, fmt.Errorf("ccp account %s/%s: cache.warm needs a cache ttl (its own or the Safe's): there is nothing to keep warm without one", a.Safe, a.Object)
+			}
+			warm = append(warm, WarmTarget{Name: "ccp account " + a.Safe + "/" + a.Object, Provider: a.Provider, Ref: provider.Ref(a.Ref), Policy: pol})
+		}
 	}
 	ident := identity.NewMatcher(cfg, log.Printf)
 	connLimits := ConnectorLimits(conns, cfg.FleetSize)
 	ccpLimit := CCPLimit(cfg)
 	return &State{
-		Limiters: limiters,
-		Cfg:      cfg, Broker: br, Conns: conns,
+		Limiters: limiters, Warm: warm,
+		Cfg: cfg, Broker: br, Conns: conns,
 		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al, Policies: acctPol, Identity: ident, CallerLimit: ccpLimit}).Routes(),
 		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca, Policies: connPol, Identity: ident, Limits: connLimits},
 	}, nil
@@ -211,7 +241,46 @@ func (a *App) load() error {
 	if fp, err := a.fingerprint(); err == nil {
 		a.lastFP.Store(fp)
 	}
+	if len(st.Warm) > 0 {
+		go a.warm(st)
+	}
 	return nil
+}
+
+// warmWorkers is how many secrets are read ahead at once. The Safe's own rate budget still applies to each read.
+const warmWorkers = 3
+
+// warm reads each secret that asked for it into the cache. A failure is logged (never with a value) and is not
+// fatal: the first request simply reads the Safe as it would have anyway. It stops if the state is replaced.
+func (a *App) warm(st *State) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	var wg sync.WaitGroup
+	var ok, failed atomic.Int32
+	work := make(chan WarmTarget)
+	for i := 0; i < warmWorkers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for t := range work {
+				if _, err := st.Broker.GetWith(ctx, t.Provider, t.Ref, t.Policy); err != nil {
+					failed.Add(1)
+					log.Printf("cache warm: %s: %v", t.Name, err)
+					continue
+				}
+				ok.Add(1)
+			}
+		}()
+	}
+	for _, t := range st.Warm {
+		if a.state.Load() != st {
+			break // superseded by a newer configuration
+		}
+		work <- t
+	}
+	close(work)
+	wg.Wait()
+	log.Printf("cache warm: %d read, %d failed", ok.Load(), failed.Load())
 }
 
 func (a *App) State() *State { return a.state.Load() }
@@ -249,6 +318,16 @@ func ResolvePolicy(base broker.Policy, over config.CachePolicy) (broker.Policy, 
 	}
 	if over.Conditional != nil {
 		pol.Conditional = *over.Conditional
+	}
+	if d, set, err := config.ParseCacheDuration(over.StaleIfError); err != nil {
+		return pol, err
+	} else if set {
+		pol.StaleIfError = d
+	}
+	if d, set, err := config.ParseCacheDuration(over.NegativeTTL); err != nil {
+		return pol, err
+	} else if set {
+		pol.NegativeTTL = d
 	}
 	if pol.TTL > 0 && pol.RefreshAhead >= pol.TTL {
 		pol.RefreshAhead = pol.TTL / 2
@@ -318,13 +397,13 @@ func (a *App) RegisterMetrics(r *metrics.Registry) {
 	r.Gauge("ccgateway_build_info", "Build information.", func() []metrics.Sample {
 		return []metrics.Sample{{Labels: map[string]string{"version": version.Version, "info": version.Info()}, Value: 1}}
 	})
-	r.CounterFunc("ccgateway_cache_events_total", "Cache outcomes: hit, miss, revalidated (confirmed unchanged), refetched, refreshed_ahead, error.", func() []metrics.Sample {
+	r.CounterFunc("ccgateway_cache_events_total", "Cache outcomes: hit, miss, revalidated (confirmed unchanged), refetched, refreshed_ahead, error, served_stale (a cached value used past its ttl because the Safe was unavailable), served_not_found (a remembered not-found answered without asking the Safe).", func() []metrics.Sample {
 		s := a.State().Broker.Stats()
 		ev := func(name string, v int64) metrics.Sample {
 			return metrics.Sample{Labels: map[string]string{"event": name}, Value: float64(v)}
 		}
 		return []metrics.Sample{ev("hit", s.Hits), ev("miss", s.Misses), ev("revalidated", s.Revalidated), ev("refetched", s.Refetched),
-			ev("refreshed_ahead", s.Ahead), ev("error", s.Errors)}
+			ev("refreshed_ahead", s.Ahead), ev("error", s.Errors), ev("served_stale", s.Stale), ev("served_not_found", s.Negative)}
 	})
 	r.Gauge("ccgateway_cache_entries", "Values currently cached, by Safe.", func() []metrics.Sample {
 		count := map[string]float64{}

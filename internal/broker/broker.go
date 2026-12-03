@@ -17,10 +17,16 @@
 // secret: no value is fetched and, for Password Safe, nothing is checked out. Only a
 // changed marker triggers a full fetch. With refresh-ahead, a hit near expiry
 // refreshes the entry in the background so callers rarely wait.
+//
+// Stale-if-error: a consumer can opt in to keep using a value past its TTL while the safe is
+// unreachable or rate limiting. It never covers a secret that is gone, a permission that was
+// removed or a failed login, and never outlives a lease. While the safe is failing, the broker
+// does not hit it on every request: it waits a few seconds between attempts.
 package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -30,12 +36,48 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 )
 
+// retryAfterFailure is how long the broker leaves a failing safe alone while it serves stale values.
+const retryAfterFailure = 5 * time.Second
+
 // Policy is how one consumer (a safe's default, a connector, a CCP account) wants
 // secrets cached.
 type Policy struct {
 	TTL          time.Duration // how long a value is acceptable to this consumer; 0 = no caching
 	RefreshAhead time.Duration // refresh in the background when this much life remains; 0 = off
 	Conditional  bool          // after TTL, revalidate by change marker rather than re-fetching
+	StaleIfError time.Duration // keep serving a value this long past TTL when the safe is unavailable; 0 = off
+	NegativeTTL  time.Duration // remember "not found" this long; 0 = off
+}
+
+// Served tells a caller how its value was obtained. Attach one to the context with WithServed.
+type Served struct {
+	Stale bool
+	Age   time.Duration
+}
+
+type servedKey struct{}
+
+// WithServed returns a context that makes GetWith report, in the returned Served, whether the value
+// came from the cache past its TTL because the safe was unavailable (so it can be audited).
+func WithServed(ctx context.Context) (context.Context, *Served) {
+	s := &Served{}
+	return context.WithValue(ctx, servedKey{}, s), s
+}
+
+func note(ctx context.Context, age time.Duration) {
+	if s, ok := ctx.Value(servedKey{}).(*Served); ok {
+		s.Stale, s.Age = true, age
+	}
+}
+
+// staleable reports whether a failure may be covered by a stale value: only outages and throttling.
+func staleable(err error) bool {
+	switch {
+	case errors.Is(err, provider.ErrNotFound), errors.Is(err, provider.ErrForbidden), errors.Is(err, provider.ErrUnauthorized),
+		errors.Is(err, context.Canceled):
+		return false
+	}
+	return true
 }
 
 type entry struct {
@@ -49,10 +91,13 @@ type entry struct {
 	marker     string
 	revoke     func(context.Context) error
 
+	negAt      time.Time // when the safe last said "not found" (zero = it did not)
+	negErr     error
+	retryAt    time.Time // while in the future, a failing safe is not asked again (stale values are served)
 	refreshing bool
 	dead       bool // removed from the cache; a late background refresh must discard its result
 
-	hits, revalidated, refetched, ahead int64
+	hits, revalidated, refetched, ahead, stale int64
 }
 
 // dropLocked zeroes the value and revokes any lease. The caller holds e.mu.
@@ -69,7 +114,7 @@ func (e *entry) dropLocked() {
 	e.hardExpiry = time.Time{}
 }
 
-type totals struct{ hits, misses, revalidated, refetched, ahead, errors atomic.Int64 }
+type totals struct{ hits, misses, revalidated, refetched, ahead, errors, stale, negative atomic.Int64 }
 
 type Broker struct {
 	providers map[string]provider.Provider
@@ -173,12 +218,28 @@ func (b *Broker) GetWith(ctx context.Context, name string, ref provider.Ref, pol
 		}
 	}
 
+	if pol.NegativeTTL > 0 && e.negErr != nil && now.Sub(e.negAt) < pol.NegativeTTL {
+		b.t.negative.Add(1)
+		return nil, e.negErr // the safe said "not found" a moment ago: do not ask again yet
+	}
+	canStale := e.fields != nil && pol.TTL > 0 && pol.StaleIfError > 0 && now.Sub(e.fetched) < pol.TTL+pol.StaleIfError
+	if canStale && now.Before(e.retryAt) {
+		return b.serveStale(ctx, e, now), nil // the safe failed a moment ago: do not ask again yet
+	}
 	b.t.misses.Add(1)
 	s, err := p.Get(ctx, ref)
 	if err != nil {
 		b.t.errors.Add(1)
+		if pol.NegativeTTL > 0 && errors.Is(err, provider.ErrNotFound) {
+			e.negAt, e.negErr = now, err
+		}
+		if canStale && staleable(err) {
+			e.retryAt = now.Add(retryAfterFailure)
+			return b.serveStale(ctx, e, now), nil
+		}
 		return nil, err
 	}
+	e.retryAt, e.negAt, e.negErr = time.Time{}, time.Time{}, nil
 	out := clone(s.Fields)
 	if s.Release != nil {
 		if err := s.Release(context.WithoutCancel(ctx)); err != nil {
@@ -203,6 +264,14 @@ func (b *Broker) GetWith(ctx context.Context, name string, ref provider.Ref, pol
 	// here would kill the credential before the caller can use it).
 	s.Zero()
 	return out, nil
+}
+
+// serveStale returns the cached value past its TTL. The caller holds e.mu.
+func (b *Broker) serveStale(ctx context.Context, e *entry, now time.Time) map[string]string {
+	e.stale++
+	b.t.stale.Add(1)
+	note(ctx, now.Sub(e.fetched))
+	return clone(e.fields)
 }
 
 // maybeRefreshAhead starts a background refresh when a hit is close to expiry. The
@@ -299,6 +368,7 @@ type EntryInfo struct {
 	Revalidated int64             `json:"revalidated"`
 	Refetched   int64             `json:"refetched"`
 	Ahead       int64             `json:"refreshed_ahead"`
+	Stale       int64             `json:"served_stale"`
 	Conditional bool              `json:"has_change_marker"`
 	LeaseSecs   int               `json:"lease_expires_in_seconds,omitempty"`
 }
@@ -312,12 +382,14 @@ type Snapshot struct {
 	Refetched   int64       `json:"refetched"`
 	Ahead       int64       `json:"refreshed_ahead"`
 	Errors      int64       `json:"errors"`
+	Stale       int64       `json:"served_stale"`
+	Negative    int64       `json:"served_not_found"`
 }
 
 // Stats returns counters and a value-free listing of cached entries.
 func (b *Broker) Stats() Snapshot {
 	s := Snapshot{Entries: []EntryInfo{}, Hits: b.t.hits.Load(), Misses: b.t.misses.Load(), Revalidated: b.t.revalidated.Load(),
-		Refetched: b.t.refetched.Load(), Ahead: b.t.ahead.Load(), Errors: b.t.errors.Load()}
+		Refetched: b.t.refetched.Load(), Ahead: b.t.ahead.Load(), Errors: b.t.errors.Load(), Stale: b.t.stale.Load(), Negative: b.t.negative.Load()}
 	b.mu.Lock()
 	es := make([]*entry, 0, len(b.entries))
 	for _, e := range b.entries {
@@ -329,7 +401,7 @@ func (b *Broker) Stats() Snapshot {
 		e.mu.Lock()
 		if e.fields != nil {
 			info := EntryInfo{Safe: e.provider, Ref: map[string]string(e.ref), AgeSeconds: int(now.Sub(e.fetched).Seconds()),
-				Hits: e.hits, Revalidated: e.revalidated, Refetched: e.refetched, Ahead: e.ahead, Conditional: e.marker != ""}
+				Hits: e.hits, Revalidated: e.revalidated, Refetched: e.refetched, Ahead: e.ahead, Stale: e.stale, Conditional: e.marker != ""}
 			if !e.hardExpiry.IsZero() {
 				info.LeaseSecs = int(e.hardExpiry.Sub(now).Seconds())
 			}
@@ -402,6 +474,8 @@ func (b *Broker) Adopt(old *Broker, keep func(safe string) bool) {
 	b.t.refetched.Add(old.t.refetched.Load())
 	b.t.ahead.Add(old.t.ahead.Load())
 	b.t.errors.Add(old.t.errors.Load())
+	b.t.stale.Add(old.t.stale.Load())
+	b.t.negative.Add(old.t.negative.Load())
 	old.mu.Lock()
 	moved := map[string]*entry{}
 	for k, e := range old.entries {

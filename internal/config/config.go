@@ -8,8 +8,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
 type Config struct {
@@ -139,6 +137,10 @@ type ProviderConfig struct {
 	// Optional extras for the Safe default: background refresh and conditional revalidation.
 	CacheRefreshAhead string `yaml:"cache_refresh_ahead,omitempty"`
 	CacheConditional  *bool  `yaml:"cache_conditional,omitempty"`
+	// CacheStaleIfError: serve a cached value this much past its ttl when the Safe is unreachable. Default off.
+	CacheStaleIfError string `yaml:"cache_stale_if_error,omitempty"`
+	// CacheNegativeTTL remembers "not found" for this long (max 5m). Default off.
+	CacheNegativeTTL string `yaml:"cache_negative_ttl,omitempty"`
 	// RateLimitRPS is the whole fleet's budget for this Safe in API calls per second (0 = no
 	// budget); each instance gets RateLimitRPS / fleet_size. RateLimitBurst is the bucket size.
 	RateLimitRPS   float64        `yaml:"rate_limit_rps,omitempty"`
@@ -177,7 +179,7 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	var c Config
-	if err := yaml.Unmarshal(b, &c); err != nil {
+	if err := DecodeStrict(b, &c); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	return &c, c.Validate()

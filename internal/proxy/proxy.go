@@ -209,7 +209,8 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 		ev.Ref["approved_by"], ev.Ref["grant"] = dec.Approver, dec.GrantID
 	}
 
-	fields, err := h.read(r.Context(), c)
+	readCtx, served := broker.WithServed(r.Context())
+	fields, err := h.read(readCtx, c)
 	if err != nil {
 		if d, throttled := provider.RetryAfterOf(err); throttled {
 			// The Safe (or the configured budget) says wait: 503 + Retry-After lets the client back off.
@@ -303,6 +304,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(w, resp.Body)
 	}
 	ev.Outcome, ev.Detail = "ok", strings.TrimSpace(resp.Status)
+	if served.Stale {
+		ev.Detail += "; served from the cache past its ttl: the Safe was unavailable"
+	}
 	if echoed {
 		ev.Detail += "; a response header carried the credential and was removed"
 	}
