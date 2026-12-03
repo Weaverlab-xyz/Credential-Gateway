@@ -111,7 +111,7 @@ func RenderIndex(entries []Entry) string {
 	}
 	w("## Not supported yet\n\n")
 	w("- APIs that need **more than one credential header** (for example Datadog's API key plus application key): a connector injects one header.\n")
-	w("- APIs that sign each request (**AWS SigV4**) or need an OAuth **token exchange** before each call.\n")
+	w("- APIs that sign each request (**AWS SigV4**) or need an OAuth **token exchange** before each call: out of scope.\n")
 	w("- Other CCP filters such as `UserName` or `Address` (the CCP endpoint supports Safe, Folder and Object).\n\n")
 	w("## Add your own\n\n")
 	w("Copy a file in `integrations/entries/`, change it, and run `go run ./tools/gen-integration-docs` to regenerate these pages. ")

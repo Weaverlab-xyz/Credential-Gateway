@@ -571,8 +571,6 @@ components:
             subject: {type: array, items: {type: string}}
             subject_prefix: {type: array, items: {type: string}}
             claims: {type: object, additionalProperties: {type: string}}
-            act_subject: {type: array, items: {type: string}, description: "For a delegation token (RFC 8693): the party presenting it, from the act claim."}
-            act_subject_prefix: {type: array, items: {type: string}}
         audit_claims: {type: array, items: {type: string}, description: Verified token claims to record in the audit log.}
         disabled: {type: boolean, description: The kill switch.}
         not_before: {type: string, format: date-time}
@@ -623,7 +621,7 @@ components:
           type: object
           required: [type]
           properties:
-            type: {type: string, enum: [basic, bearer, header, query, template, oauth2_client_credentials, aws_sigv4]}
+            type: {type: string, enum: [basic, bearer, header, query, template]}
           additionalProperties: true
         callers: {type: array, items: {type: string}}
         upstream_scheme: {type: string, enum: [http, https]}

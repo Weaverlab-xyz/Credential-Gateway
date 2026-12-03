@@ -31,18 +31,7 @@ Fields used: `password`.
 2. **Choose how it gets credentials.**
    - *Through the injecting proxy* (preferred for HTTP APIs): add a connector for each API the tools call, and point the MCP server's outbound traffic at the gateway's proxy (the standard `HTTPS_PROXY` setting, if it honors one). The server never holds the key.
    - *Through the CCP endpoint*: the tool asks for the credential at the moment it needs it, as in the **AI agent tool** entry, and drops it afterwards.
-3. **Attribute the agent, not only the gateway.** If your identity provider can issue delegation tokens (RFC 8693 token exchange with an actor), have the MCP gateway present one per agent or request. Then the audit log, per-run limits and approvals follow the agent, and you can require that only the MCP gateway may speak for it:
-
-       callers:
-         - name: agents-via-mcp-gateway
-           jwt:
-             issuer: https://login.example.com
-             audience: ccgateway
-             subject_prefix: ["agent:"]
-             act_subject: ["mcp-gateway-1"]
-           audit_claims: [run_id]
-
-4. For sensitive credentials add an **approval** and a short **expires** window to the caller; a **kill switch** (`disabled: true`) takes back its cached secrets and leases at once.
+3. For sensitive credentials add an **approval** and a short **expires** window to the caller; a **kill switch** (`disabled: true`) takes back its cached secrets and leases at once.
 
 ## Examples
 
@@ -56,7 +45,7 @@ export NODE_EXTRA_CA_CERTS=/etc/ssl/gateway-ca.pem   # Node-based servers; other
 
 ## Notes
 
-- Written from the gateway's own documentation and general knowledge of MCP deployments; not run against any particular MCP gateway or server. Which identity a given MCP gateway can present, whether it honors a proxy setting, and whether it can obtain delegation tokens differ by product: check its documentation.
+- Written from the gateway's own documentation and general knowledge of MCP deployments; not run against any particular MCP gateway or server. Which identity a given MCP gateway can present, whether it honors a proxy setting differ by product: check its documentation.
 - The gateway does not allow or block MCP servers or tools. Use your MCP governance tooling for that; this entry only covers supplying credentials.
 
 ---

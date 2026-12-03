@@ -194,7 +194,6 @@ function safesView() {
 const INJECT = {
   basic: 'HTTP Basic (username + password)', bearer: 'Bearer token', header: 'Custom header',
   query: 'Query parameter', template: 'Header from template',
-  oauth2_client_credentials: 'OAuth 2.0 client credentials (exchanged for a token)', aws_sigv4: 'AWS Signature Version 4',
 };
 
 function connectorsView() {
@@ -241,11 +240,6 @@ function connectorsView() {
         header: [inp('header', 'Header name', 'X-Api-Key'), inp('prefix', 'Value prefix', 'optional, e.g. "ApiKey "'), inp('field', 'Secret field', 'password (default)')],
         query: [inp('param', 'Parameter name', 'api_key'), inp('field', 'Secret field', 'password (default)')],
         template: [inp('header', 'Header name', 'Authorization'), inp('template', 'Template', 'Token {{.password}}')],
-        oauth2_client_credentials: [h('p', { class: 'help' }, 'The secret holds the client id (client_id, else username) and client secret (client_secret, else password). The gateway exchanges them at the token endpoint, keeps the token until it nearly expires, and sends it as a Bearer token. The application never sees the client secret.'),
-          inp('token_url', 'Token endpoint URL *', 'https://login.example.com/oauth/token'), inp('scope', 'Scope', 'optional, space-separated'), inp('audience', 'Audience', 'optional'),
-          inp('auth_style', 'Client authentication', 'basic (default) or body'), inp('client_id_field', 'Client id field', 'client_id (default)'), inp('client_secret_field', 'Client secret field', 'client_secret (default)')],
-        aws_sigv4: [h('p', { class: 'help' }, 'The secret holds an access key id (access_key_id, else username), secret access key (secret_access_key, else password) and optionally session_token. Each request is signed; the request body is read into memory to sign it (up to the connector\'s request body limit, 16 MiB by default).'),
-          inp('region', 'Region *', 'us-east-1'), inp('service', 'Service *', 'execute-api, s3, sts...'), inp('access_key_field', 'Access key id field', 'access_key_id (default)'), inp('secret_key_field', 'Secret access key field', 'secret_access_key (default)'), inp('session_token_field', 'Session token field', 'session_token (default)')],
       }[i.type]));
     };
     injSel.addEventListener('change', () => { o.inject = { type: injSel.value }; drawInj(); });
@@ -353,8 +347,6 @@ function callersView() {
         field('Subjects (exact)', jwtList('subject', 'system:serviceaccount:billing:api')),
         field('Subject prefixes', jwtList('subject_prefix', 'system:serviceaccount:billing:')),
         field('Other claims (key=value)', claims),
-        field('Acting party (delegation tokens)', jwtList('act_subject', 'mcp-gateway-1'), 'For a token issued so one party acts for another (RFC 8693): the party presenting it, from the act claim, for example an MCP gateway speaking for an agent. The subject rules above then describe the agent.'),
-        field('Acting party prefixes', jwtList('act_subject_prefix', 'mcp-gateway-')),
         field('Claims to record in the audit log', list('audit_claims', 'azp\nrun_id', c, 2), 'Names of verified token claims (an agent id, a run id) written to the audit log with every request this caller makes. Only the claims listed here are logged.'),
         field('Key set URL (optional)', jwtText('jwks_url', 'https://.../keys'), 'Default: the issuer\'s discovery document.'),
         field('Key set FILE (optional)', jwtText('jwks_file', '/etc/ccgateway/jwks.json'), 'For private clusters: export the key set into a mounted file.'),

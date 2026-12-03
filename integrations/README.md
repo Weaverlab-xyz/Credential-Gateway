@@ -121,7 +121,7 @@ There are two kinds:
 ## Not supported yet
 
 - APIs that need **more than one credential header** (for example Datadog's API key plus application key): a connector injects one header.
-- APIs that sign each request (**AWS SigV4**) or need an OAuth **token exchange** before each call.
+- APIs that sign each request (**AWS SigV4**) or need an OAuth **token exchange** before each call: out of scope.
 - Other CCP filters such as `UserName` or `Address` (the CCP endpoint supports Safe, Folder and Object).
 
 ## Add your own

@@ -65,26 +65,6 @@ func subjectAndClaimsMatch(j *config.JWTMatch, res *jwtResult) bool {
 			return false
 		}
 	}
-	if len(j.ActSubject) > 0 || len(j.ActSubjectPrefix) > 0 {
-		chain := ActChain(res.claims)
-		if len(chain) == 0 {
-			return false // the token is not a delegation token
-		}
-		ok := false
-		for _, s := range j.ActSubject {
-			if chain[0] == s {
-				ok = true
-			}
-		}
-		for _, pre := range j.ActSubjectPrefix {
-			if strings.HasPrefix(chain[0], pre) {
-				ok = true
-			}
-		}
-		if !ok {
-			return false
-		}
-	}
 	for k, want := range j.Claims {
 		got, _ := res.claims[k].(string)
 		if got == "" || got != want {
@@ -92,26 +72,6 @@ func subjectAndClaimsMatch(j *config.JWTMatch, res *jwtResult) bool {
 		}
 	}
 	return true
-}
-
-// maxActDepth bounds how deep a chain of delegation is read.
-const maxActDepth = 5
-
-// ActChain returns the "act" claim of a delegation token (RFC 8693) as a list of subjects, the
-// outermost actor (the party presenting the token) first, then whoever it was itself acting for.
-// A token with no act claim gives an empty list.
-func ActChain(claims map[string]any) []string {
-	var chain []string
-	cur, _ := claims["act"].(map[string]any)
-	for i := 0; cur != nil && i < maxActDepth; i++ {
-		sub, _ := cur["sub"].(string)
-		if sub == "" {
-			break
-		}
-		chain = append(chain, Clean(sub, maxClaimLen))
-		cur, _ = cur["act"].(map[string]any)
-	}
-	return chain
 }
 
 // jwtVerifier checks tokens from one issuer for one audience. It is created lazily so the gateway

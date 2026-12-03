@@ -44,8 +44,6 @@ type Actor struct {
 	Issuer  string            `json:"issuer,omitempty"`
 	Via     []string          `json:"via,omitempty"`
 	Claims  map[string]string `json:"claims,omitempty"`
-	// ActedBy: who presented a delegation token on Subject's behalf, outermost first.
-	ActedBy []string `json:"acted_by,omitempty"`
 }
 
 type Logger struct {
