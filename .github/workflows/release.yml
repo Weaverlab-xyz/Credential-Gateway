@@ -19,6 +19,11 @@ jobs:
   binaries:
     name: Binaries
     runs-on: ubuntu-latest
+    # Keyless signing of the checksums asks GitHub for an OIDC identity token; without id-token: write cosign
+    # falls back to an interactive device flow and the job fails after five minutes.
+    permissions:
+      contents: read
+      id-token: write
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
