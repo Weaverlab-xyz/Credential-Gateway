@@ -1,6 +1,6 @@
 name: release
 
-# Push a tag like v0.1.0 to publish: signed binaries + checksums (GitHub release), a multi-arch
+# Push a tag like v26.0.0 to publish: signed binaries + checksums (GitHub release), a multi-arch
 # container image and the Helm chart (ghcr.io, OCI). Run it by hand on a branch to dry-run the
 # builds without publishing anything.
 on:

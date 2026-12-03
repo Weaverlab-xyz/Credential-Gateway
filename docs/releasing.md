@@ -10,8 +10,10 @@ Every release is built by the `release` workflow from a version tag and publishe
 
 ## Install a release
 
+The examples use `26.0.0`; substitute the version you want. The chart in a checkout reads `0.1.0` as a placeholder: the release workflow stamps the real version when it packages the chart.
+
 ```powershell
-helm install gateway oci://ghcr.io/weaverlab-xyz/charts/credential-gateway --version 0.1.0 -n credential-gateway --create-namespace -f values.yaml
+helm install gateway oci://ghcr.io/weaverlab-xyz/charts/credential-gateway --version 26.0.0 -n credential-gateway --create-namespace -f values.yaml
 ```
 
 The chart pulls the image of the same version. See [kubernetes.md](kubernetes.md) for the values.
@@ -29,7 +31,7 @@ cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json `
 Image and chart:
 
 ```powershell
-cosign verify ghcr.io/weaverlab-xyz/credential-gateway:0.1.0 `
+cosign verify ghcr.io/weaverlab-xyz/credential-gateway:26.0.0 `
   --certificate-identity-regexp "^https://github.com/Weaverlab-xyz/Credential-Gateway/.github/workflows/release.yml@refs/tags/v" `
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -37,7 +39,7 @@ cosign verify ghcr.io/weaverlab-xyz/credential-gateway:0.1.0 `
 ## Cut a release (maintainers)
 
 1. Make sure `main` is green.
-2. Tag and push: `git tag v0.1.0; git push origin v0.1.0`.
+2. Tag and push: `git tag v26.0.0; git push origin v26.0.0`. Versions are calendar-based, `YY.MINOR.PATCH`: the first number is the year, the second counts feature releases within the year (starting at 0), the third counts fixes to one of them. They are still valid semantic versions, so Helm and image tooling accept them.
 3. The workflow builds, signs and publishes, then creates the GitHub release with generated notes.
 
 To rehearse without publishing, run the `release` workflow by hand on a branch (Actions tab → release → Run workflow): it builds everything and uploads the results as workflow artifacts, but pushes and signs nothing.
