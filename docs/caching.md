@@ -50,6 +50,8 @@ cache:
 | `ttl` | How long a value is acceptable to this consumer, like `30s`, `5m`, `1h`. `off` (or `0`) means no caching. Maximum `24h`: a longer cache would outlive normal credential rotation, so it is refused when the config loads. |
 | `refresh_ahead` | When this much of the TTL is left, a hit also refreshes the value in the background, so requests rarely wait. Must be shorter than `ttl` (an inherited window longer than a short TTL is shortened to half of it). |
 | `conditional` | After the TTL, ask the Safe whether the secret **changed** (a cheap request) instead of reading it again. Default `true`. |
+| `negative_ttl` | Remember a "not found" answer for this long (max `5m`), so a client that keeps asking for a missing secret does not make the gateway ask the Safe every time. A secret created in the meantime stays hidden that long. Never applied to "forbidden" or errors. Default off. |
+| `warm` | Connectors and CCP accounts only: read the secret into the cache in the background when the gateway starts or its configuration changes, so the first request is a cache hit. Needs a `ttl`. Reads are paced by the Safe's rate budget; a failure is logged and the first request reads the Safe as usual. For Password Safe a warm read checks the account out exactly as a request would, so leave it off where check-in rotates the password. Default off. |
 | `stale_if_error` | If the Safe cannot be reached or is rate limiting, keep using the cached value for this long past its `ttl`. Default off. See below. |
 
 Bad values are rejected when the config is loaded or saved, never discovered at runtime.

@@ -601,3 +601,51 @@ func TestStaleIfErrorRecoversWhenTheSafeComesBack(t *testing.T) {
 		t.Fatalf("once the safe is back the fresh value must be used, got %s", got)
 	}
 }
+
+func TestNegativeTTLRemembersNotFoundAndNothingElse(t *testing.T) {
+	f := newFake()
+	f.set(func(f *fake) { f.getErr = provider.ErrNotFound })
+	b := newBroker(f)
+	pol := broker.Policy{TTL: time.Minute, NegativeTTL: 200 * time.Millisecond}
+	var calls atomic.Int32
+	// count Get calls through the fake: gens only counts successes, so use a failing probe
+	for i := 0; i < 4; i++ {
+		if _, err := b.GetWith(context.Background(), "f", ref, pol); !errors.Is(err, provider.ErrNotFound) {
+			t.Fatalf("want not found, got %v", err)
+		}
+		calls.Add(1)
+	}
+	if b.Stats().Errors != 1 {
+		t.Fatalf("the safe should have been asked once, errors=%d", b.Stats().Errors)
+	}
+	if b.Stats().Negative != 3 {
+		t.Fatalf("three answers should come from the remembered result: %+v", b.Stats())
+	}
+	// once the secret exists and the memory has expired, it is found
+	f.set(func(f *fake) { f.getErr = nil })
+	time.Sleep(250 * time.Millisecond)
+	if got := get(t, b, pol); got != "pw-v1" {
+		t.Fatalf("after the window the safe is asked again: %s", got)
+	}
+}
+
+func TestNegativeTTLIsOffByDefaultAndIgnoresForbidden(t *testing.T) {
+	f := newFake()
+	f.set(func(f *fake) { f.getErr = provider.ErrNotFound })
+	b := newBroker(f)
+	for i := 0; i < 3; i++ {
+		_, _ = b.GetWith(context.Background(), "f", ref, broker.Policy{TTL: time.Minute})
+	}
+	if b.Stats().Errors != 3 {
+		t.Fatalf("without negative_ttl every request asks the safe: %d", b.Stats().Errors)
+	}
+	f.set(func(f *fake) { f.getErr = provider.ErrForbidden })
+	pol := broker.Policy{TTL: time.Minute, NegativeTTL: time.Minute}
+	before := b.Stats().Errors
+	for i := 0; i < 3; i++ {
+		_, _ = b.GetWith(context.Background(), "f", ref, pol)
+	}
+	if b.Stats().Errors-before != 3 {
+		t.Fatal("forbidden must never be remembered")
+	}
+}

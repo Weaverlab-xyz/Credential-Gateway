@@ -46,6 +46,7 @@ type Policy struct {
 	RefreshAhead time.Duration // refresh in the background when this much life remains; 0 = off
 	Conditional  bool          // after TTL, revalidate by change marker rather than re-fetching
 	StaleIfError time.Duration // keep serving a value this long past TTL when the safe is unavailable; 0 = off
+	NegativeTTL  time.Duration // remember "not found" this long; 0 = off
 }
 
 // Served tells a caller how its value was obtained. Attach one to the context with WithServed.
@@ -90,6 +91,8 @@ type entry struct {
 	marker     string
 	revoke     func(context.Context) error
 
+	negAt      time.Time // when the safe last said "not found" (zero = it did not)
+	negErr     error
 	retryAt    time.Time // while in the future, a failing safe is not asked again (stale values are served)
 	refreshing bool
 	dead       bool // removed from the cache; a late background refresh must discard its result
@@ -111,7 +114,7 @@ func (e *entry) dropLocked() {
 	e.hardExpiry = time.Time{}
 }
 
-type totals struct{ hits, misses, revalidated, refetched, ahead, errors, stale atomic.Int64 }
+type totals struct{ hits, misses, revalidated, refetched, ahead, errors, stale, negative atomic.Int64 }
 
 type Broker struct {
 	providers map[string]provider.Provider
@@ -215,6 +218,10 @@ func (b *Broker) GetWith(ctx context.Context, name string, ref provider.Ref, pol
 		}
 	}
 
+	if pol.NegativeTTL > 0 && e.negErr != nil && now.Sub(e.negAt) < pol.NegativeTTL {
+		b.t.negative.Add(1)
+		return nil, e.negErr // the safe said "not found" a moment ago: do not ask again yet
+	}
 	canStale := e.fields != nil && pol.TTL > 0 && pol.StaleIfError > 0 && now.Sub(e.fetched) < pol.TTL+pol.StaleIfError
 	if canStale && now.Before(e.retryAt) {
 		return b.serveStale(ctx, e, now), nil // the safe failed a moment ago: do not ask again yet
@@ -223,13 +230,16 @@ func (b *Broker) GetWith(ctx context.Context, name string, ref provider.Ref, pol
 	s, err := p.Get(ctx, ref)
 	if err != nil {
 		b.t.errors.Add(1)
+		if pol.NegativeTTL > 0 && errors.Is(err, provider.ErrNotFound) {
+			e.negAt, e.negErr = now, err
+		}
 		if canStale && staleable(err) {
 			e.retryAt = now.Add(retryAfterFailure)
 			return b.serveStale(ctx, e, now), nil
 		}
 		return nil, err
 	}
-	e.retryAt = time.Time{}
+	e.retryAt, e.negAt, e.negErr = time.Time{}, time.Time{}, nil
 	out := clone(s.Fields)
 	if s.Release != nil {
 		if err := s.Release(context.WithoutCancel(ctx)); err != nil {
@@ -373,12 +383,13 @@ type Snapshot struct {
 	Ahead       int64       `json:"refreshed_ahead"`
 	Errors      int64       `json:"errors"`
 	Stale       int64       `json:"served_stale"`
+	Negative    int64       `json:"served_not_found"`
 }
 
 // Stats returns counters and a value-free listing of cached entries.
 func (b *Broker) Stats() Snapshot {
 	s := Snapshot{Entries: []EntryInfo{}, Hits: b.t.hits.Load(), Misses: b.t.misses.Load(), Revalidated: b.t.revalidated.Load(),
-		Refetched: b.t.refetched.Load(), Ahead: b.t.ahead.Load(), Errors: b.t.errors.Load(), Stale: b.t.stale.Load()}
+		Refetched: b.t.refetched.Load(), Ahead: b.t.ahead.Load(), Errors: b.t.errors.Load(), Stale: b.t.stale.Load(), Negative: b.t.negative.Load()}
 	b.mu.Lock()
 	es := make([]*entry, 0, len(b.entries))
 	for _, e := range b.entries {
@@ -464,6 +475,7 @@ func (b *Broker) Adopt(old *Broker, keep func(safe string) bool) {
 	b.t.ahead.Add(old.t.ahead.Load())
 	b.t.errors.Add(old.t.errors.Load())
 	b.t.stale.Add(old.t.stale.Load())
+	b.t.negative.Add(old.t.negative.Load())
 	old.mu.Lock()
 	moved := map[string]*entry{}
 	for k, e := range old.entries {
