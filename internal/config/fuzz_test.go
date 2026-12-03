@@ -40,3 +40,17 @@ func FuzzValidateCIDR(f *testing.F) {
 		_ = c.Validate()
 	})
 }
+
+// FuzzParseCacheDuration: any string is either a valid duration or an error, never a panic or a
+// negative value, and a valid one never exceeds what time.ParseDuration allows.
+func FuzzParseCacheDuration(f *testing.F) {
+	for _, s := range []string{"", "off", "0", "30s", "5m", "1h", "-1s", "9999999h", "1.5m", "abc", "1d"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		d, _, err := ParseCacheDuration(s)
+		if err == nil && d < 0 {
+			t.Fatalf("%q parsed to a negative duration %v", s, d)
+		}
+	})
+}

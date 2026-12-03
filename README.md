@@ -71,6 +71,7 @@ Other commands: `ccgateway version`, `ccgateway -verify-audit audit.jsonl`, `ccg
 | Run it | [deployment.md](docs/deployment.md) (Linux, Windows, container), [kubernetes.md](docs/kubernetes.md), [operations.md](docs/operations.md), [caching.md](docs/caching.md) |
 | Watch and audit it | [operations.md](docs/operations.md) (probes, metrics, tracing), [audit-sinks.md](docs/audit-sinks.md) |
 | Automate it | [management-api.md](docs/management-api.md) (OpenAPI, Swagger UI, OAuth 2.0) |
+| Understand the risks, and what has been verified | [threat-model.md](docs/threat-model.md), [verification.md](docs/verification.md) |
 | Release or publish it | [releasing.md](docs/releasing.md), [public-release-checklist.md](docs/public-release-checklist.md) |
 | Report a vulnerability or contribute | [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md) |
 

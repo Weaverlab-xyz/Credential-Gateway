@@ -13,7 +13,7 @@ Several protections are only available once the repository is public (or on a pa
 ## Before flipping the visibility
 
 - [ ] Run the `release` workflow by hand on `main` (dry run) and confirm every build succeeds.
-- [ ] Verify against a real Password Safe, Secrets Safe and Workload Credentials tenant (use *Test connection* in the console), and mark the docs accordingly. The integrations marked "from-docs" are unverified until someone runs them.
+- [ ] Verify against a real Password Safe, Secrets Safe and Workload Credentials tenant by working through [verification.md](verification.md), and record each result in its status table. The integrations marked "from-docs" are unverified until someone runs them.
 - [ ] Re-read the README and getting-started guide as a stranger would; check every link.
 - [ ] Decide the support statement in `README.md` ("Support and status") and the owner for security reports.
 

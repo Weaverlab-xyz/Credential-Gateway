@@ -21,3 +21,5 @@ jobs:
       - run: go test -run '^$' -fuzz '^FuzzMergeSections$' -fuzztime 120s ./internal/config
       - run: go test -run '^$' -fuzz '^FuzzValidateCIDR$' -fuzztime 60s ./internal/config
       - run: go test -run '^$' -fuzz '^FuzzTemplateInject$' -fuzztime 120s ./internal/connector
+      - run: go test -run '^$' -fuzz '^FuzzParseCacheDuration$' -fuzztime 30s ./internal/config
+      - run: go test -run '^$' -fuzz '^FuzzParseLookup$' -fuzztime 60s ./internal/ccp
