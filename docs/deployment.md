@@ -92,12 +92,55 @@ docker run -d --name ccgateway --restart unless-stopped \
   ccgateway
 ```
 
-The image runs as a non-root user. Mount the config folder at `/etc/ccgateway` (the entrypoint is
+The image runs as a non-root user (uid 65532). Mount the config folder at `/etc/ccgateway` (the entrypoint is
 `ccgateway -config /etc/ccgateway/config.yaml`) and secrets as files under `/run/secrets`, referenced by `*_file` options.
+
+An empty config volume means the gateway cannot start. Create the first configuration once, **before** the `docker run` above. The volume must be
+writable by the image's user, and the entrypoint has to be overridden because the image's own entrypoint is the server:
+
+```bash
+docker volume create ccgateway-config
+docker run --rm -v ccgateway-config:/v busybox chown 65532:65532 /v
+docker run --rm --entrypoint /ccgateway -v ccgateway-config:/etc/ccgateway \
+  ghcr.io/weaverlab-xyz/credential-gateway:26.0.0 init -dir /etc/ccgateway -listen 0.0.0.0
+docker run --rm -v ccgateway-config:/etc/ccgateway busybox cat /etc/ccgateway/admin.token   # the console password
+```
+
+`-listen 0.0.0.0` matters inside a container: `init` otherwise binds to `127.0.0.1`, which a published port cannot reach. Publish the console only on the
+host's loopback, as in the example (`-p 127.0.0.1:9443:9443`). The `init` command uses the published image; if you built your own as `ccgateway`, use that name there instead.
 The console is the easiest way to configure a container: bind it to `127.0.0.1` and reach it with an SSH tunnel or `kubectl port-forward`.
 
 In **Kubernetes**, use a Secret mounted as files (or a projected service-account token for Workload Credentials workload
 identity), a ConfigMap or PVC for `/etc/ccgateway`, and a `/healthz` readiness probe on the CCP port.
+
+## Cloud container services (Azure Container Apps, ECS/Fargate, Cloud Run)
+
+The image is an ordinary container, so it should run on a managed container service. **This is untested**: CI exercises plain Docker and
+Kubernetes only, so treat a first deployment on one of these as a verification exercise. What to plan for:
+
+- **Configuration.** The gateway needs a `config.yaml` at `/etc/ccgateway`. Provide it from a mounted volume, secret or config file, or build a small
+  image on top of this one that contains it. The console saves edits back to that file, so on a service with no writable volume an edit is lost at the next
+  restart. Manage the config as code and make the console a viewer:
+
+  ```yaml
+  admin:
+    read_only: true        # the console refuses saves; use Copy YAML and change the source
+  audit_file: stdout       # audit records on standard output for the platform's log collector
+  ```
+
+- **Several instances.** Replicas share nothing, so each keeps its own cache and rate budget. Set `fleet_size` to the *maximum* number of replicas
+  you allow, so the fleet never exceeds a Safe's rate limit ([operations.md](operations.md)).
+- **Who the callers are.** The best identity is the platform's own: the cloud service identity token of the calling workload, checked as an identity token
+  ([caller-identity.md](caller-identity.md)). A shared token also works. If a load balancer sits in front, list it in `trusted_proxies` if you also match on network range.
+- **Secrets.** Use the platform's secret store mounted as files and reference them with `*_file` options, as for Docker. Do not put values in environment variables
+  visible to everyone who can read the service definition.
+- **Ports.** The proxy (`3128`) is plain TCP carrying HTTP proxy requests, and HTTPS clients use `CONNECT`. The service must pass raw TCP through to the container
+  (for example TCP ingress on Container Apps, or a network load balancer in front of Fargate). A service that only forwards HTTP requests, such as Cloud Run, is not a fit
+  for the proxy; it can still serve the CCP endpoint (`8443`). The CCP listener needs a certificate and key mounted into the container, as in the Docker example.
+- **Health.** Use `GET /healthz` (CCP port) for liveness and `GET /readyz` on the ops port (`8081`) for readiness. Allow time for graceful shutdown (`shutdown_delay`)
+  when the platform replaces an instance.
+
+These points follow from how the platforms document their networking; none has been run against the gateway.
 
 ## Health and monitoring
 
