@@ -61,17 +61,17 @@ func runMigrate(stdout, stderr io.Writer, in, outDir, cfgPath string, template b
 		fmt.Fprintln(stderr, "migrate:", err)
 		return 1
 	}
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
+	if err := os.MkdirAll(outDir, 0o750); err != nil {
 		fmt.Fprintln(stderr, "migrate:", err)
 		return 1
 	}
 	fragPath := filepath.Join(outDir, "migration-callers-accounts.yaml")
 	repPath := filepath.Join(outDir, "migration-report.md")
-	if err := os.WriteFile(fragPath, frag, 0o644); err != nil {
+	if err := os.WriteFile(fragPath, frag, 0o600); err != nil {
 		fmt.Fprintln(stderr, "migrate:", err)
 		return 1
 	}
-	if err := os.WriteFile(repPath, []byte(migrate.Report(res, len(rows))), 0o644); err != nil {
+	if err := os.WriteFile(repPath, []byte(migrate.Report(res, len(rows))), 0o600); err != nil {
 		fmt.Fprintln(stderr, "migrate:", err)
 		return 1
 	}
