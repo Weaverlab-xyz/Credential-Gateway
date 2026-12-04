@@ -170,3 +170,23 @@ func TestReportMentionsDecisions(t *testing.T) {
 		}
 	}
 }
+
+func TestOversizedInventoryIsAnErrorNotATruncation(t *testing.T) {
+	big := "app_id,safe,object\n" + strings.Repeat("a,b,c\n", maxInventory/6+10)
+	if _, _, err := Parse(strings.NewReader(big)); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("want a too-large error, got %v", err)
+	}
+}
+
+func TestVeryWideAllowedMachinesAreFlagged(t *testing.T) {
+	for _, cidr := range []string{"0.0.0.0/0", "10.0.0.0/7", "::/0"} {
+		res := Build(mustParse(t, "app_id,safe,object,allowed_machines,provider,ref\nweb,S,O,"+cidr+",p,title=x\n"), nil)
+		if !hasFinding(res, "action", "almost everything") {
+			t.Errorf("%s: expected a wide-range finding: %+v", cidr, res.Findings)
+		}
+	}
+	res := Build(mustParse(t, "app_id,safe,object,allowed_machines,provider,ref\nweb,S,O,10.0.0.0/8,p,title=x\n"), nil)
+	if hasFinding(res, "action", "almost everything") {
+		t.Error("a /8 is wide but not flagged")
+	}
+}

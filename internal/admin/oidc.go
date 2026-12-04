@@ -31,9 +31,13 @@ const (
 	oidcStateTTL = 10 * time.Minute
 )
 
+// maxPendingPerIP is how many unfinished sign-ins one address may have at once.
+const maxPendingPerIP = 20
+
 type pendingLogin struct {
 	verifier, nonce string
 	exp             time.Time
+	ip              string // who started it, so one address cannot use up every slot
 }
 
 type oidcAuth struct {
@@ -154,7 +158,7 @@ func (s *Server) oidcLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.oidc.discover(r.Context())
 	if err != nil {
-		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "error", Detail: "sso: identity provider discovery failed", Caller: clientIP(r)})
+		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "error", Detail: "sso: identity provider discovery failed", Caller: s.clientAddr(r)})
 		http.Error(w, "the identity provider is unavailable; try again or use the admin token", http.StatusBadGateway)
 		return
 	}
@@ -165,12 +169,21 @@ func (s *Server) oidcLogin(w http.ResponseWriter, r *http.Request) {
 			delete(s.oidc.pending, k)
 		}
 	}
-	if len(s.oidc.pending) > 1000 { // bound memory against login floods
+	ip := s.clientAddr(r)
+	mine := 0
+	for _, v := range s.oidc.pending {
+		if v.ip == ip {
+			mine++
+		}
+	}
+	// bound memory against login floods, and keep one address from using every slot (which would block
+	// everyone else's sign-in for the lifetime of the attempts)
+	if len(s.oidc.pending) > 1000 || mine >= maxPendingPerIP {
 		s.oidc.mu.Unlock()
 		http.Error(w, "too many sign-in attempts; try again shortly", http.StatusTooManyRequests)
 		return
 	}
-	s.oidc.pending[state] = pendingLogin{verifier: verifier, nonce: nonce, exp: time.Now().Add(oidcStateTTL)}
+	s.oidc.pending[state] = pendingLogin{verifier: verifier, nonce: nonce, exp: time.Now().Add(oidcStateTTL), ip: ip}
 	s.oidc.mu.Unlock()
 
 	// Lax (not Strict) because the IdP redirects back with a top-level cross-site navigation.
@@ -184,7 +197,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	ip := clientIP(r)
+	ip := s.clientAddr(r)
 	fail := func(code, detail string) {
 		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "sso: " + detail, Caller: ip})
 		http.Redirect(w, r, "/?error="+code, http.StatusFound)

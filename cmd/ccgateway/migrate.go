@@ -20,13 +20,14 @@ func migrateCommand(args []string) {
 	outDir := fs.String("out", ".", "folder to write migration-callers-accounts.yaml and migration-report.md to")
 	cfgPath := fs.String("config", "", "your existing config.yaml: its Safes are checked against, and names already in use are avoided")
 	template := fs.Bool("template", false, "print an example inventory file and exit")
+	force := fs.Bool("force", false, "overwrite migration-callers-accounts.yaml and migration-report.md if they exist")
 	_ = fs.Parse(args) // ExitOnError: never returns an error
-	os.Exit(runMigrate(os.Stdout, os.Stderr, *in, *outDir, *cfgPath, *template))
+	os.Exit(runMigrate(os.Stdout, os.Stderr, *in, *outDir, *cfgPath, *template, *force))
 }
 
 // runMigrate returns the exit code: 0 when everything mapped with nothing left to decide, 1 on an error,
 // 2 when output was written but items need a decision.
-func runMigrate(stdout, stderr io.Writer, in, outDir, cfgPath string, template bool) int {
+func runMigrate(stdout, stderr io.Writer, in, outDir, cfgPath string, template, force bool) int {
 	if template {
 		fmt.Fprint(stdout, migrate.Template)
 		return 0
@@ -67,6 +68,14 @@ func runMigrate(stdout, stderr io.Writer, in, outDir, cfgPath string, template b
 	}
 	fragPath := filepath.Join(outDir, "migration-callers-accounts.yaml")
 	repPath := filepath.Join(outDir, "migration-report.md")
+	if !force {
+		for _, p := range []string{fragPath, repPath} {
+			if _, err := os.Lstat(p); err == nil {
+				fmt.Fprintf(stderr, "migrate: %s already exists; use a new -out folder, or -force to overwrite it\n", p)
+				return 1
+			}
+		}
+	}
 	if err := os.WriteFile(fragPath, frag, 0o600); err != nil {
 		fmt.Fprintln(stderr, "migrate:", err)
 		return 1

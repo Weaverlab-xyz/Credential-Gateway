@@ -21,6 +21,9 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 )
 
+// maxInventory is the largest inventory file Parse accepts.
+const maxInventory = 8 << 20
+
 // Columns of the inventory file. The first three are required.
 var columns = []string{"app_id", "safe", "object", "username", "address", "database", "policy_id",
 	"allowed_machines", "client_cert_cn", "client_cert_dns", "provider", "ref", "content_field", "notes"}
@@ -76,9 +79,13 @@ func (r Result) Actions() int {
 // Parse reads the inventory. Columns are matched by header name, so their order does not matter and a
 // spreadsheet's extra columns are ignored (with a note). A leading byte-order mark is accepted.
 func Parse(r io.Reader) ([]Row, []Finding, error) {
-	raw, err := io.ReadAll(io.LimitReader(r, 8<<20))
+	raw, err := io.ReadAll(io.LimitReader(r, maxInventory+1))
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(raw) > maxInventory {
+		// Reading less would cut a row in two and could parse as a different, valid row.
+		return nil, nil, fmt.Errorf("the inventory is larger than %d MB; split it into several files", maxInventory>>20)
 	}
 	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
 	cr := csv.NewReader(bytes.NewReader(raw))
@@ -294,6 +301,13 @@ func Build(rows []Row, existing *config.Config) Result {
 		}
 		for _, h := range s.hosts {
 			res.Findings = append(res.Findings, Finding{"action", where, fmt.Sprintf("allowed machine %q is a host name; the gateway matches network addresses, so it was left out. Add its IP address or range to allowed_machines", h)})
+		}
+		for _, cidr := range c.CIDRs {
+			if _, n, err := net.ParseCIDR(cidr); err == nil {
+				if ones, bits := n.Mask.Size(); (bits == 32 && ones < 8) || (bits == 128 && ones < 32) {
+					res.Findings = append(res.Findings, Finding{"action", where, fmt.Sprintf("allowed machines include %s, which is almost everything: it does not identify this application. Narrow it to the application's own addresses", cidr)})
+				}
+			}
 		}
 		if len(c.CIDRs) == 0 && c.CertCN == "" && len(c.CertDNS) == 0 {
 			c.Disabled = true

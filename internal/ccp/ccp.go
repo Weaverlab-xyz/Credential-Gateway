@@ -285,7 +285,7 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 	ev.Actor = actorOf(picked.Actor)
 	// Optional filters are checked only now, for a caller that is allowed this account, so that
 	// nobody else can use them to learn what exists.
-	if name, why := checkFilters(acct, lk.filters); why != "" {
+	if name, why := checkFilters(acct, lk); why != "" {
 		if why == "unsupported" {
 			ev.Outcome, ev.Detail = "denied", "unsupported filter "+name
 			h.Audit.Log(ev)
@@ -407,6 +407,11 @@ func compilePatterns(l *lookup, regex bool) error {
 		if len(v) > maxPattern {
 			return fmt.Errorf("%s pattern is longer than %d characters", key, maxPattern)
 		}
+		// The pattern must be valid on its own: wrapped in "^(?:...)$" a value such as `x)|(y` would
+		// otherwise close the group early and drop the whole-value anchoring.
+		if _, err := regexp.Compile(v); err != nil {
+			return fmt.Errorf("%s is not a valid regular expression", key)
+		}
 		re, err := regexp.Compile("(?i)^(?:" + v + ")$")
 		if err != nil {
 			return fmt.Errorf("%s is not a valid regular expression", key)
@@ -501,7 +506,9 @@ func firstNonEmpty(vals ...string) string {
 // checkFilters compares the filters a client supplied with what the account declares. It returns
 // the first filter that fails and why: "unsupported" (the account does not declare that attribute)
 // or "mismatch" (it declares a different value).
-func checkFilters(acct *config.CCPAccount, filters map[string]string) (name, why string) {
+func checkFilters(acct *config.CCPAccount, lk lookup) (name, why string) {
+	// With QueryFormat=Regexp a filter is a pattern, matched here the way find matched it.
+	filters := lk.filters
 	declared := map[string]string{"UserName": acct.UserName, "Address": acct.Address, "Database": acct.Database, "PolicyID": acct.PolicyID}
 	for _, n := range filterNames { // fixed order: the same request always fails the same way
 		got, asked := filters[n]
@@ -512,6 +519,10 @@ func checkFilters(acct *config.CCPAccount, filters map[string]string) (name, why
 		switch {
 		case want == "":
 			return n, "unsupported"
+		case lk.re != nil && lk.re[n] != nil:
+			if !lk.re[n].MatchString(want) {
+				return n, "mismatch"
+			}
 		case n == "UserName" || n == "Address":
 			if !strings.EqualFold(got, want) {
 				return n, "mismatch"

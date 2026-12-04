@@ -36,7 +36,7 @@ import (
 func genCA(args []string) {
 	fs := flag.NewFlagSet("gen-ca", flag.ExitOnError)
 	out := fs.String("out", "./certs", "directory for ca.crt and ca.key")
-	permit := fs.String("permit", "", "comma-separated domains the CA may issue for (required), e.g. api.example.com,*.corp.example")
+	permit := fs.String("permit", "", "comma-separated domains the CA may issue for (required), e.g. api.example.com,*.corp.example; list an IP address or CIDR (10.1.2.0/24) to allow hosts reached by address, otherwise none are")
 	days := fs.Int("days", 730, "CA lifetime in days")
 	_ = fs.Parse(args) // ExitOnError: never returns an error
 	var domains []string

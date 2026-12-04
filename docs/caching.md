@@ -4,7 +4,7 @@ The gateway can keep a secret it has read from a Safe in memory and serve applic
 latency low and, more importantly, keeps the gateway well under the Safes' rate limits: a busy connector costs the Safe one read
 per TTL instead of one per request.
 
-Cached values live **only in memory**. They are never written to disk, they are zeroed when they expire, are cleared or are replaced,
+Cached values live **only in memory**. They are never written to disk, the gateway clears them when they expire, are cleared or are replaced (best effort: see the [threat model](threat-model.md)),
 and the console's cache listing never contains a value.
 
 ## Setting a policy

@@ -192,7 +192,8 @@ and re-encrypts to the destination. This needs a **CA that your clients trust**:
 .\ccgateway.exe gen-ca -out .\certs -permit "api.example.com,*.corp.example"
 ```
 
-   Or issue a CA from your own PKI. It must be a CA certificate that can sign certificates.
+   A host reached by IP address is allowed only if you list the address or a CIDR in `-permit` (for example `-permit "10.1.2.0/24,api.example.com"`).
+   Or issue a CA from your own PKI. It must be a CA certificate that can sign certificates, and it should carry name constraints: the gateway logs a warning at start when it has none.
 2. Point the proxy at the files (the key is read from disk by path, never stored in the config):
 
 ```yaml

@@ -32,6 +32,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/identity"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/version"
 )
@@ -152,13 +153,44 @@ func clientIP(r *http.Request) string {
 	return h
 }
 
+// clientAddr is who a console request is from, for the lockout and the audit log. Behind a reverse
+// proxy listed in trusted_proxies it is the client the proxy saw (so one noisy client cannot lock out
+// everyone sharing the proxy's address); a malformed forwarding header falls back to the peer, so it
+// cannot be used to dodge the lockout.
+func (s *Server) clientAddr(r *http.Request) string {
+	if nets := s.App.State().Cfg.TrustedNets(); len(nets) > 0 {
+		if ip := identity.ClientIPFor(nets, r); ip != nil {
+			return ip.String()
+		}
+	}
+	return clientIP(r)
+}
+
+// maxTrackedFailures bounds the failed-login table: addresses that stop trying are forgotten.
+const maxTrackedFailures = 10000
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-Requested-With") != "ccgw" {
 		jerr(w, 400, "missing header")
 		return
 	}
-	ip := clientIP(r)
+	ip := s.clientAddr(r)
 	s.sessMu.Lock()
+	if len(s.fails) > 1000 { // forget addresses whose failures have all aged out
+		for k, ts := range s.fails {
+			if k != ip && time.Since(ts[len(ts)-1]) >= time.Minute {
+				delete(s.fails, k)
+			}
+		}
+		for k := range s.fails { // still too many (a flood from many addresses): make room, never grow without bound
+			if len(s.fails) <= maxTrackedFailures {
+				break
+			}
+			if k != ip {
+				delete(s.fails, k)
+			}
+		}
+	}
 	recent := s.fails[ip][:0]
 	for _, t := range s.fails[ip] {
 		if time.Since(t) < time.Minute {
