@@ -32,7 +32,7 @@ Fields used: `password`.
 2. **In the gateway console**, open *Callers & CCP*:
    - add a **caller** for the Ansible controller: its network range, and an AppID such as `ansible`. (If you enabled mutual TLS on the CCP endpoint, you can match on the client certificate's name instead and use the module's `client_cert` / `client_key`.)
    - add a **CCP account**: Safe `Prod`, Object `db-reader`, mapped to a Safe and secret, with that caller ticked.
-3. **Use it in a playbook** (below). The module's `query` must use only `Safe`, `Folder` and `Object`; the gateway refuses other filters such as `UserName` or `Address` rather than ignoring them.
+3. **Use it in a playbook** (below). The module's `query` can use `Safe`, `Folder`, `Object`, `UserName`, `Address`, `Database` and `PolicyID`; any other field is refused with `400` rather than ignored.
 4. Keep the credential out of logs with `no_log: true`.
 
 ## Examples

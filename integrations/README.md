@@ -11,7 +11,7 @@ There are two kinds:
 - **Injecting proxy**: an HTTP API. The application calls it through the gateway's proxy and the gateway adds the credential. Nothing changes in the application except its proxy setting.
 - **CCP-compatible API**: a tool that already fetches credentials from a CCP-style endpoint. It only changes its base URL.
 
-40 integrations. Each page lists what the secret must contain, the connector, a test command, and exactly what the gateway sends.
+45 integrations. Each page lists what the secret must contain, the connector, a test command, and exactly what the gateway sends.
 
 ## AI & LLM
 
@@ -29,12 +29,16 @@ There are two kinds:
 |---|---|---|---|
 | [Ansible (cyberark.pas.cyberark_credential)](docs/ansible-cyberark-pas.md) | Ansible | CCP-compatible API | `password` |
 | [Any application using a CCP-style API](docs/generic-ccp-client.md) | Generic | CCP-compatible API | `password` |
+| [Automation Anywhere Control Room](docs/automation-anywhere-control-room.md) | Automation Anywhere | CCP-compatible API | `username`, `password` |
+| [BMC Control-M](docs/bmc-control-m.md) | BMC | CCP-compatible API | `username`, `password` |
 | [Cloud VM or container (platform identity token)](docs/cloud-vm-identity-token.md) | Generic | CCP-compatible API | `password` |
 | [GitHub Actions (OIDC identity token)](docs/github-actions-oidc.md) | GitHub | CCP-compatible API | `password` |
+| [Itential Platform](docs/itential-platform.md) | Itential | CCP-compatible API | `password` |
 | [Jenkins pipeline (fetch a credential at run time)](docs/jenkins-pipeline-ccp.md) | Jenkins | CCP-compatible API | `password` |
 | [Kubernetes pod (service-account token)](docs/kubernetes-service-account.md) | Kubernetes | CCP-compatible API | `password` |
 | [Microsoft Power Automate Desktop](docs/power-automate-desktop.md) | Microsoft | CCP-compatible API | `password` |
 | [Rocket ASG-Zena](docs/rocket-asg-zena.md) | Rocket Software | CCP-compatible API | `password` |
+| [UiPath Orchestrator](docs/uipath-orchestrator.md) | UiPath | CCP-compatible API | `username`, `password` |
 
 ## Collaboration
 
@@ -52,6 +56,7 @@ There are two kinds:
 
 | Integration | Vendor | How | Secret needs |
 |---|---|---|---|
+| [CloudBees CI / Jenkins CyberArk Credential Provider plugin](docs/cyberark-credential-provider-jenkins.md) | CloudBees | CCP-compatible API | `username`, `password` |
 | [GitHub API](docs/github.md) | GitHub | Injecting proxy | `password` |
 | [GitLab API](docs/gitlab.md) | GitLab | Injecting proxy | `password` |
 | [HCP Terraform / Terraform Enterprise API](docs/terraform-cloud.md) | HashiCorp | Injecting proxy | `password` |
