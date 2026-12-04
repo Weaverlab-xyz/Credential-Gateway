@@ -17,10 +17,10 @@ function h(tag, attrs, ...kids) {
   return e;
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, extraHeaders) {
   const r = await fetch(path, {
     method, credentials: 'same-origin',
-    headers: { 'X-Requested-With': 'ccgw', 'Content-Type': 'application/json' },
+    headers: Object.assign({ 'X-Requested-With': 'ccgw', 'Content-Type': 'application/json' }, extraHeaders || {}),
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
@@ -35,7 +35,18 @@ function flash(host, ok, text) {
 
 async function load() { S = await api('GET', '/api/state'); }
 async function saveConfig() {
-  await api('PUT', '/api/config', { providers: S.providers || [], callers: S.callers || [], ccp_accounts: S.ccp_accounts || [] });
+  // Say which version of the configuration this edit started from: if someone else changed it since,
+  // the server refuses (409) rather than undoing their change.
+  try {
+    await api('PUT', '/api/config', { providers: S.providers || [], callers: S.callers || [], ccp_accounts: S.ccp_accounts || [] },
+      S.config_version ? { 'If-Match': S.config_version } : undefined);
+  } catch (e) {
+    if (/has changed since you loaded/.test(e.message)) {
+      await load();
+      throw new Error('The configuration was changed elsewhere since you loaded this page. It has been reloaded: review it and make your change again.');
+    }
+    throw e;
+  }
   await load();
 }
 

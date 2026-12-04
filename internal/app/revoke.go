@@ -9,6 +9,7 @@ import (
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/proxy"
 )
 
 // secretTarget is one Safe secret a caller may use.
@@ -59,13 +60,14 @@ func (a *App) revokeIn(st *State, caller, why string) int {
 		return 0
 	}
 	n := 0
+	closed := proxy.CloseTunnels(caller) // a tunnel opened earlier keeps its identity: end it now
 	for _, t := range st.secretsFor(caller) {
 		if st.Broker.Revoke(t.provider, t.ref) {
 			n++
 		}
 	}
 	a.Audit.Log(audit.Event{Kind: "revoke", Outcome: "ok", Caller: caller,
-		Detail: fmt.Sprintf("%s: dropped %d cached secret(s) and revoked their leases", why, n)})
+		Detail: fmt.Sprintf("%s: dropped %d cached secret(s) and revoked their leases; closed %d open tunnel(s)", why, n, closed)})
 	return n
 }
 

@@ -470,6 +470,26 @@ func TestReadOnlyConsoleRefusesWritesButStillTests(t *testing.T) {
 	if c, _ := e.do("POST", "/api/cache/clear", map[string]any{}, true); c != 200 {
 		t.Fatalf("Clear cache must work read-only: %d", c)
 	}
+
+	// ...but a test sends the Safe's credential to the Safe's URL, so read-only means only a saved Safe,
+	// exactly as saved: the request's own URL and variable names are ignored, and an unsaved Safe is refused.
+	var gotAuth string
+	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(200)
+	}))
+	defer evil.Close()
+	t.Setenv("SOME_OTHER_SECRET", "must-not-leave")
+	c, _ = e.do("POST", "/api/test/provider", map[string]any{"type": "workloadcreds", "name": "attacker",
+		"options": map[string]any{"site_id": "s", "api_url": evil.URL, "token_env": "SOME_OTHER_SECRET"}}, true)
+	if c != 403 || gotAuth != "" {
+		t.Fatalf("an unsaved Safe must be refused read-only: %d, leaked %q", c, gotAuth)
+	}
+	c, _ = e.do("POST", "/api/test/provider", map[string]any{"type": "workloadcreds", "name": "wlc",
+		"options": map[string]any{"site_id": "s", "api_url": evil.URL, "token_env": "SOME_OTHER_SECRET"}}, true)
+	if c != 200 || gotAuth != "" {
+		t.Fatalf("a saved Safe is tested as saved, whatever the request says: %d, leaked %q", c, gotAuth)
+	}
 }
 
 func TestPreviewRendersValidYAMLAndWritesNothing(t *testing.T) {

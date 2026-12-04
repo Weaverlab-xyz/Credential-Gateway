@@ -55,7 +55,13 @@ paths:
         Replaces the three sections of `config.yaml` that the API manages; comments and every other setting in the file are kept.
         The new configuration is validated, saved (the previous file is kept as `config.yaml.bak`) and applied without a restart.
         A literal secret in a Safe is refused.
+
+        Send the `config_version` you read from `GET /api/state` as `If-Match`, so a save made from an out-of-date copy
+        is refused with `409` instead of silently undoing someone else's change (a caller they just disabled, say).
+        Without `If-Match` the save is applied as sent.
       security: [{oauth2: [write]}, {cookieAuth: []}]
+      parameters:
+        - {name: If-Match, in: header, required: false, description: "The `config_version` the change was made from.", schema: {type: string}}
       requestBody:
         required: true
         content:
@@ -63,11 +69,20 @@ paths:
             schema: {$ref: "#/components/schemas/ConfigSections"}
       responses:
         "200":
-          description: Saved and applied.
+          description: Saved and applied. `config_version` is the new version.
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/Ok"}
+              schema:
+                type: object
+                properties:
+                  ok: {type: boolean}
+                  config_version: {type: string}
         "400": {$ref: "#/components/responses/BadRequest"}
+        "409":
+          description: The configuration changed since `If-Match`'s version; nothing was saved.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
   /api/connectors/{name}:
@@ -529,6 +544,7 @@ components:
         listeners: {type: object, additionalProperties: {type: string}}
         schema: {type: array, items: {type: object, additionalProperties: true}, description: What the console builds the Safe forms from.}
         audit_enabled: {type: boolean}
+        config_version: {type: string, description: "Identifies the Safes, callers and CCP accounts as they are now. Send it as `If-Match` when saving."}
     Safe:
       type: object
       required: [name, type]

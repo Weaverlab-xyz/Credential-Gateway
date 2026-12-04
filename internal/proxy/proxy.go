@@ -50,6 +50,9 @@ type Handler struct {
 	Limits map[string]*limits.Limiter
 	// Approvals holds pending requests and grants for connectors that need approval; nil = approval.Shared.
 	Approvals *approval.Store
+	// TunnelMaxLife caps how long a CONNECT tunnel may stay open (0 = 5 minutes). A tunnel also ends
+	// when its caller expires, its identity token expires, or the caller is disabled or revoked.
+	TunnelMaxLife time.Duration
 
 	once     sync.Once
 	shared   *http.Transport // refuses internal upstream addresses
@@ -140,6 +143,12 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 		metrics.Default.Observe("ccgateway_request_duration_seconds", time.Since(start).Seconds(), "endpoint", "proxy", "connector", ev.Connector)
 	}()
 
+	if connector.HasDotSegment(r.URL.Path) {
+		ev.Outcome, ev.Detail = "denied", "path has dot segments"
+		h.Audit.Log(ev)
+		deny(w, http.StatusBadRequest, "the request path must not contain . or .. segments")
+		return
+	}
 	c := h.Connectors.Find(r.URL.Host, r.Method, r.URL)
 	if c == nil {
 		ev.Outcome, ev.Detail = "denied", "no connector for host"
@@ -355,13 +364,14 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 	// host and unauthorized caller get the same answer.
 	caller, ok := "", false
 	var actor identity.Actor
+	var until time.Time
 	matched := h.callersOf(r)
 	for _, c := range h.Connectors.All() {
 		if c.Match.Host != key {
 			continue
 		}
 		if who, allowed := identity.Pick(matched, c.Callers); allowed {
-			caller, actor, ok = who.Name, who.Actor, true
+			caller, actor, ok, until = who.Name, who.Actor, true, who.Until
 			break
 		}
 	}
@@ -406,6 +416,22 @@ func (h *Handler) connect(w http.ResponseWriter, r *http.Request) {
 	conn.SetDeadline(time.Time{})
 	ev.Outcome, ev.Detail = "ok", "tunnel established"
 	h.Audit.Log(ev)
+
+	// The caller was identified once, now. Bound the tunnel so that decision cannot outlive its grounds:
+	// the tunnel ends at the earliest of a fixed maximum, the caller's expiry and the token's expiry, and at
+	// once if the caller is disabled or revoked (CloseTunnels).
+	life := h.TunnelMaxLife
+	if life <= 0 {
+		life = defaultTunnelMaxLife
+	}
+	end := time.Now().Add(life)
+	if !until.IsZero() && until.Before(end) {
+		end = until
+	}
+	untrack := trackTunnel(caller, tc)
+	defer untrack()
+	timer := time.AfterFunc(time.Until(end), func() { _ = tc.Close() })
+	defer timer.Stop()
 
 	inner := &http.Server{
 		ReadHeaderTimeout: 10 * time.Second,

@@ -80,6 +80,7 @@ type rigOpts struct {
 	files         func(upstreamHost string) map[string]string
 	realTransport bool   // use the gateway's own transport instead of one that trusts the test upstream
 	upstreamHost  string // connectors target this host:port instead of the rig's own upstream
+	tunnelLife    time.Duration
 }
 
 func buildRig(t *testing.T, o rigOpts) *tunnelRig {
@@ -127,6 +128,7 @@ func buildRig(t *testing.T, o rigOpts) *tunnelRig {
 
 	r.approvals = approval.New()
 	h := &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, Limits: app.ConnectorLimits(conns, cfg.FleetSize), Approvals: r.approvals}
+	h.TunnelMaxLife = o.tunnelLife
 	if !o.realTransport {
 		h.Transport = r.upstream.Client().Transport
 	}

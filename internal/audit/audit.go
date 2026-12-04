@@ -8,11 +8,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type Event struct {
@@ -75,14 +79,12 @@ func Open(path string) (*Logger, error) {
 		return l, nil
 	}
 	if f, err := os.Open(path); err == nil { //nolint:gosec // operator-configured audit path
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 1<<20), 1<<20)
-		for sc.Scan() {
+		_ = eachLine(f, func(line []byte) {
 			var e Event
-			if json.Unmarshal(sc.Bytes(), &e) == nil && e.Hash != "" {
+			if json.Unmarshal(line, &e) == nil && e.Hash != "" {
 				l.prev = e.Hash
 			}
-		}
+		})
 		f.Close()
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // operator-configured audit path
@@ -116,6 +118,7 @@ func (l *Logger) SetSink(fn func(line []byte)) {
 
 // Log appends an event.
 func (l *Logger) Log(e Event) {
+	e = clipEvent(e) // before hashing: what is hashed is what is written
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e.Time = time.Now().UTC().Format(time.RFC3339Nano)
@@ -153,21 +156,143 @@ func Verify(path string) (int, error) {
 		return 0, err
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
 	prev, n := "genesis", 0
-	for sc.Scan() {
+	var broken error
+	err = eachLine(f, func(line []byte) {
+		if broken != nil {
+			return
+		}
 		var e Event
 		// Lines that are not audit records (JSON log lines, blanks) can share a collected stream.
 		// Tampering is still caught: removing or replacing a record breaks the next one's link.
-		if err := json.Unmarshal(sc.Bytes(), &e); err != nil || e.Hash == "" {
-			continue
+		if err := json.Unmarshal(line, &e); err != nil || e.Hash == "" {
+			return
 		}
 		if e.Prev != prev || digest(e) != e.Hash {
-			return n, fmt.Errorf("chain broken at record %d", n+1)
+			broken = fmt.Errorf("chain broken at record %d", n+1)
+			return
 		}
 		prev = e.Hash
 		n++
+	})
+	if broken != nil {
+		return n, broken
 	}
-	return n, sc.Err()
+	return n, err
+}
+
+// eachLine calls fn with every line of r. It has no line-length limit, so a record that was
+// written large (by an older version, or by hand) cannot stop a reader from seeing the records
+// after it.
+func eachLine(r io.Reader, fn func(line []byte)) error {
+	br := bufio.NewReaderSize(r, 64<<10)
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			fn(line)
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+// Tail returns up to n of the last records of the log at path, oldest first, reading backwards
+// from the end so a large log costs no more than the records asked for (and at most maxTailBytes).
+func Tail(path string, n int) ([]Event, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := st.Size()
+	var buf []byte
+	pos := size
+	for pos > 0 && int64(len(buf)) < maxTailBytes {
+		step := int64(256 << 10)
+		if step > pos {
+			step = pos
+		}
+		pos -= step
+		chunk := make([]byte, step)
+		if _, err := f.ReadAt(chunk, pos); err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		buf = append(chunk, buf...)
+		if strings.Count(string(buf), "\n") > n+1 {
+			break
+		}
+	}
+	lines := strings.Split(string(buf), "\n")
+	if pos > 0 && len(lines) > 0 {
+		lines = lines[1:] // the first line is a fragment of a longer one
+	}
+	var out []Event
+	for _, l := range lines {
+		var e Event
+		if json.Unmarshal([]byte(l), &e) == nil && e.Hash != "" {
+			out = append(out, e)
+		}
+	}
+	if len(out) > n {
+		out = out[len(out)-n:]
+	}
+	return out, nil
+}
+
+const maxTailBytes = 16 << 20
+
+// Limits on what one record may carry. Request text (an AppID, a host, a path, a Reason) is chosen by
+// whoever sends the request, so it is clipped: one huge value must not make the log unreadable.
+const (
+	maxField   = 1024
+	maxMapKeys = 32
+)
+
+func clip(s string) string {
+	if len(s) <= maxField {
+		return s
+	}
+	cut := maxField
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "...(clipped)"
+}
+
+func clipMap(m map[string]string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		if len(out) >= maxMapKeys {
+			out["..."] = "(more entries clipped)"
+			break
+		}
+		out[clip(k)] = clip(v)
+	}
+	return out
+}
+
+func clipEvent(e Event) Event {
+	e.Kind, e.Outcome, e.Caller, e.Provider = clip(e.Kind), clip(e.Outcome), clip(e.Caller), clip(e.Provider)
+	e.Connector, e.Detail, e.RequestID, e.TraceID = clip(e.Connector), clip(e.Detail), clip(e.RequestID), clip(e.TraceID)
+	e.Ref, e.Asserted = clipMap(e.Ref), clipMap(e.Asserted)
+	if e.Actor != nil {
+		a := *e.Actor
+		a.Subject, a.Issuer, a.Claims = clip(a.Subject), clip(a.Issuer), clipMap(a.Claims)
+		if len(a.Via) > maxMapKeys {
+			a.Via = a.Via[:maxMapKeys]
+		}
+		e.Actor = &a
+	}
+	return e
 }
