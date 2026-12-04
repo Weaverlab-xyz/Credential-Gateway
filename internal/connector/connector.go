@@ -262,12 +262,39 @@ func Load(dir string) (*Set, error) {
 
 func (s *Set) All() []*Connector { return s.list }
 
+// HasDotSegment reports whether a (decoded) request path has a "." or ".." segment. A destination
+// resolves those, so a path that begins inside a connector's prefix could end up outside it.
+func HasDotSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// pathMatches reports whether p is under prefix, on a segment boundary: "/v1" covers "/v1" and
+// "/v1/x" but not "/v10" or "/v1evil". A prefix that ends in "/" covers everything below it.
+func pathMatches(p, prefix string) bool {
+	switch {
+	case prefix == "":
+		return true
+	case strings.HasSuffix(prefix, "/"):
+		return strings.HasPrefix(p, prefix)
+	}
+	return p == prefix || strings.HasPrefix(p, prefix+"/")
+}
+
 // Find returns the connector whose host, method and path match, preferring the longest path prefix.
+// A path with dot segments matches nothing.
 func (s *Set) Find(host, method string, u *url.URL) *Connector {
 	host = strings.ToLower(host)
+	if HasDotSegment(u.Path) {
+		return nil
+	}
 	var best *Connector
 	for _, c := range s.list {
-		if c.Match.Host != host || !strings.HasPrefix(u.Path, c.Match.PathPrefix) || !c.allowsMethod(method) {
+		if c.Match.Host != host || !pathMatches(u.Path, c.Match.PathPrefix) || !c.allowsMethod(method) {
 			continue
 		}
 		// longest path prefix wins; at equal length a connector that names methods beats one for any

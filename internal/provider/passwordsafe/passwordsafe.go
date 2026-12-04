@@ -7,9 +7,12 @@ package passwordsafe
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider/beyondinsight"
@@ -97,17 +100,19 @@ func (p *Provider) Get(ctx context.Context, ref provider.Ref) (*provider.Secret,
 		reqID = n.String()
 	}
 
+	var mu sync.Mutex
 	var released bool
 	release := func(c context.Context) error {
+		mu.Lock()
+		defer mu.Unlock()
 		if released {
 			return nil
 		}
-		released = true
-		st, _, err := p.c.Do(c, "PUT", "/Requests/"+url.PathEscape(reqID)+"/Checkin", map[string]any{"Reason": "released"})
-		if err != nil {
-			return err
+		if err := checkin(c, p.c, reqID); err != nil {
+			return err // not marked released: a later call tries again
 		}
-		return beyondinsight.MapStatus("check-in", st)
+		released = true
+		return nil
 	}
 
 	st, body, err = p.c.Do(ctx, "GET", "/Credentials/"+url.PathEscape(reqID), nil)
@@ -121,7 +126,10 @@ func (p *Provider) Get(ctx context.Context, ref provider.Ref) (*provider.Secret,
 		}
 	}
 	if err != nil {
-		_ = release(context.WithoutCancel(ctx)) // never leave a request open
+		// never leave a request open
+		if rerr := release(context.WithoutCancel(ctx)); rerr != nil {
+			err = fmt.Errorf("%w (and the check-in failed too: %w)", err, rerr)
+		}
 		return nil, err
 	}
 
@@ -184,4 +192,49 @@ func (p *Provider) Revalidate(ctx context.Context, ref provider.Ref, want string
 		return false, nil // account gone or renamed: let a full fetch report it
 	}
 	return marker(a) == want, nil
+}
+
+// checkinWaits are the pauses between check-in attempts, and checkinTimeout bounds them all. A request
+// left open keeps the account checked out, and Password Safe may refuse a second request for it, so a
+// busy Safe (429) or a dropped connection is retried rather than given up on.
+var (
+	checkinWaits   = []time.Duration{250 * time.Millisecond, time.Second, 3 * time.Second, 5 * time.Second}
+	checkinTimeout = 30 * time.Second
+	maxCheckinWait = 10 * time.Second
+)
+
+// checkin releases a request, retrying with backoff (and the Safe's Retry-After). It must not depend on
+// the caller's context: it is called after that may be cancelled.
+func checkin(parent context.Context, c *beyondinsight.Client, reqID string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), checkinTimeout)
+	defer cancel()
+	var last error
+	for attempt := 0; ; attempt++ {
+		st, _, err := c.Do(ctx, "PUT", "/Requests/"+url.PathEscape(reqID)+"/Checkin", map[string]any{"Reason": "released"})
+		if err == nil {
+			if st == 404 {
+				return nil // the request is already gone (it expired or was released): nothing is left open
+			}
+			err = beyondinsight.MapStatus("check-in", st)
+		}
+		if err == nil {
+			return nil
+		}
+		last = err
+		if attempt >= len(checkinWaits) || errors.Is(err, provider.ErrForbidden) || errors.Is(err, provider.ErrUnauthorized) {
+			return last
+		}
+		wait := checkinWaits[attempt]
+		if d, throttled := provider.RetryAfterOf(err); throttled && d > wait {
+			wait = d
+		}
+		if wait > maxCheckinWait {
+			wait = maxCheckinWait
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return fmt.Errorf("%w (gave up retrying: %w)", last, ctx.Err())
+		}
+	}
 }

@@ -56,7 +56,7 @@ callers:
 ```
 
 - **CCP:** send `Authorization: Bearer <token>`.
-- **Proxy:** send it as proxy credentials: `curl -x http://ci:<token>@gateway:3128 ...` (any username, token as password) or `Proxy-Authorization: Bearer <token>`. The gateway removes it before the request leaves, so the upstream never sees it. Over a CONNECT tunnel it is sent once, when the tunnel opens, and covers everything inside.
+- **Proxy:** send it as proxy credentials: `curl -x http://ci:<token>@gateway:3128 ...` (any username, token as password) or `Proxy-Authorization: Bearer <token>`. The gateway removes it before the request leaves, so the upstream never sees it. Over a CONNECT tunnel it is sent once, when the tunnel opens, and covers everything inside. Because the caller is identified only once, a tunnel is bounded: it ends after 5 minutes at most, when the caller's `expires` or the identity token's expiry passes, and at once when the caller is disabled or revoked (from the console, the API, or a reload that sets `disabled: true`). The client reconnects and is identified again.
 - **Rotation:** `token_file` holds one token per line (or the env var holds several, comma-separated). Add the new one, move applications over, remove the old one. The file is re-read on every request, so there is nothing to reload.
 - Secrets shorter than 20 characters never match.
 

@@ -31,6 +31,8 @@ match: {host: api.example.com, methods: [POST, PUT, PATCH, DELETE]}
 ...
 ```
 
+`path_prefix` matches on a path-segment boundary: `/v1` covers `/v1` and `/v1/users` but not `/v10` or `/v1evil` (end the prefix with `/` to cover only what is below it). A request path with a `.` or `..` segment (including `%2e%2e`) is refused with `400`, because the destination would resolve it and could end up outside the prefix the credential was scoped to.
+
 Rules: the longest matching `path_prefix` wins; on the same path a connector that names methods beats one that allows any; two connectors that would claim the same requests (same host and path, with overlapping methods, or both open to any) are refused when the configuration loads, so the answer never depends on file order.
 
 ## Shape the request

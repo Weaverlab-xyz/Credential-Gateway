@@ -24,6 +24,7 @@ var jwtAlgs = []string{"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}
 type jwtResult struct {
 	sub    string
 	claims map[string]any
+	exp    time.Time // the token's expiry
 }
 
 func verifierKey(j *config.JWTMatch) string {
@@ -170,7 +171,7 @@ func (jv *jwtVerifier) verify(raw string) *jwtResult {
 	if err := tok.Claims(&claims); err != nil {
 		return nil
 	}
-	return &jwtResult{sub: tok.Subject, claims: claims}
+	return &jwtResult{sub: tok.Subject, claims: claims, exp: tok.Expiry}
 }
 
 // fileKeySet verifies against a JWKS file, re-read when it changes. For clusters whose issuer is

@@ -91,6 +91,8 @@ ops:
 
 Labels are limited to names you configured: a connector, and a caller's configured name. They never contain a secret, a credential, a network address, a certificate or a token.
 
+Each field of an audit record is clipped (1,024 bytes, at most 32 entries per map, marked `...(clipped)`), because request text such as an AppID or a path is chosen by whoever sends the request: one huge value must not make the log unreadable. `ccgateway -verify-audit` and the console read lines of any length.
+
 ### Forwarding the audit log
 
 The audit log can also be sent to a SIEM or syslog collector as it is written: see [audit-sinks.md](audit-sinks.md). Metrics: `ccgateway_audit_sink_events_total{sink,result}` (sent, dropped) and `ccgateway_audit_sink_queue{sink}`; alert on a rising `dropped`.
