@@ -67,6 +67,8 @@ type Handler struct {
 	CallerLimit *limits.Limiter
 	// Approvals holds pending requests and grants for accounts that need approval; nil = approval.Shared.
 	Approvals *approval.Store
+	// Approvers are the external approvers, by name, for accounts whose approval.approver names one.
+	Approvers map[string]approval.Approver
 
 	once sync.Once
 	id   *identity.Matcher
@@ -312,12 +314,22 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 
 	if acct.Approval.Required {
 		ttl, _ := acct.Approval.TTL()
-		store := h.Approvals
-		if store == nil {
-			store = approval.Shared
+		dec := approval.Resolve(r.Context(), h.Approvals, h.Approvers, acct.Approval.Approver, approval.Info{Caller: caller, Subject: picked.Actor.Subject,
+			Target: "ccp:" + acct.Safe + "/" + acct.Object, Reason: ev.Asserted["Reason"], Policy: approval.Policy{GrantTTL: ttl, Uses: acct.Approval.Uses}})
+		switch {
+		case dec.Unavailable:
+			// Fail closed: a request that could not be checked is refused, never allowed.
+			ev.Outcome, ev.Detail = "error", "approver unavailable: "+dec.Detail
+			h.Audit.Log(ev)
+			w.Header().Set("Retry-After", "30")
+			fail(w, http.StatusServiceUnavailable, CodeUnavailable, "The approval system could not be reached, so this request was refused. Retry shortly.")
+			return
+		case dec.Denied:
+			ev.Outcome, ev.Detail = "denied", "approval rejected: "+dec.PendingID
+			h.Audit.Log(ev)
+			fail(w, http.StatusForbidden, CodeApproval, "The approval request "+dec.PendingID+" was rejected.")
+			return
 		}
-		dec := store.Check(approval.Info{Caller: caller, Subject: picked.Actor.Subject, Target: "ccp:" + acct.Safe + "/" + acct.Object,
-			Reason: ev.Asserted["Reason"], Policy: approval.Policy{GrantTTL: ttl, Uses: acct.Approval.Uses}})
 		if !dec.Allowed {
 			ev.Outcome = "approval_required"
 			ev.Detail = "request " + dec.PendingID

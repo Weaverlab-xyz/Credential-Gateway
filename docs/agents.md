@@ -49,7 +49,7 @@ Which variables a given tool honors, how it trusts a custom CA, and whether it i
 
 ## Where it stops today
 
-- **Approvals are single-instance** and need a writable console, so they are not available in the Kubernetes chart yet.
+- **Built-in approvals are single-instance** and need a writable console; for a fleet or the Kubernetes chart use an [external approver](approvals-servicenow.md).
 - The kill switch and time windows take back cached values and revocable leases, but cannot recall a static secret an agent already copied (rotate it in the Safe) or a lease the destination cannot revoke. Short-lived credentials limit that.
 - Response scrubbing buffers the response, so it is not for streaming APIs.
 - **MCP.** The gateway does not govern MCP: which MCP servers an agent may use is for other tools to allow or block. It does supply credentials to the workloads involved: an MCP gateway or MCP server is an ordinary non-human caller (see [the catalog entry](../integrations/docs/mcp-gateway-caller.md)) ([caller-identity.md](caller-identity.md)). A *remote* MCP server reached over HTTP is just another API, so a connector for its host can inject its bearer token. For BeyondTrust's own Pathfinder MCP gateway, whose agents authenticate with a user-generated MCP access token, see [the catalog entry](../integrations/docs/pathfinder-mcp-gateway.md): keep the token in a Safe and let the proxy inject it, so the agent never holds it. MCP servers that run locally over stdio are not covered.

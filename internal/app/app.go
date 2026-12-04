@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/approval"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/approval/servicenow"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/ccp"
@@ -63,6 +64,15 @@ type App struct {
 // Build validates a config and constructs a full runtime without installing it.
 func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 	br := broker.New()
+	approvers := map[string]approval.Approver{}
+	for _, ac := range cfg.Approvers {
+		sn, err := servicenow.New(ac)
+		if err != nil {
+			br.Close()
+			return nil, err
+		}
+		approvers[ac.Name] = sn
+	}
 	limiters := map[string]*safelimit.Provider{}
 	for _, pc := range cfg.Providers {
 		p, err := provider.New(pc.Type, pc.Name, pc.Options)
@@ -97,7 +107,11 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 		}
 	}
 	for _, c := range conns.All() {
-		if c.Approval.Required {
+		if c.Approval.Approver != "" && cfg.ApproverByName(c.Approval.Approver) == nil {
+			br.Close()
+			return nil, fmt.Errorf("connector %s: approval.approver %q is not in approvers", c.Name, c.Approval.Approver)
+		}
+		if c.Approval.Required && c.Approval.Approver == "" {
 			if err := approvalsPossible(cfg, "connector "+c.Name); err != nil {
 				br.Close()
 				return nil, err
@@ -105,7 +119,7 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 		}
 	}
 	for _, a := range cfg.Accounts {
-		if a.Approval.Required {
+		if a.Approval.Required && a.Approval.Approver == "" {
 			if err := approvalsPossible(cfg, "ccp account "+a.Safe+"/"+a.Object); err != nil {
 				br.Close()
 				return nil, err
@@ -165,8 +179,8 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 	return &State{
 		Limiters: limiters, Warm: warm,
 		Cfg: cfg, Broker: br, Conns: conns,
-		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al, Policies: acctPol, Identity: ident, CallerLimit: ccpLimit}).Routes(),
-		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca, Policies: connPol, Identity: ident, Limits: connLimits},
+		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al, Policies: acctPol, Identity: ident, CallerLimit: ccpLimit, Approvers: approvers}).Routes(),
+		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca, Policies: connPol, Identity: ident, Limits: connLimits, Approvers: approvers},
 	}, nil
 }
 

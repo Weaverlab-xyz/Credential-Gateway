@@ -135,6 +135,8 @@ function approvalBox(obj) {
   const req = h('input', { type: 'checkbox', style: 'width:auto' }); req.checked = !!(obj.approval && obj.approval.required);
   const ttl = h('input', { value: get('grant_ttl'), placeholder: '15m (default, up to 24h)' });
   const uses = h('input', { value: get('uses'), placeholder: 'any number within the time', inputmode: 'numeric' });
+  const ext = h('input', { value: get('approver'), placeholder: 'empty = approve here in the console' });
+  ext.addEventListener('input', () => set('approver', ext.value.trim()));
   req.addEventListener('change', () => set('required', req.checked));
   ttl.addEventListener('input', () => set('grant_ttl', ttl.value.trim()));
   uses.addEventListener('input', () => { const n = parseInt(uses.value, 10); set('uses', isFinite(n) && n > 0 ? n : ''); });
@@ -144,7 +146,9 @@ function approvalBox(obj) {
       h('p', { class: 'help' }, 'A person approves in the Approvals tab before the credential is handed out. Needs the console in writable mode. Approvals are kept in memory on this gateway and are forgotten on restart.'),
       h('label', {}, h('span', {}, req, ' Require approval')),
       h('label', {}, 'Longest approval'), ttl,
-      h('label', {}, 'Requests per approval'), uses));
+      h('label', {}, 'Requests per approval'), uses,
+      h('label', {}, 'External approver (name from the approvers list in config.yaml)'), ext,
+      h('p', { class: 'help' }, 'With an external approver (for example ServiceNow) the approval is held there: it works across replicas and without this console, and "requests per approval" does not apply.')));
 }
 
 // CCP attributes of an account: what a CCP client may filter by, and what the response reports.

@@ -624,6 +624,7 @@ components:
         required: {type: boolean}
         grant_ttl: {type: string, example: 15m}
         uses: {type: integer, minimum: 0}
+        approver: {type: string, description: Name of an external approver from the approvers list in config.yaml (for example ServiceNow). The approval is then held there.}
     Connector:
       type: object
       required: [match, provider, inject]

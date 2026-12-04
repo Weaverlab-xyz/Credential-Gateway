@@ -126,3 +126,23 @@ func TestPendingRequestsExpireAndAreBounded(t *testing.T) {
 		t.Fatalf("beyond the cap nothing more is recorded: %+v", d)
 	}
 }
+
+// Disabling or expiring a caller must not leave its approvals to come back when it is enabled again.
+func TestRevokeCallerDropsItsGrantsAndPending(t *testing.T) {
+	s, _ := store()
+	pending := s.Check(Info{Caller: "a", Subject: "x", Target: "ccp:S/o", Policy: Policy{GrantTTL: time.Minute}})
+	if _, err := s.Approve(pending.PendingID, "alice", 0); err != nil {
+		t.Fatal(err)
+	}
+	s.Check(Info{Caller: "a", Subject: "y", Target: "ccp:S/o"})
+	s.Check(Info{Caller: "b", Subject: "x", Target: "ccp:S/o"})
+	if n := s.RevokeCaller("a"); n != 2 {
+		t.Fatalf("dropped %d, want 2 (one grant, one pending)", n)
+	}
+	if d := s.Check(Info{Caller: "a", Subject: "x", Target: "ccp:S/o"}); d.Allowed {
+		t.Fatal("a revoked caller's grant must be gone")
+	}
+	if p, g := s.Counts(); g != 0 || p != 2 { // the new request of a, and b's
+		t.Fatalf("pending %d granted %d", p, g)
+	}
+}

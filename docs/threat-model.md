@@ -59,7 +59,7 @@ operator/automation ──(4)──► console and management API
 ## Residual risks to decide on
 
 - **Caching Password Safe.** A cached or stale password can be dead after a rotation. It is off by default; only cache what is not rotated faster than the cache lifetime.
-- **Approvals are in memory on one instance.** They are not available in the Kubernetes chart's read-only console, and a restart forgets them (it fails closed).
+- **Built-in approvals are in memory on one instance.** They are not available in the Kubernetes chart's read-only console, and a restart forgets them (it fails closed). An external approver keeps the state in the ticket system; the gateway refuses the request if that system cannot be asked, and the people who can approve there decide who gets a credential.
 - **No process-level identity.** The gateway identifies a caller by address, certificate or token, not by attesting the calling process. Anything on a host that a caller's address or token belongs to can use that caller's access.
 - **Not run against live tenants.** See [verification.md](verification.md) for what has and has not been checked.
 
