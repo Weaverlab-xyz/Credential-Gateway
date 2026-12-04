@@ -107,10 +107,14 @@ jobs:
             listen: 127.0.0.1:18080
             insecure_http: true
           '@ | Set-Content "$dir\config.yaml"
-          # The least-privilege service account must be able to use the folder.
-          icacls $dir /grant 'NT AUTHORITY\LocalService:(OI)(CI)M' | Out-Null
-          & "$dir\ccgateway.exe" service install -config "$dir\config.yaml" -start
+          # The default is a private virtual account (NT SERVICE\CredentialGateway). It exists once the service
+          # is installed, so: install, let it use the folder, then start.
+          & "$dir\ccgateway.exe" service install -config "$dir\config.yaml"
           if ($LASTEXITCODE -ne 0) { throw "service install failed" }
+          icacls $dir /grant 'NT SERVICE\CredentialGateway:(OI)(CI)M' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "icacls failed" }
+          & "$dir\ccgateway.exe" service start
+          if ($LASTEXITCODE -ne 0) { throw "service start failed" }
       - name: Service runs and answers
         shell: pwsh
         run: |

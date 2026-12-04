@@ -20,6 +20,13 @@ func TestResolveAccount(t *testing.T) {
 	}
 }
 
+func TestTheDefaultAccountIsPrivate(t *testing.T) {
+	got := resolveAccount(defaultAccount, defaultServiceName)
+	if sharedAccount(got) || !isVirtualAccount(got, defaultServiceName) {
+		t.Fatalf("the default account must be this service's own virtual account, got %q", got)
+	}
+}
+
 func TestSharedAccountIsRecognised(t *testing.T) {
 	for _, a := range []string{`NT AUTHORITY\LocalService`, `nt authority\networkservice`, `NT AUTHORITY\SYSTEM`, "LocalSystem"} {
 		if !sharedAccount(a) {

@@ -21,8 +21,9 @@ import (
 
 const (
 	defaultServiceName = "CredentialGateway"
-	// A least-privilege built-in account. LocalSystem (the default if none is set) would be far too powerful.
-	defaultAccount = `NT AUTHORITY\LocalService`
+	// A private, least-privilege account that only this service uses. LocalSystem (what Windows picks if none
+	// is set) would be far too powerful, and LocalService is shared with other services.
+	defaultAccount = "virtual"
 )
 
 func isWindowsService() bool {
@@ -185,6 +186,11 @@ func resolveAccount(account, name string) string {
 }
 
 // sharedAccount reports whether an account is one that other services commonly run as too.
+// isVirtualAccount reports whether an account is this service's own virtual account.
+func isVirtualAccount(account, name string) bool {
+	return strings.EqualFold(account, `NT SERVICE\`+name)
+}
+
 func sharedAccount(account string) bool {
 	switch strings.ToLower(account) {
 	case `nt authority\localservice`, `nt authority\networkservice`, `nt authority\system`, "localsystem":
@@ -194,6 +200,9 @@ func sharedAccount(account string) bool {
 }
 
 func installService(name, cfgPath, account string, startNow bool) error {
+	if startNow && isVirtualAccount(account, name) {
+		return fmt.Errorf("-start cannot be used with the virtual account: it does not exist until the service is installed, so it cannot be granted the config folder first. Install, run the icacls command it prints, then run `ccgateway service start`")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -242,6 +251,10 @@ func installService(name, cfgPath, account string, startNow bool) error {
 		fmt.Printf("(the admin token, certificates and secret files). To give this service a private identity, reinstall with\n")
 		fmt.Printf("  ccgateway service install -account virtual\n")
 		fmt.Printf("and grant NT SERVICE\\%s the folder instead (that account exists once the service is installed).\n", name)
+	}
+	if isVirtualAccount(account, name) {
+		fmt.Println("\nThis account exists now. Grant it the folder with the command above, then run `ccgateway service start`;")
+		fmt.Println("the service cannot start before it can read its config.")
 	}
 	if startNow {
 		if err := s.Start(); err != nil {
