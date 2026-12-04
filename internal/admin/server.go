@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -100,14 +101,30 @@ func (s *Server) Routes() http.Handler {
 	s.api(mux, "POST /api/audit/verify", needRead, s.auditVerify)
 	mux.HandleFunc("GET /api/openapi.json", s.openAPI)
 	mux.HandleFunc("GET /api/docs", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/apidocs/", http.StatusFound) })
-	return secureHeaders(mux)
+	return s.secureHeaders(mux)
 }
 
-func secureHeaders(h http.Handler) http.Handler {
+// docsConnectSrc is the connect-src of the API docs page: its own origin, plus the origin of the OAuth
+// token endpoint when the management API is on. Swagger UI's Authorize dialog POSTs to that endpoint from
+// the browser, which a bare 'self' would block whenever the identity provider is not on the gateway's origin.
+func (s *Server) docsConnectSrc() string {
+	cfg := s.App.State().Cfg.Admin.API
+	if !cfg.Enabled() {
+		return "'self'"
+	}
+	_, tokenURL := s.endpoints(cfg)
+	u, err := url.Parse(tokenURL)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return "'self'"
+	}
+	return "'self' " + u.Scheme + "://" + u.Host
+}
+
+func (s *Server) secureHeaders(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		csp := "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
 		if strings.HasPrefix(r.URL.Path, "/apidocs/") {
-			csp = "default-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'" // Swagger UI's CSS uses data: images
+			csp = "default-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src " + s.docsConnectSrc() + "; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'" // Swagger UI's CSS uses data: images
 		}
 		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("X-Content-Type-Options", "nosniff")

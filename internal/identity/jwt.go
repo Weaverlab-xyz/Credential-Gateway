@@ -140,13 +140,19 @@ func (jv *jwtVerifier) build() (*oidc.IDTokenVerifier, error) {
 	case jv.cfg.JWKSFile != "":
 		return oidc.NewVerifier(jv.cfg.Issuer, &fileKeySet{path: jv.cfg.JWKSFile}, oc), nil
 	case jv.cfg.JWKSURL != "":
-		return oidc.NewVerifier(jv.cfg.Issuer, oidc.NewRemoteKeySet(ctx, jv.cfg.JWKSURL), oc), nil
+		return oidc.NewVerifier(jv.cfg.Issuer, newGuardedKeySet(oidc.NewRemoteKeySet(ctx, jv.cfg.JWKSURL)), oc), nil
 	default:
 		p, err := oidc.NewProvider(ctx, jv.cfg.Issuer)
 		if err != nil {
 			return nil, err
 		}
-		return p.Verifier(oc), nil
+		var doc struct {
+			JWKSURL string `json:"jwks_uri"`
+		}
+		if err := p.Claims(&doc); err != nil || doc.JWKSURL == "" {
+			return p.Verifier(oc), nil
+		}
+		return oidc.NewVerifier(jv.cfg.Issuer, newGuardedKeySet(oidc.NewRemoteKeySet(ctx, doc.JWKSURL)), oc), nil
 	}
 }
 

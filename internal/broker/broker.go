@@ -81,7 +81,7 @@ func staleable(err error) bool {
 }
 
 type entry struct {
-	mu       sync.Mutex
+	mu       ctxMutex
 	provider string
 	ref      provider.Ref
 	fields   map[string]string
@@ -170,7 +170,7 @@ func (b *Broker) entryFor(name string, ref provider.Ref) *entry {
 		for rk, rv := range ref {
 			cp[rk] = rv
 		}
-		e = &entry{provider: name, ref: cp}
+		e = &entry{provider: name, ref: cp, mu: newCtxMutex()}
 		b.entries[k] = e
 	}
 	return e
@@ -189,7 +189,12 @@ func (b *Broker) GetWith(ctx context.Context, name string, ref provider.Ref, pol
 		return nil, fmt.Errorf("unknown safe %q", name)
 	}
 	e := b.entryFor(name, ref)
-	e.mu.Lock() // also dedupes concurrent fetches (and lease generation) of one secret
+	// Holding the entry for the whole fetch also dedupes concurrent fetches (and lease generation) of
+	// one secret. A caller waiting its turn leaves when its own context ends, so a hung Safe cannot
+	// hold everyone else past their deadlines.
+	if err := e.mu.LockCtx(ctx); err != nil {
+		return nil, err
+	}
 	defer e.mu.Unlock()
 	now := time.Now()
 
@@ -310,7 +315,7 @@ func (b *Broker) refreshAhead(e *entry, p provider.Provider, ref provider.Ref, p
 	e.mu.Unlock()
 	if pol.Conditional && marker != "" {
 		if rv, ok := p.(provider.Revalidator); ok {
-			if unchanged, err := rv.Revalidate(ctx, ref, marker); err == nil && unchanged {
+			if unchanged, err := revalidateSafely(ctx, rv, ref, marker); err == nil && unchanged {
 				e.mu.Lock()
 				if !e.dead && e.fields != nil {
 					e.fetched = time.Now()
@@ -323,7 +328,7 @@ func (b *Broker) refreshAhead(e *entry, p provider.Provider, ref provider.Ref, p
 			}
 		}
 	}
-	s, err := p.Get(ctx, ref)
+	s, err := getSafely(ctx, p, ref)
 	if err != nil { // keep serving the current value until it expires; the next miss retries
 		b.t.errors.Add(1)
 		finish()
@@ -516,4 +521,24 @@ func zero(m map[string]string) {
 	for k := range m {
 		m[k] = ""
 	}
+}
+
+// A provider that panics in the background refresh must not take the whole gateway down (nothing else
+// would recover it) or leave the entry marked as refreshing forever; it counts as a failed refresh.
+func getSafely(ctx context.Context, p provider.Provider, ref provider.Ref) (s *provider.Secret, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			s, err = nil, fmt.Errorf("provider panicked: %v", r)
+		}
+	}()
+	return p.Get(ctx, ref)
+}
+
+func revalidateSafely(ctx context.Context, rv provider.Revalidator, ref provider.Ref, marker string) (unchanged bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			unchanged, err = false, fmt.Errorf("provider panicked: %v", r)
+		}
+	}()
+	return rv.Revalidate(ctx, ref, marker)
 }

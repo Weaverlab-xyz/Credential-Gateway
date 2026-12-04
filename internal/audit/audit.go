@@ -61,7 +61,8 @@ type Logger struct {
 
 	mu   sync.Mutex
 	f    *os.File
-	std  bool // f is stdout: never close or fsync it
+	path string // the file f was opened from ("" for stdout or a discarding logger)
+	std  bool   // f is stdout: never close or fsync it
 	prev string
 }
 
@@ -91,8 +92,32 @@ func Open(path string) (*Logger, error) {
 	if err != nil {
 		return nil, err
 	}
-	l.f = f
+	l.f, l.path = f, path
 	return l, nil
+}
+
+// Reopen starts a new file at the same path and continues the chain into it. It is for log rotation: a
+// rotation tool renames audit.jsonl, then signals the gateway (SIGHUP), which calls this so that new records
+// go to a fresh file instead of the renamed one. The new file begins with a "rotate" record whose prev is the
+// last hash of the old file, which is how Verify (and a person) can see the two files belong together.
+// It does nothing for a logger that writes to standard output or discards.
+func (l *Logger) Reopen() error {
+	l.mu.Lock()
+	if l.path == "" || l.std || l.f == nil {
+		l.mu.Unlock()
+		return nil
+	}
+	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // operator-configured audit path
+	if err != nil {
+		l.mu.Unlock()
+		return err // keep writing to the old file: losing records is worse than a stale name
+	}
+	old := l.f
+	l.f = f
+	l.mu.Unlock()
+	_ = old.Close()
+	l.Log(Event{Kind: "rotate", Outcome: "ok", Detail: "audit log reopened; this file continues the chain of the previous one"})
+	return nil
 }
 
 func (l *Logger) Close() error {
@@ -167,6 +192,11 @@ func Verify(path string) (int, error) {
 		// Tampering is still caught: removing or replacing a record breaks the next one's link.
 		if err := json.Unmarshal(line, &e); err != nil || e.Hash == "" {
 			return
+		}
+		// A rotated file begins with a "rotate" record that continues the previous file's chain. That is
+		// accepted only as the very first record, so cutting records off the front still breaks the chain.
+		if n == 0 && e.Kind == "rotate" && e.Prev != "genesis" {
+			prev = e.Prev
 		}
 		if e.Prev != prev || digest(e) != e.Hash {
 			broken = fmt.Errorf("chain broken at record %d", n+1)

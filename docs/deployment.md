@@ -71,6 +71,16 @@ icacls C:\ProgramData\CredentialGateway /grant "NT AUTHORITY\LocalService:(OI)(C
 Other commands: `ccgateway service status | stop | start | uninstall`. Flags for `install`: `-name` (default `CredentialGateway`),
 `-account` (default `NT AUTHORITY\LocalService`; use a dedicated account if you want one), `-start`.
 
+`LocalService` is shared by other services on the machine, and any of them can read whatever you grant it (the admin token, certificates, secret files).
+For a private identity, install with `-account virtual`: the service then runs as `NT SERVICE\CredentialGateway`, an account only it uses. That account
+exists once the service is installed, so install first, grant it the folder, then start:
+
+```powershell
+C:\ProgramData\CredentialGateway\ccgateway.exe service install -config C:\ProgramData\CredentialGateway\config.yaml -account virtual
+icacls C:\ProgramData\CredentialGateway /grant "NT SERVICE\CredentialGateway:(OI)(CI)M"
+C:\ProgramData\CredentialGateway\ccgateway.exe service start
+```
+
 - **Logs** go to the Windows Event Log: *Event Viewer → Windows Logs → Application*, source `CredentialGateway`.
 - The service starts automatically (delayed) and is **restarted after a failure** after 5s, 30s, then 2 minutes.
 - **Secrets**: use `*_file` options pointing at files that only the service account (and Administrators) can read:

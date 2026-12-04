@@ -36,6 +36,7 @@ type Client struct {
 	bearer  string
 	expires time.Time
 	authed  bool
+	gen     int // counts logins, so a failure can tell whether someone has already logged in again
 }
 
 // NewClient config keys: base_url (required, up to host or full /api/public/v3),
@@ -80,9 +81,21 @@ func NewClient(name string, cfg map[string]any) (*Client, error) {
 	return &Client{base: b, cfg: cfg, hc: hc, mode: mode}, nil
 }
 
-func (c *Client) login(ctx context.Context) error {
+// validLocked reports whether the current login can be used. The caller holds c.mu.
+func (c *Client) validLocked() bool {
+	return c.authed && (c.mode == "apikey" || time.Now().Before(c.expires))
+}
+
+// login signs in. seen is the login generation the caller found to be bad (or missing): if another
+// goroutine has signed in since, that login is used instead of making another, which would stampede the
+// Safe when many requests find the session gone at once and, for API-key sessions, could invalidate the
+// session another request is using.
+func (c *Client) login(ctx context.Context, seen int) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.gen != seen && c.validLocked() {
+		return nil
+	}
 	switch c.mode {
 	case "apikey":
 		key, err := httpx.Secret(c.cfg, "api_key")
@@ -135,20 +148,31 @@ func (c *Client) login(ctx context.Context) error {
 			return fmt.Errorf("%w: bad token response", provider.ErrUnauthorized)
 		}
 		c.bearer = t.AccessToken
-		c.expires = time.Now().Add(time.Duration(t.ExpiresIn-30) * time.Second)
+		// Renew a little before the token ends, but never so early that a short-lived token is useless
+		// (a token with expires_in under 30 seconds used to count as already expired on every call).
+		ttl := time.Duration(t.ExpiresIn) * time.Second
+		if ttl <= 0 {
+			ttl = 5 * time.Minute
+		}
+		skew := 30 * time.Second
+		if skew > ttl/2 {
+			skew = ttl / 2
+		}
+		c.expires = time.Now().Add(ttl - skew)
 	}
 	c.authed = true
+	c.gen++
 	return nil
 }
 
 func (c *Client) ensureAuth(ctx context.Context) error {
 	c.mu.Lock()
-	ok := c.authed && (c.mode == "apikey" || time.Now().Before(c.expires))
+	ok, seen := c.validLocked(), c.gen
 	c.mu.Unlock()
 	if ok {
 		return nil
 	}
-	return c.login(ctx)
+	return c.login(ctx, seen)
 }
 
 // Do sends an authenticated request, re-authenticating once on 401. The raw
@@ -172,6 +196,7 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) (int, []
 		if c.bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+c.bearer)
 		}
+		used := c.gen // the login this request relies on
 		c.mu.Unlock()
 		resp, err := c.hc.Do(req)
 		if err != nil {
@@ -184,9 +209,11 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) (int, []
 		}
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
 			c.mu.Lock()
-			c.authed = false
+			if c.gen == used { // nobody has renewed the login since this request was sent
+				c.authed = false
+			}
 			c.mu.Unlock()
-			if err := c.login(ctx); err != nil {
+			if err := c.login(ctx, used); err != nil {
 				return 0, nil, err
 			}
 			continue
@@ -216,9 +243,10 @@ func MapStatus(what string, status int) error {
 // missing permission shows up here rather than at first use.
 func (c *Client) Ping(ctx context.Context) error {
 	c.mu.Lock()
-	c.authed = false
+	seen := c.gen
+	c.authed = false // a test must prove a fresh sign-in works, not reuse an old one
 	c.mu.Unlock()
-	if err := c.login(ctx); err != nil {
+	if err := c.login(ctx, seen); err != nil {
 		return err
 	}
 	st, _, err := c.Do(ctx, "GET", "/ManagedAccounts?limit=1", nil)

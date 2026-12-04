@@ -91,6 +91,10 @@ func main() {
 		if err != nil {
 			log.Fatalf("audit chain INVALID after %d records: %v", n, err)
 		}
+		if n == 0 {
+			// An empty file proves nothing: it is also what is left if the log was deleted or emptied.
+			log.Fatalf("audit chain NOT VERIFIED: %s holds no audit records", *verify)
+		}
 		fmt.Printf("audit chain OK (%d records)\n", n)
 		return
 	}

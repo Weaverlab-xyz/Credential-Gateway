@@ -106,14 +106,14 @@ func serviceCommand(args []string) {
 	fs := flag.NewFlagSet("service "+args[0], flag.ExitOnError)
 	cfg := fs.String("config", "config.yaml", "config file the service should use (install)")
 	name := fs.String("name", defaultServiceName, "service name")
-	account := fs.String("account", defaultAccount, "account the service runs as (install)")
+	account := fs.String("account", defaultAccount, `account the service runs as (install); "virtual" means a private NT SERVICE\<name> account only this service uses`)
 	startNow := fs.Bool("start", false, "start the service after installing (install)")
 	_ = fs.Parse(args[1:])
 
 	var err error
 	switch args[0] {
 	case "install":
-		err = installService(*name, *cfg, *account, *startNow)
+		err = installService(*name, *cfg, resolveAccount(*account, *name), *startNow)
 	case "uninstall":
 		err = withService(*name, func(s *mgr.Service) error {
 			_, _ = s.Control(svc.Stop)
@@ -174,6 +174,25 @@ func withService(name string, f func(*mgr.Service) error) error {
 	return f(s)
 }
 
+// resolveAccount expands the shorthand "virtual" into the service's own virtual account. A virtual account
+// is private to one service, unlike LocalService, which every service running as it shares (and so can
+// read whatever one of them is given access to).
+func resolveAccount(account, name string) string {
+	if strings.EqualFold(account, "virtual") {
+		return `NT SERVICE\` + name
+	}
+	return account
+}
+
+// sharedAccount reports whether an account is one that other services commonly run as too.
+func sharedAccount(account string) bool {
+	switch strings.ToLower(account) {
+	case `nt authority\localservice`, `nt authority\networkservice`, `nt authority\system`, "localsystem":
+		return true
+	}
+	return false
+}
+
 func installService(name, cfgPath, account string, startNow bool) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -218,6 +237,12 @@ func installService(name, cfgPath, account string, startNow bool) error {
 	fmt.Printf("Service %q installed (runs as %s, config %s).\n", name, account, cfgAbs)
 	fmt.Printf("The service account must be able to read the config folder and certificates and write the audit log and\n")
 	fmt.Printf("connectors folder. For example:\n  icacls \"%s\" /grant \"%s:(OI)(CI)M\"\n", filepath.Dir(cfgAbs), account)
+	if sharedAccount(account) {
+		fmt.Printf("\nNote: %s is shared by other services on this machine, and any of them can read what you grant it here\n", account)
+		fmt.Printf("(the admin token, certificates and secret files). To give this service a private identity, reinstall with\n")
+		fmt.Printf("  ccgateway service install -account virtual\n")
+		fmt.Printf("and grant NT SERVICE\\%s the folder instead (that account exists once the service is installed).\n", name)
+	}
 	if startNow {
 		if err := s.Start(); err != nil {
 			return fmt.Errorf("installed, but could not start: %w", err)
