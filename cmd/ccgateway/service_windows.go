@@ -21,8 +21,9 @@ import (
 
 const (
 	defaultServiceName = "CredentialGateway"
-	// A least-privilege built-in account. LocalSystem (the default if none is set) would be far too powerful.
-	defaultAccount = `NT AUTHORITY\LocalService`
+	// A private, least-privilege account that only this service uses. LocalSystem (what Windows picks if none
+	// is set) would be far too powerful, and LocalService is shared with other services.
+	defaultAccount = "virtual"
 )
 
 func isWindowsService() bool {
@@ -106,14 +107,14 @@ func serviceCommand(args []string) {
 	fs := flag.NewFlagSet("service "+args[0], flag.ExitOnError)
 	cfg := fs.String("config", "config.yaml", "config file the service should use (install)")
 	name := fs.String("name", defaultServiceName, "service name")
-	account := fs.String("account", defaultAccount, "account the service runs as (install)")
+	account := fs.String("account", defaultAccount, `account the service runs as (install); "virtual" means a private NT SERVICE\<name> account only this service uses`)
 	startNow := fs.Bool("start", false, "start the service after installing (install)")
 	_ = fs.Parse(args[1:])
 
 	var err error
 	switch args[0] {
 	case "install":
-		err = installService(*name, *cfg, *account, *startNow)
+		err = installService(*name, *cfg, resolveAccount(*account, *name), *startNow)
 	case "uninstall":
 		err = withService(*name, func(s *mgr.Service) error {
 			_, _ = s.Control(svc.Stop)
@@ -174,7 +175,34 @@ func withService(name string, f func(*mgr.Service) error) error {
 	return f(s)
 }
 
+// resolveAccount expands the shorthand "virtual" into the service's own virtual account. A virtual account
+// is private to one service, unlike LocalService, which every service running as it shares (and so can
+// read whatever one of them is given access to).
+func resolveAccount(account, name string) string {
+	if strings.EqualFold(account, "virtual") {
+		return `NT SERVICE\` + name
+	}
+	return account
+}
+
+// sharedAccount reports whether an account is one that other services commonly run as too.
+// isVirtualAccount reports whether an account is this service's own virtual account.
+func isVirtualAccount(account, name string) bool {
+	return strings.EqualFold(account, `NT SERVICE\`+name)
+}
+
+func sharedAccount(account string) bool {
+	switch strings.ToLower(account) {
+	case `nt authority\localservice`, `nt authority\networkservice`, `nt authority\system`, "localsystem":
+		return true
+	}
+	return false
+}
+
 func installService(name, cfgPath, account string, startNow bool) error {
+	if startNow && isVirtualAccount(account, name) {
+		return fmt.Errorf("-start cannot be used with the virtual account: it does not exist until the service is installed, so it cannot be granted the config folder first. Install, run the icacls command it prints, then run `ccgateway service start`")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -218,6 +246,16 @@ func installService(name, cfgPath, account string, startNow bool) error {
 	fmt.Printf("Service %q installed (runs as %s, config %s).\n", name, account, cfgAbs)
 	fmt.Printf("The service account must be able to read the config folder and certificates and write the audit log and\n")
 	fmt.Printf("connectors folder. For example:\n  icacls \"%s\" /grant \"%s:(OI)(CI)M\"\n", filepath.Dir(cfgAbs), account)
+	if sharedAccount(account) {
+		fmt.Printf("\nNote: %s is shared by other services on this machine, and any of them can read what you grant it here\n", account)
+		fmt.Printf("(the admin token, certificates and secret files). To give this service a private identity, reinstall with\n")
+		fmt.Printf("  ccgateway service install -account virtual\n")
+		fmt.Printf("and grant NT SERVICE\\%s the folder instead (that account exists once the service is installed).\n", name)
+	}
+	if isVirtualAccount(account, name) {
+		fmt.Println("\nThis account exists now. Grant it the folder with the command above, then run `ccgateway service start`;")
+		fmt.Println("the service cannot start before it can read its config.")
+	}
 	if startNow {
 		if err := s.Start(); err != nil {
 			return fmt.Errorf("installed, but could not start: %w", err)

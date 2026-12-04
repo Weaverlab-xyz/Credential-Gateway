@@ -26,6 +26,10 @@ func watchReload(ctx context.Context, a *app.App) {
 			case <-ctx.Done():
 				return
 			case <-ch:
+				// SIGHUP also reopens the audit file, so a rotation tool that renames it and signals the gateway works.
+				if err := a.Audit.Reopen(); err != nil {
+					log.Printf("WARNING: could not reopen the audit log, still writing to the old file: %v", err)
+				}
 				if err := a.Load(); err != nil {
 					log.Printf("reload failed, keeping the current configuration: %v", err)
 					a.Audit.Log(audit.Event{Kind: "reload", Outcome: "error", Detail: "SIGHUP: config rejected, previous configuration kept"})

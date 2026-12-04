@@ -388,3 +388,42 @@ func TestOpenAPIUsesTheConfiguredScopeNames(t *testing.T) {
 		t.Fatalf("the configured scope name works: %d", code)
 	}
 }
+
+// Swagger UI's Authorize dialog POSTs to the OAuth token endpoint from the browser, so the docs page's
+// content policy must allow that origin, and only that one.
+func TestDocsPageAllowsOnlyTheTokenEndpointOrigin(t *testing.T) {
+	e := setupWith(t, "  api:\n    issuer: https://idp.example.com\n    audience: gw\n    authorization_url: https://login.example.com/authorize\n    token_url: https://login.example.com/oauth/token\n    swagger_client_id: swagger-ui\n")
+	resp, err := http.Get(e.srv.URL + "/apidocs/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	csp := resp.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "connect-src 'self' https://login.example.com;") {
+		t.Fatalf("the token endpoint's origin should be allowed to connect: %q", csp)
+	}
+	if strings.Contains(csp, "idp.example.com") || strings.Contains(csp, "*") {
+		t.Fatalf("nothing else should be allowed: %q", csp)
+	}
+	// the console itself keeps the strict policy
+	resp, err = http.Get(e.srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if strings.Contains(resp.Header.Get("Content-Security-Policy"), "login.example.com") {
+		t.Fatal("the console's policy must not allow the identity provider")
+	}
+}
+
+func TestDocsPageStaysSelfOnlyWithoutTheAPI(t *testing.T) {
+	e := setup(t)
+	resp, err := http.Get(e.srv.URL + "/apidocs/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "connect-src 'self';") {
+		t.Fatalf("%q", resp.Header.Get("Content-Security-Policy"))
+	}
+}

@@ -93,6 +93,10 @@ Labels are limited to names you configured: a connector, and a caller's configur
 
 Each field of an audit record is clipped (1,024 bytes, at most 32 entries per map, marked `...(clipped)`), because request text such as an AppID or a path is chosen by whoever sends the request: one huge value must not make the log unreadable. `ccgateway -verify-audit` and the console read lines of any length.
 
+### Rotating the audit log
+
+Rotate by **renaming** the file and then sending the gateway `SIGHUP` (`systemctl reload ccgateway`); do not use copy-and-truncate, which loses records written between the copy and the truncate and breaks the chain. On `SIGHUP` the gateway opens a new file at the same path and writes a `rotate` record first, carrying the hash of the last record of the old file. Each file then verifies on its own with `ccgateway -verify-audit`, and the `rotate` record shows where one continues the other. A file that starts at any other record (its beginning cut off) still fails verification, and an empty file is reported as not verified. Windows has no `SIGHUP` reload: stop the service, move the file, start it again. The hash chain only detects edits to what remains; forward records to a sink ([audit-sinks.md](audit-sinks.md)) to keep a copy an attacker on this host cannot rewrite.
+
 ### Forwarding the audit log
 
 The audit log can also be sent to a SIEM or syslog collector as it is written: see [audit-sinks.md](audit-sinks.md). Metrics: `ccgateway_audit_sink_events_total{sink,result}` (sent, dropped) and `ccgateway_audit_sink_queue{sink}`; alert on a rising `dropped`.
