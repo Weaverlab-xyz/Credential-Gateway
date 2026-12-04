@@ -56,6 +56,10 @@ func Load(certFile, keyFile string) (*CA, error) {
 	return &CA{cert: cert, key: signer, cache: map[string]*tls.Certificate{}}, nil
 }
 
+// NameConstrained reports whether the CA certificate limits the DNS names it may issue for. A CA
+// without that limit can mint a trusted certificate for any host if its key leaks.
+func (c *CA) NameConstrained() bool { return len(c.cert.PermittedDNSDomains) > 0 }
+
 // CertPEM returns the CA certificate so admins can distribute it to clients.
 func (c *CA) CertPEM() []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.cert.Raw})
@@ -125,8 +129,29 @@ func Generate(permit []string, days int) (certPEM, keyPEM []byte, err error) {
 	}
 	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 120))
 	var domains []string
+	var ranges []*net.IPNet
 	for _, p := range permit {
-		domains = append(domains, strings.TrimPrefix(strings.TrimSpace(p), "*."))
+		p = strings.TrimSpace(p)
+		// an IP address or CIDR permits hosts reached by address; anything else is a DNS domain
+		if _, n, err := net.ParseCIDR(p); err == nil {
+			ranges = append(ranges, n)
+			continue
+		}
+		if ip := net.ParseIP(p); ip != nil {
+			bits := 128
+			if ip.To4() != nil {
+				ip, bits = ip.To4(), 32
+			}
+			ranges = append(ranges, &net.IPNet{IP: ip, Mask: net.CIDRMask(bits, bits)})
+			continue
+		}
+		domains = append(domains, strings.TrimPrefix(p, "*."))
+	}
+	var permitIP, excludeIP []*net.IPNet
+	if len(ranges) > 0 {
+		permitIP = ranges
+	} else {
+		excludeIP = []*net.IPNet{{IP: net.IPv4zero, Mask: net.CIDRMask(0, 32)}, {IP: net.IPv6zero, Mask: net.CIDRMask(0, 128)}}
 	}
 	now := time.Now()
 	tpl := &x509.Certificate{
@@ -135,6 +160,12 @@ func Generate(permit []string, days int) (certPEM, keyPEM []byte, err error) {
 		IsCA: true, BasicConstraintsValid: true, MaxPathLen: 0, MaxPathLenZero: true,
 		KeyUsage:                    x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		PermittedDNSDomainsCritical: true, PermittedDNSDomains: domains,
+		// Name constraints bind only the kinds of name they list, so a DNS-only constraint would leave IP
+		// addresses, e-mail addresses and URIs unconstrained. The gateway issues for DNS names only: close the rest.
+		// With no address listed in permit, no address is allowed; with some, only those.
+		PermittedIPRanges: permitIP, ExcludedIPRanges: excludeIP,
+		PermittedURIDomains:     domains,
+		PermittedEmailAddresses: domains,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
 	if err != nil {

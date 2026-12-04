@@ -22,9 +22,12 @@ func parseHostIP(addr string) net.IP {
 //
 // With PROXY protocol the listener has already replaced the connection's RemoteAddr, so the peer
 // here is the real client and no header is consulted.
-func (m *Matcher) ClientIP(r *http.Request) net.IP {
+func (m *Matcher) ClientIP(r *http.Request) net.IP { return ClientIPFor(m.trusted, r) }
+
+// ClientIPFor is ClientIP for a given set of trusted proxy networks (Config.TrustedNets).
+func ClientIPFor(trusted []*net.IPNet, r *http.Request) net.IP {
 	peer := parseHostIP(r.RemoteAddr)
-	if peer == nil || len(m.trusted) == 0 || !isTrusted(m.trusted, peer) {
+	if peer == nil || len(trusted) == 0 || !isTrusted(trusted, peer) {
 		return peer
 	}
 	var hops []string
@@ -43,7 +46,7 @@ func (m *Matcher) ClientIP(r *http.Request) net.IP {
 		if ip == nil {
 			return nil
 		}
-		if !isTrusted(m.trusted, ip) {
+		if !isTrusted(trusted, ip) {
 			return ip
 		}
 	}

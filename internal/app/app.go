@@ -119,6 +119,9 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 			br.Close()
 			return nil, err
 		}
+		if !ca.NameConstrained() {
+			log.Printf("WARNING: the proxy CA %s has no name constraints, so anyone who obtains its key can issue a certificate your clients trust for ANY host. Create one limited to the hosts you intercept with `ccgateway gen-ca -permit <domains>`.", m.CACert)
+		}
 	}
 	// Effective cache policy per consumer: the Safe default with the consumer's overrides on top.
 	connPol := map[string]broker.Policy{}

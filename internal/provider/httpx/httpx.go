@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -29,9 +30,25 @@ func NewClient(caFile string, insecure bool) (*http.Client, error) {
 		tc.RootCAs = pool
 	}
 	return &http.Client{
-		Timeout:   30 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: tc, Proxy: nil},
+		Timeout:       30 * time.Second,
+		Transport:     &http.Transport{TLSClientConfig: tc, Proxy: nil},
+		CheckRedirect: sameHostRedirect,
 	}, nil
+}
+
+// sameHostRedirect lets a Safe redirect within its own host (a path fix, http to https) but never
+// elsewhere and never from https down to http. These requests carry the gateway's own credentials in
+// the body (a token request) or in headers, and a redirect must not be able to take them to another place.
+// A refused redirect is returned to the caller as the 3xx response it is, which the provider reports as an error.
+func sameHostRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 3 {
+		return http.ErrUseLastResponse
+	}
+	first := via[0].URL
+	if !strings.EqualFold(req.URL.Host, first.Host) || (first.Scheme == "https" && req.URL.Scheme != "https") {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
 
 // Secret reads a value from the config, falling back to an env var named by

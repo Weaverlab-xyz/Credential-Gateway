@@ -131,7 +131,7 @@ func buildRig(t *testing.T, o rigOpts) *tunnelRig {
 		h.Transport = r.upstream.Client().Transport
 	}
 	if o.withCA {
-		certPEM, keyPEM, err := mitm.Generate([]string{"example.test"}, 30)
+		certPEM, keyPEM, err := mitm.Generate([]string{"example.test", "127.0.0.1"}, 30) // the rig reaches its upstream by address
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -279,5 +279,44 @@ func TestNameConstrainedCALimitsWhatItCanIssue(t *testing.T) {
 	}
 	if _, _, err := mitm.Generate(nil, 30); err == nil {
 		t.Fatal("a CA with no permitted domains must be refused")
+	}
+}
+
+// The generated CA must not be usable for anything but DNS names under the permitted domains: an
+// IP-address host is not covered by a DNS-only name constraint unless the CA also excludes IP ranges.
+func TestGeneratedCAExcludesIPAddressHosts(t *testing.T) {
+	certPEM, keyPEM, err := mitm.Generate([]string{"example.test"}, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, kp, _ := mitm.WriteFiles(t.TempDir(), certPEM, keyPEM)
+	ca, err := mitm.Load(cp, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ca.NameConstrained() {
+		t.Fatal("a generated CA must report itself name-constrained")
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(certPEM)
+	lc, err := ca.Leaf("10.1.2.3")
+	if err != nil {
+		return // refusing to issue for an IP is just as good
+	}
+	if _, err := lc.Leaf.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err == nil {
+		t.Fatal("a certificate for an IP-address host verifies under a CA that should exclude IP names")
+	}
+}
+
+func TestUnconstrainedCAIsReported(t *testing.T) {
+	// a CA made without the constraints (as an operator's own might be)
+	dir := t.TempDir()
+	cp, kp := makeUnconstrainedCA(t, dir)
+	ca, err := mitm.Load(cp, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ca.NameConstrained() {
+		t.Fatal("an unconstrained CA must not report itself constrained")
 	}
 }

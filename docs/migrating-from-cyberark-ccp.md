@@ -87,6 +87,8 @@ It writes two files into `migration/` and contacts nothing:
 - `migration-callers-accounts.yaml`: the `callers` and `ccp_accounts` sections.
 - `migration-report.md`: what it did, and what needs a decision.
 
+It will not overwrite files from an earlier run (use a new `-out` folder, or `-force`), and it refuses an inventory over 8 MB rather than reading half of it.
+
 The exit code is `0` when nothing is left to decide, `2` when files were written but items need a decision, and `1` on an error.
 
 What it decides for you, and why:
@@ -94,6 +96,7 @@ What it decides for you, and why:
 - **An application with no network range and no client certificate is written `disabled: true`.** CyberArk's allowed machines were doing that
   job; an AppID is only a label anyone can type. Add a network range, a client certificate or a token, then remove the line.
 - **Host names in allowed machines are left out** and reported, because the gateway matches addresses.
+- **A very wide range** (`/8` or shorter, so almost everything) is kept but reported: it does not identify the application.
 - **Several certificate names for one application**: a caller takes one, so the first is used and the rest are reported.
 - **The same account listed by several applications** becomes one account with all of those callers.
 - **Accounts already defined in your configuration** are left alone.

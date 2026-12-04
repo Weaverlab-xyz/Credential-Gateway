@@ -493,3 +493,23 @@ func TestLoginOptionsAndSSOOff(t *testing.T) {
 		t.Fatalf("plain options: %v", o2)
 	}
 }
+
+// One address must not be able to fill the table of unfinished sign-ins and so lock everyone else out.
+func TestSSOOneAddressCannotUseUpEverySignInSlot(t *testing.T) {
+	e := setupSSO(t, groupRule)
+	c := e.client(e.jar, false)
+	refused := 0
+	for i := 0; i < 40; i++ {
+		resp, err := c.Get(e.gw.URL + "/auth/login")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests {
+			refused++
+		}
+	}
+	if refused == 0 {
+		t.Fatal("40 unfinished sign-ins from one address must be refused after the first 20")
+	}
+}

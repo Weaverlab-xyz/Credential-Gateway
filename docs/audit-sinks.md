@@ -18,7 +18,7 @@ audit_sinks:
   # syslog (RFC 5424), over TLS by default
   - type: syslog
     address: syslog.example.com:6514
-    network: tcp+tls               # or tcp, udp
+    network: tcp+tls               # or tcp, udp (both send the audit log unencrypted: only on a network you trust)
     facility: local0               # default
     app_name: ccgateway            # default
     # ca_file: /etc/ssl/syslog-ca.pem
