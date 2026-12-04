@@ -11,7 +11,7 @@ There are two kinds:
 - **Injecting proxy**: an HTTP API. The application calls it through the gateway's proxy and the gateway adds the credential. Nothing changes in the application except its proxy setting.
 - **CCP-compatible API**: a tool that already fetches credentials from a CCP-style endpoint. It only changes its base URL.
 
-45 integrations. Each page lists what the secret must contain, the connector, a test command, and exactly what the gateway sends.
+46 integrations. Each page lists what the secret must contain, the connector, a test command, and exactly what the gateway sends.
 
 ## AI & LLM
 
@@ -119,6 +119,7 @@ There are two kinds:
 
 | Integration | Vendor | How | Secret needs |
 |---|---|---|---|
+| [DigiCert Trust Lifecycle Manager](docs/digicert-trust-lifecycle-manager.md) | DigiCert | CCP-compatible API | `username`, `password` |
 | [Palo Alto Networks Cortex XSOAR](docs/cortex-xsoar.md) | Palo Alto Networks | CCP-compatible API | `password` |
 | [Tenable Vulnerability Management](docs/tenable-vm.md) | Tenable | CCP-compatible API | `password` |
 | [Venafi / Idira Certificate Manager](docs/certificate-manager.md) | Venafi (Idira) | CCP-compatible API | `password` |
