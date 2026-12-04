@@ -35,6 +35,16 @@ An approval is specific to the caller, the verified actor (so approving one agen
 
 Every step is in the audit log: `approval_required` when a request is refused (with the request id), `approved`, `denied` and `revoked` with the approver's console identity, and `approved_by` and `grant` on the requests that went through. The metric `ccgateway_approvals{state="pending|granted"}` shows the queue.
 
+## Approvals that Password Safe enforces
+
+If a managed account's Password Safe access policy requires approval to release, Password Safe sends the request to its own approvers; the gateway adds no approval of its own. The gateway shows what is happening:
+
+- **CCP:** `403` with `CCGW006` and `Retry-After: 30`, the same code as a gateway approval, saying the Safe requires a person to approve.
+- **Audit log:** outcome `approval_required`, and the detail carries Password Safe's own explanation (clipped to 200 characters).
+- The gateway **does not check the request in** while it waits, because that would withdraw it from the approvers. Look for the pending request in Password Safe under the gateway's API identity, with the reason the gateway set.
+
+The gateway recognises this by Password Safe's answer (a 400, 403, 409 or 423 whose message mentions approval or pending). That wording has not been checked against a live tenant: if an approval-gated account still shows as a generic `safe error` in the audit log, read the detail and report the message so the match can be extended.
+
 ## Limits you need to know
 
 - **Single instance.** Pending requests and grants live in one gateway's memory. A restart forgets every approval (it fails closed: the agent asks again). In a fleet, the agent and the approver would have to reach the same instance, so approvals are meant for a single gateway for now.

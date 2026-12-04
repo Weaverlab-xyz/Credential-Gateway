@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -223,6 +224,53 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) (int, []
 }
 
 // MapStatus converts non-2xx statuses to provider sentinel errors.
+// StatusError is MapStatus for a response whose body is at hand. Password Safe explains a refusal in the
+// body ("this request must be approved first", "already requested"); that explanation is kept, clipped, so
+// whoever investigates sees it in the audit log. Error bodies never carry the credential.
+func StatusError(what string, status int, body []byte) error {
+	if status >= 200 && status < 300 {
+		return nil
+	}
+	msg := bodyMessage(body)
+	if msg != "" && approvalWords.MatchString(msg) && (status == 400 || status == 403 || status == 409 || status == 423) {
+		return fmt.Errorf("%w: %s: %s", provider.ErrApprovalPending, what, msg)
+	}
+	err := MapStatus(what, status)
+	if msg != "" {
+		return fmt.Errorf("%w: %s", err, msg)
+	}
+	return err
+}
+
+var approvalWords = regexp.MustCompile(`(?i)approv|pending`)
+
+// bodyMessage extracts a short printable message from a JSON error body ({"Message": ...} or a string).
+func bodyMessage(body []byte) string {
+	var obj struct {
+		Message string `json:"Message"`
+		Lower   string `json:"message"`
+	}
+	msg := ""
+	if json.Unmarshal(body, &obj) == nil {
+		msg = obj.Message + obj.Lower
+	} else {
+		var s string
+		if json.Unmarshal(body, &s) == nil {
+			msg = s
+		}
+	}
+	msg = strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return ' '
+		}
+		return r
+	}, strings.TrimSpace(msg))
+	if len(msg) > 200 {
+		msg = msg[:200] + "..."
+	}
+	return msg
+}
+
 func MapStatus(what string, status int) error {
 	switch {
 	case status >= 200 && status < 300:

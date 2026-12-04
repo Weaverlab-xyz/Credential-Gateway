@@ -327,6 +327,8 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 
 func kind(err error) string {
 	switch {
+	case errors.Is(err, provider.ErrApprovalPending):
+		return "waiting for approval in the Safe"
 	case errors.Is(err, provider.ErrNotFound):
 		return "not found"
 	case errors.Is(err, provider.ErrForbidden):
