@@ -7,8 +7,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -316,6 +318,20 @@ func fromJSON(raw []byte, into any) error {
 
 // ---------- state ----------
 
+// sectionsVersion identifies the console-managed sections (Safes, callers, CCP accounts) as they are
+// now. A save that names the version it was made from is refused if they have changed since, so an
+// old browser tab (or a script) cannot silently undo someone else's change, such as a caller that was
+// just disabled.
+func sectionsVersion(p []config.ProviderConfig, c []config.Caller, a []config.CCPAccount) string {
+	b, _ := json.Marshal(struct {
+		P []config.ProviderConfig
+		C []config.Caller
+		A []config.CCPAccount
+	}{p, c, a})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:12])
+}
+
 func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	st := s.App.State()
 	cfg := st.Cfg
@@ -331,6 +347,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		"providers": prov, "callers": callers, "ccp_accounts": accts, "connectors": conns,
 		"me": s.who(r), "read_only": cfg.Admin.ReadOnly, "version": version.Info(), "platform": runtime.GOOS, "listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "admin": cfg.Admin.Listen},
 		"schema": Schema, "audit_enabled": cfg.AuditFile != "",
+		"config_version": sectionsVersion(cfg.Providers, cfg.Callers, cfg.Accounts),
 	})
 }
 
@@ -384,6 +401,15 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 500, err.Error())
 		return
 	}
+	// A save made from a version of the configuration that is no longer current would overwrite what
+	// someone else changed in between. The console always says which version it started from.
+	if want := strings.Trim(r.Header.Get("If-Match"), `" `); want != "" {
+		if have := sectionsVersion(cur.Providers, cur.Callers, cur.Accounts); want != have {
+			s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "config save refused: it was made from an out-of-date version", Caller: s.who(r)})
+			jerr(w, 409, "the configuration has changed since you loaded it: reload it (GET /api/state), review the change and save again")
+			return
+		}
+	}
 	prev, _ := os.ReadFile(s.App.Path)
 	next := *cur
 	next.Providers, next.Callers, next.Accounts = in.Providers, in.Callers, in.Accounts
@@ -427,7 +453,8 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "config updated", Caller: s.who(r)})
-	jsonOut(w, 200, map[string]bool{"ok": true})
+	nc := s.App.State().Cfg
+	jsonOut(w, 200, map[string]any{"ok": true, "config_version": sectionsVersion(nc.Providers, nc.Callers, nc.Accounts)})
 }
 
 func mustRead(w http.ResponseWriter, r *http.Request) []byte {
@@ -540,6 +567,23 @@ func (s *Server) testProvider(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, err.Error())
 		return
 	}
+	if cfg := s.App.State().Cfg; cfg.Admin.ReadOnly {
+		// A test sends the Safe's credential (read from the environment or a file) to the Safe's URL. In
+		// read-only mode nobody may change the configuration, so nobody may aim that at a URL or a variable
+		// of their choosing either: only a Safe already in the configuration is tested, exactly as saved.
+		var saved *config.ProviderConfig
+		for i := range cfg.Providers {
+			if cfg.Providers[i].Name == in.Name {
+				saved = &cfg.Providers[i]
+			}
+		}
+		if saved == nil {
+			s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "provider test refused: not a saved Safe, console is read-only", Caller: s.who(r)})
+			jerr(w, 403, "this console is read-only: only a Safe that is already in the configuration can be tested")
+			return
+		}
+		in.Type, in.Options = saved.Type, saved.Options
+	}
 	if err := checkNoInlineSecrets(in.Options); err != nil {
 		jerr(w, 400, err.Error())
 		return
@@ -608,23 +652,10 @@ func (s *Server) auditList(w http.ResponseWriter, r *http.Request) {
 		jsonOut(w, 200, []any{})
 		return
 	}
-	f, err := os.Open(path)
-	if err != nil {
+	all, err := audit.Tail(path, 300)
+	if err != nil || all == nil {
 		jsonOut(w, 200, []any{})
 		return
-	}
-	defer f.Close()
-	var all []audit.Event
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 1<<20)
-	for sc.Scan() {
-		var e audit.Event
-		if json.Unmarshal(sc.Bytes(), &e) == nil {
-			all = append(all, e)
-		}
-	}
-	if len(all) > 300 {
-		all = all[len(all)-300:]
 	}
 	for i, j := 0, len(all)-1; i < j; i, j = i+1, j-1 {
 		all[i], all[j] = all[j], all[i]

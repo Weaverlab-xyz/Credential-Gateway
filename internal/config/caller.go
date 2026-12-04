@@ -70,6 +70,9 @@ func (c *Caller) Inactive(now time.Time) string {
 	return ""
 }
 
+// ExpiresAt is when the caller's time box ends (zero when it has none).
+func (c *Caller) ExpiresAt() time.Time { return c.expires }
+
 // JWTMatch describes the identity tokens a caller may present.
 type JWTMatch struct {
 	Issuer   string `yaml:"issuer"`   // must equal the token's iss

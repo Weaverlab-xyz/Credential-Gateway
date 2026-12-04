@@ -82,6 +82,9 @@ type Actor struct {
 	Issuer  string            `json:"issuer,omitempty"`  // the token issuer
 	Via     []string          `json:"via,omitempty"`     // what was checked: cidr, cert, token, jwt, app_id
 	Claims  map[string]string `json:"claims,omitempty"`  // only the claims the caller lists in audit_claims
+
+	// Expires is when the credential this identity rests on stops being valid (a token's exp). Zero when it has no end.
+	Expires time.Time `json:"-"`
 }
 
 // Result is a caller that matched a request, with the actor behind it. Inactive is set when the
@@ -91,6 +94,9 @@ type Result struct {
 	Name     string
 	Actor    Actor
 	Inactive string
+	// Until is when this identification stops being good: the earlier of the caller's expiry and the
+	// identity token's. Zero when neither ends. A long-lived connection (a CONNECT tunnel) must not outlive it.
+	Until time.Time
 }
 
 // Names lists the names of the matched callers that are active.
@@ -172,7 +178,11 @@ func (m *Matcher) Identify(r *http.Request, appID string, kind Kind) []Result {
 	var out []Result
 	for i := range m.callers {
 		if actor, ok := m.matches(&m.callers[i], p, appID); ok {
-			out = append(out, Result{Name: m.callers[i].Name, Actor: actor, Inactive: m.callers[i].Inactive(m.now())})
+			until := m.callers[i].ExpiresAt()
+			if e := actor.Expires; !e.IsZero() && (until.IsZero() || e.Before(until)) {
+				until = e
+			}
+			out = append(out, Result{Name: m.callers[i].Name, Actor: actor, Inactive: m.callers[i].Inactive(m.now()), Until: until})
 		}
 	}
 	return out
@@ -226,6 +236,7 @@ func (m *Matcher) matches(c *config.Caller, p *presented, appID string) (Actor, 
 		}
 		a.Via = append(a.Via, "jwt")
 		a.Subject, a.Issuer = res.sub, c.JWT.Issuer
+		a.Expires = res.exp
 		for _, k := range c.AuditClaims {
 			if v, ok := res.claims[k].(string); ok && v != "" {
 				if a.Claims == nil {
