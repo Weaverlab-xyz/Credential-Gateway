@@ -79,6 +79,9 @@ var (
 	ErrForbidden    = errors.New("safe denied access")
 	ErrUnauthorized = errors.New("safe authentication failed")
 	ErrRateLimited  = errors.New("safe rate limited")
+	// ErrApprovalPending means the Safe itself requires a person to approve the release (Password Safe's own
+	// approval flow). The request is with the Safe's approvers; retry once it is approved.
+	ErrApprovalPending = errors.New("waiting for approval in the Safe")
 )
 
 // Factory builds a provider from its raw config block.

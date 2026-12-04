@@ -345,6 +345,13 @@ func (h *Handler) accounts(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, provider.ErrNotFound):
 			status = http.StatusNotFound
+		case errors.Is(err, provider.ErrApprovalPending):
+			// Password Safe's own approval flow: the request is with its approvers, not with this gateway.
+			ev.Outcome = "approval_required"
+			w.Header().Set("Retry-After", "30")
+			h.Audit.Log(ev)
+			fail(w, http.StatusForbidden, CodeApproval, "The Safe requires a person to approve this release; the request is with its approvers. Retry once it is approved.")
+			return
 		case errors.Is(err, provider.ErrRateLimited):
 			// The Safe (or the configured budget) says wait: tell the client exactly how long.
 			status = http.StatusServiceUnavailable
@@ -537,6 +544,8 @@ func checkFilters(acct *config.CCPAccount, lk lookup) (name, why string) {
 // errKind yields a short, secret-free description of a provider error.
 func errKind(err error) string {
 	switch {
+	case errors.Is(err, provider.ErrApprovalPending):
+		return "waiting for approval in the Safe (Password Safe approvers)"
 	case errors.Is(err, provider.ErrNotFound):
 		return "not found in safe"
 	case errors.Is(err, provider.ErrForbidden):

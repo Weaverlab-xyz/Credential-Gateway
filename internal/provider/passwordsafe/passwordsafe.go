@@ -87,7 +87,7 @@ func (p *Provider) Get(ctx context.Context, ref provider.Ref) (*provider.Secret,
 	if err != nil {
 		return nil, err
 	}
-	if err := beyondinsight.MapStatus("create request", st); err != nil {
+	if err := beyondinsight.StatusError("create request", st, body); err != nil {
 		return nil, err
 	}
 	var reqID string
@@ -117,7 +117,7 @@ func (p *Provider) Get(ctx context.Context, ref provider.Ref) (*provider.Secret,
 
 	st, body, err = p.c.Do(ctx, "GET", "/Credentials/"+url.PathEscape(reqID), nil)
 	if err == nil {
-		err = beyondinsight.MapStatus("get credential", st)
+		err = beyondinsight.StatusError("get credential", st, body)
 	}
 	var pw string
 	if err == nil {
@@ -126,6 +126,10 @@ func (p *Provider) Get(ctx context.Context, ref provider.Ref) (*provider.Secret,
 		}
 	}
 	if err != nil {
+		if errors.Is(err, provider.ErrApprovalPending) {
+			// The request is waiting for Password Safe's approvers: checking it in would withdraw it from them.
+			return nil, err
+		}
 		// never leave a request open
 		if rerr := release(context.WithoutCancel(ctx)); rerr != nil {
 			err = fmt.Errorf("%w (and the check-in failed too: %w)", err, rerr)

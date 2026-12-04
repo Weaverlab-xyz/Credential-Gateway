@@ -74,7 +74,7 @@ func note(ctx context.Context, age time.Duration) {
 func staleable(err error) bool {
 	switch {
 	case errors.Is(err, provider.ErrNotFound), errors.Is(err, provider.ErrForbidden), errors.Is(err, provider.ErrUnauthorized),
-		errors.Is(err, context.Canceled):
+		errors.Is(err, provider.ErrApprovalPending), errors.Is(err, context.Canceled):
 		return false
 	}
 	return true
