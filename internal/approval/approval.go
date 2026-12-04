@@ -8,6 +8,7 @@
 package approval
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -71,6 +72,10 @@ type Decision struct {
 	Approver  string
 	PendingID string // when !Allowed: the request an approver can act on
 	Full      bool   // when !Allowed: too many requests are waiting, none was recorded
+	// From an external approver:
+	Denied      bool   // when !Allowed: the approver rejected the request (PendingID names it)
+	Unavailable bool   // when !Allowed: the approver could not be asked; the request is refused, never allowed
+	Detail      string // when Unavailable: why, without secrets
 }
 
 // Store holds pending requests and grants.
@@ -118,6 +123,16 @@ func (s *Store) sweep(now time.Time) {
 		}
 	}
 }
+
+// Approver decides whether a request may proceed. *Store holds the decision in this gateway's memory;
+// an external approver (internal/approval/servicenow) holds it in another system, so it works across
+// replicas and restarts. An implementation must never allow a request it could not check.
+type Approver interface {
+	Decide(ctx context.Context, info Info) Decision
+}
+
+// Decide makes the in-memory store an Approver.
+func (s *Store) Decide(_ context.Context, info Info) Decision { return s.Check(info) }
 
 // Check decides whether the request may proceed. With a grant in force it is allowed (and a
 // limited grant is used up); otherwise the request is recorded as pending, once per caller and
@@ -239,4 +254,42 @@ func (s *Store) Counts() (pending, grants int) {
 	defer s.mu.Unlock()
 	s.sweep(s.now())
 	return len(s.pending), len(s.grants)
+}
+
+// Resolve asks the approver a connector or account names, or the in-memory store (store, or Shared when
+// nil) when it names none. A name that is not configured refuses the request: it is never allowed.
+func Resolve(ctx context.Context, store *Store, external map[string]Approver, name string, info Info) Decision {
+	if name == "" {
+		if store == nil {
+			store = Shared
+		}
+		return store.Check(info)
+	}
+	a, ok := external[name]
+	if !ok || a == nil {
+		return Decision{Unavailable: true, Detail: "approver " + name + " is not configured"}
+	}
+	return a.Decide(ctx, info)
+}
+
+// RevokeCaller drops every grant and pending request of a caller, so disabling or expiring a caller does
+// not leave its approvals to come back to life when it is enabled again. It returns how many it dropped.
+func (s *Store) RevokeCaller(caller string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for k, g := range s.grants {
+		if g.Info.Caller == caller {
+			delete(s.grants, k)
+			n++
+		}
+	}
+	for id, p := range s.pending {
+		if p.Info.Caller == caller {
+			delete(s.pending, id)
+			delete(s.byKey, keyOf(p.Info))
+			n++
+		}
+	}
+	return n
 }

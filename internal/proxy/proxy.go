@@ -50,6 +50,8 @@ type Handler struct {
 	Limits map[string]*limits.Limiter
 	// Approvals holds pending requests and grants for connectors that need approval; nil = approval.Shared.
 	Approvals *approval.Store
+	// Approvers are the external approvers, by name, for connectors whose approval.approver names one.
+	Approvers map[string]approval.Approver
 	// TunnelMaxLife caps how long a CONNECT tunnel may stay open (0 = 5 minutes). A tunnel also ends
 	// when its caller expires, its identity token expires, or the caller is disabled or revoked.
 	TunnelMaxLife time.Duration
@@ -198,12 +200,23 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 
 	if c.Approval.Required {
 		ttl, _ := c.Approval.TTL()
-		store := h.Approvals
-		if store == nil {
-			store = approval.Shared
+		dec := approval.Resolve(r.Context(), h.Approvals, h.Approvers, c.Approval.Approver, approval.Info{Caller: caller, Subject: picked.Actor.Subject,
+			Target: "connector:" + c.Name, Reason: ev.Asserted["Reason"], Policy: approval.Policy{GrantTTL: ttl, Uses: c.Approval.Uses}})
+		switch {
+		case dec.Unavailable:
+			// Fail closed: a request that could not be checked is refused, never allowed.
+			ev.Outcome, ev.Detail = "error", "approver unavailable: "+dec.Detail
+			h.Audit.Log(ev)
+			w.Header().Set("Retry-After", "30")
+			deny(w, http.StatusServiceUnavailable, "the approval system could not be reached, so this request was refused; retry shortly")
+			return
+		case dec.Denied:
+			ev.Outcome, ev.Detail = "denied", "approval rejected: "+dec.PendingID
+			h.Audit.Log(ev)
+			w.Header().Set("X-Approval-Request", dec.PendingID)
+			deny(w, http.StatusForbidden, "the approval request "+dec.PendingID+" was rejected")
+			return
 		}
-		dec := store.Check(approval.Info{Caller: caller, Subject: picked.Actor.Subject, Target: "connector:" + c.Name,
-			Reason: ev.Asserted["Reason"], Policy: approval.Policy{GrantTTL: ttl, Uses: c.Approval.Uses}})
 		if !dec.Allowed {
 			ev.Outcome, ev.Detail = "approval_required", "request "+dec.PendingID
 			if dec.Full {

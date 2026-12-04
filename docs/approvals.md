@@ -45,8 +45,22 @@ If a managed account's Password Safe access policy requires approval to release,
 
 The gateway recognises this by Password Safe's answer (a 400, 403, 409 or 423 whose message mentions approval or pending). That wording has not been checked against a live tenant: if an approval-gated account still shows as a generic `safe error` in the audit log, read the detail and report the message so the match can be extended.
 
+## Approvals held in another system (ServiceNow)
+
+For a fleet, a restart-proof approval, or a read-only console (the Kubernetes chart), let an external system hold the approval. Name an approver on the connector or account:
+
+```yaml
+approval:
+  required: true
+  approver: snow      # an entry of the top-level approvers list
+  grant_ttl: 15m      # how long an approval lasts, counted from when the ticket was approved
+```
+
+The gateway opens one ServiceNow record per caller, verified actor and target, follows its approval field, and keeps nothing itself, so any replica gives the same answer and a restart forgets nothing. Setup, field mapping and behaviour: [approvals-servicenow.md](approvals-servicenow.md).
+
 ## Limits you need to know
 
-- **Single instance.** Pending requests and grants live in one gateway's memory. A restart forgets every approval (it fails closed: the agent asks again). In a fleet, the agent and the approver would have to reach the same instance, so approvals are meant for a single gateway for now.
-- **Writable console required.** An approver acts in the console, so the gateway refuses to start with `approval.required` if the console is off or read-only. That includes the Helm chart, whose console is always read-only: approvals are not available in Kubernetes yet.
+- **Built-in approvals are single-instance.** Pending requests and grants live in one gateway's memory. A restart forgets every approval (it fails closed: the agent asks again). In a fleet, the agent and the approver would have to reach the same instance. For a fleet use an [external approver](approvals-servicenow.md).
+- **Built-in approvals need a writable console.** An approver acts in the console, so the gateway refuses to start with `approval.required` (and no `approver`) if the console is off or read-only. That includes the Helm chart, whose console is always read-only; use an external approver there.
+- **Disabling or expiring a caller** drops the built-in approvals it held. An external approval stands in the ticket system until it runs out.
 - Approval controls who gets a *new* credential. It does not recall one already handed out.

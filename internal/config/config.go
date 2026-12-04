@@ -23,6 +23,8 @@ type Config struct {
 	Callers    []Caller         `yaml:"callers"`
 	Accounts   []CCPAccount     `yaml:"ccp_accounts"`
 	Ops        OpsConfig        `yaml:"ops"`
+	// Approvers are external systems that hold approvals (see Approval.Approver).
+	Approvers []Approver `yaml:"approvers,omitempty"`
 
 	// FleetSize is how many gateway instances share the Safes' rate-limit budget (Kubernetes
 	// replicas). Each Safe's rate_limit_rps is divided by it. Use the MAXIMUM replica count if autoscaling.
@@ -209,6 +211,16 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
+	approvers := map[string]bool{}
+	for _, ap := range c.Approvers {
+		if err := ap.validate(); err != nil {
+			return err
+		}
+		if approvers[ap.Name] {
+			return fmt.Errorf("duplicate approver name %q", ap.Name)
+		}
+		approvers[ap.Name] = true
+	}
 	names := map[string]bool{}
 	for _, p := range c.Providers {
 		if p.Name == "" || p.Type == "" {
@@ -249,6 +261,9 @@ func (c *Config) Validate() error {
 		}
 		if err := a.Approval.Validate("ccp account " + a.Safe + "/" + a.Object); err != nil {
 			return err
+		}
+		if a.Approval.Approver != "" && !approvers[a.Approval.Approver] {
+			return fmt.Errorf("ccp account %s/%s: approval.approver %q is not in approvers", a.Safe, a.Object, a.Approval.Approver)
 		}
 		for k, v := range map[string]string{"username": a.UserName, "address": a.Address, "database": a.Database, "policy_id": a.PolicyID, "content_field": a.ContentField} {
 			if len(v) > 256 || strings.ContainsAny(v, "\r\n\x00") {

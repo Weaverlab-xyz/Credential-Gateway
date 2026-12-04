@@ -93,7 +93,7 @@ The gateway has been tested thoroughly against **mock Safes and local test ident
 
 Things to know before relying on it:
 
-- **Approvals are single-instance** and need a writable console, so they are not available in the Kubernetes chart (whose console is read-only). A restart forgets them (it fails closed). See [approvals.md](docs/approvals.md).
+- **Built-in approvals are single-instance** and need a writable console, so they are not available in the Kubernetes chart (whose console is read-only), and a restart forgets them (it fails closed). Approvals held in ServiceNow have neither limit. See [approvals.md](docs/approvals.md).
 - **Taking back access has limits.** Disabling a caller drops cached values and revokes revocable leases; it cannot recall a static secret a workload already copied (rotate it in the Safe) or a lease the destination cannot revoke (AWS STS credentials expire on their own).
 - **Response-body scrubbing buffers the response**, so it is not for streaming APIs. It catches a credential echoed as sent, not one the destination transforms.
 - **The audit log**: syslog over TCP gives no delivery acknowledgement; each process (each replica) keeps its own hash chain. See [audit-sinks.md](docs/audit-sinks.md).
