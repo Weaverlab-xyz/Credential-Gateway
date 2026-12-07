@@ -41,17 +41,18 @@ func (s *Server) roleStore() (*rolestore.Store, error) {
 	if !cfg.Enabled() {
 		return nil, errors.New("the Entitle adapter is not configured")
 	}
-	key := fmt.Sprintf("%s|%s", cfg.File(), cfg.MaxAge)
 	s.rsMu.Lock()
 	defer s.rsMu.Unlock()
-	if s.rs != nil && s.rsKey == key {
+	if s.rs != nil && s.rsKey == cfg.File() {
+		// One Store per file: a second one over the same file would overwrite the first one's changes.
+		s.rs.SetMaxAge(cfg.MaxAgeDuration())
 		return s.rs, nil
 	}
 	st, err := rolestore.Open(cfg.File(), cfg.MaxAgeDuration())
 	if err != nil {
 		return nil, err
 	}
-	s.rs, s.rsKey = st, key
+	s.rs, s.rsKey = st, cfg.File()
 	return st, nil
 }
 
@@ -286,6 +287,9 @@ func (s *Server) entPermissions(w http.ResponseWriter, r *http.Request, c *entCa
 	}
 	list := []map[string]any{}
 	for _, a := range c.st.Actors() {
+		if a.Email == "" { // listed in get_actors only when it has an email, so only then here
+			continue
+		}
 		for role := range a.Roles {
 			list = append(list, map[string]any{"actor_id": a.ID, "role_code": role, "direct_member": true})
 		}
@@ -417,6 +421,6 @@ func (s *Server) entError(w http.ResponseWriter, c *entCall, err error) {
 		jerr(w, http.StatusBadRequest, err.Error())
 	default:
 		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "error", Detail: "entitle adapter: " + c.op + ": " + err.Error(), Caller: c.who})
-		jerr(w, http.StatusInternalServerError, err.Error())
+		jerr(w, http.StatusInternalServerError, "the role assignments could not be updated; see the gateway's audit log")
 	}
 }

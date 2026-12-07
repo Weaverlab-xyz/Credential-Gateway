@@ -60,7 +60,9 @@ Entitle's integration points at `https://<gateway>:9443/entitle/v1/` with the to
 - **Revoke ends sessions.** `revoke_access` and `delete_actor` close that person's open console sessions. They can sign in again and get whatever they still hold.
 - **Only the roles you allow.** With `roles: [reader, approver]`, Entitle cannot make anyone an administrator; a request for it is refused with 400.
 - **Audited.** Every call is an `admin` audit event naming what was granted or revoked and how many sessions ended. Counter `ccgateway_entitle_requests_total{op,result}`.
-- **Failed attempts lock out** the calling address, the same as console sign-in.
+- **Failed attempts lock out** the calling address, the same as console sign-in (with a count of their own, so bad adapter calls never lock out break-glass sign-in).
+- **The store is bounded** at 10,000 people. When it is full, people who signed in but hold no role are forgotten, longest ago first; anyone holding a role is never dropped.
+- **People are listed by email.** `get_actors` and `get_permissions` list only people with an email address, because that is what an access manager matches on. Someone assigned by a bare subject still gets their role at sign-in.
 
 ## Cautions
 

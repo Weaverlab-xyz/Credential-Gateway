@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -333,7 +334,7 @@ func (s *Server) recordSignIn(claims map[string]any, ids []string) {
 	email, _ := claims["email"].(string)
 	name, _ := claims["name"].(string)
 	// Only a person with an email an access manager can match is worth listing.
-	if email == "" || !strings.Contains(strings.Join(ids, " "), strings.ToLower(email)) {
+	if email == "" || !slices.Contains(ids, strings.ToLower(email)) {
 		return
 	}
 	st.Seen(strings.ToLower(email), name, email)

@@ -387,3 +387,17 @@ func TestSuspendedAndTimeBoxedCallers(t *testing.T) {
 		t.Fatalf("disabled callers are only reported when the request would have matched: %+v", rs)
 	}
 }
+
+// An issuer whose discovery document gives no jwks_uri cannot be used: the library's own key set would
+// fetch keys without the gateway's rate limit, so the gateway denies instead.
+func TestAnIssuerWithoutAKeyLocationDenies(t *testing.T) {
+	var bare *httptest.Server
+	bare = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": bare.URL, "id_token_signing_alg_values_supported": []string{"RS256"}})
+	}))
+	defer bare.Close()
+	jv := newJWTVerifier(config.JWTMatch{Issuer: bare.URL, Audience: "ccgateway"}, nil)
+	if _, err := jv.build(); err == nil || !strings.Contains(err.Error(), "jwks") {
+		t.Fatalf("a missing jwks_uri must be an error, not the unthrottled fallback: %v", err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -152,7 +153,9 @@ func (jv *jwtVerifier) build() (*oidc.IDTokenVerifier, error) {
 			JWKSURL string `json:"jwks_uri"`
 		}
 		if err := p.Claims(&doc); err != nil || doc.JWKSURL == "" {
-			return p.Verifier(oc), nil
+			// The provider's own key set is fetched without the throttle above, so it is not used: an
+			// issuer that does not say where its keys are cannot verify tokens here (set jwks_url).
+			return nil, errors.New("the issuer's discovery document has no jwks_uri; set jwks_url or jwks_file")
 		}
 		return oidc.NewVerifier(jv.cfg.Issuer, oidc.NewRemoteKeySet(keyCtx, doc.JWKSURL), oc), nil
 	}
