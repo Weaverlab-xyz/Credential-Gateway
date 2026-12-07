@@ -64,7 +64,7 @@ Other commands: `ccgateway check` (says whether a config would start and each Sa
 
 | I want to... | Read |
 |---|---|
-| Get going | [getting-started.md](docs/getting-started.md), then [admin-guide.md](docs/admin-guide.md) (the console) |
+| Get going | [getting-started.md](docs/getting-started.md), then [admin-guide.md](docs/admin-guide.md) (the console), [entitle.md](docs/entitle.md) (let Entitle grant console roles) |
 | Move off CyberArk CCP | [migrating-from-cyberark-ccp.md](docs/migrating-from-cyberark-ccp.md) (guide and `ccgateway migrate`) |
 | Connect an application | [integrations/](integrations/README.md) (ready-made setups), [routing-and-safety.md](docs/routing-and-safety.md) |
 | Decide who may call, and for how long | [caller-identity.md](docs/caller-identity.md), [approvals.md](docs/approvals.md), [limits.md](docs/limits.md) |

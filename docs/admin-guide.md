@@ -116,7 +116,7 @@ A person in several groups gets all of what they allow. Setting `approver_group`
 The break-glass admin token is for emergencies when SSO is down. It has full access, appears in the audit log as `admin-token (break-glass)`, and its session lasts one hour.
 
 #### Letting Entitle (or another access manager) control roles
-The gateway reads groups when someone signs in. If your access manager (BeyondTrust Entitle, for example) grants and removes membership of these groups at your identity provider, with an approval and an end time, then who can use the console is governed there and the gateway needs nothing else. Set `session_ttl` to the longest you will wait for a removal to take effect: a person removed from a group keeps their current session until it ends, and cannot sign in again after that. The gateway does not offer an API for the access manager to call.
+The gateway reads groups when someone signs in. If your access manager (BeyondTrust Entitle, for example) grants and removes membership of these groups at your identity provider, with an approval and an end time, then who can use the console is governed there and the gateway needs nothing else. Set `session_ttl` to the longest you will wait for a removal to take effect: a person removed from a group keeps their current session until it ends, and cannot sign in again after that. To have Entitle grant and revoke roles directly, with a revoke ending live sessions, use the adapter: [entitle.md](entitle.md).
 
 ### Safeguards
 State and nonce are random and single use; the state is bound to the browser that started the login (a cookie), so a callback link

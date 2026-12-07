@@ -45,6 +45,7 @@ type session struct {
 	exp   time.Time
 	who   string
 	perms perm
+	ids   []string // how the person is known to an access manager (subject, email), to end their sessions on revoke
 }
 
 type Server struct {
@@ -58,6 +59,7 @@ type Server struct {
 
 	routes []RouteInfo // the management endpoints, for the OpenAPI document and its tests
 	verifierState
+	roleState
 	oauthMu sync.Mutex
 	oauthEP *oauthEndpoints
 }
@@ -78,6 +80,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /auth/callback", s.oidcCallback)
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.auth(s.logout))
+	s.registerEntitle(mux)
 	s.routes = nil
 	// The management API: every endpoint takes a console session or an OAuth access token with the
 	// scope shown. The OpenAPI document at /api/openapi.json describes them and is checked against
@@ -193,6 +196,27 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := s.clientAddr(r)
+	if s.lockedOut(ip) {
+		jerr(w, 429, "too many attempts; wait a minute")
+		return
+	}
+	var body struct{ Token string }
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) // a bad body just yields an empty token below
+	want, err := s.adminToken()
+	if err != nil || body.Token == "" || subtle.ConstantTimeCompare([]byte(body.Token), []byte(want)) != 1 {
+		s.noteFailure(ip)
+		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "login failed", Caller: ip})
+		jerr(w, 401, "invalid token")
+		return
+	}
+	s.startSession(w, breakGlassWho, permAll, breakGlassTTL)
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "login", Caller: ip})
+	jsonOut(w, 200, map[string]bool{"ok": true})
+}
+
+// lockedOut reports whether an address has failed to sign in too often in the last minute (five times),
+// and tidies the failure table as it goes.
+func (s *Server) lockedOut(ip string) bool {
 	s.sessMu.Lock()
 	if len(s.fails) > 1000 { // forget addresses whose failures have all aged out
 		for k, ts := range s.fails {
@@ -227,24 +251,14 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	locked := len(recent) >= 5
 	s.sessMu.Unlock()
-	if locked {
-		jerr(w, 429, "too many attempts; wait a minute")
-		return
-	}
-	var body struct{ Token string }
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body) // a bad body just yields an empty token below
-	want, err := s.adminToken()
-	if err != nil || body.Token == "" || subtle.ConstantTimeCompare([]byte(body.Token), []byte(want)) != 1 {
-		s.sessMu.Lock()
-		s.fails[ip] = append(s.fails[ip], time.Now())
-		s.sessMu.Unlock()
-		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "login failed", Caller: ip})
-		jerr(w, 401, "invalid token")
-		return
-	}
-	s.startSession(w, breakGlassWho, permAll, breakGlassTTL)
-	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "login", Caller: ip})
-	jsonOut(w, 200, map[string]bool{"ok": true})
+	return locked
+}
+
+// noteFailure counts a failed sign-in or adapter call against an address.
+func (s *Server) noteFailure(ip string) {
+	s.sessMu.Lock()
+	s.fails[ip] = append(s.fails[ip], time.Now())
+	s.sessMu.Unlock()
 }
 
 func (s *Server) valid(r *http.Request) bool {
@@ -269,10 +283,10 @@ func (s *Server) sessionOf(r *http.Request) (session, bool) {
 }
 
 // startSession creates a console session that lasts ttl and may do what perms allows, and sets its cookie.
-func (s *Server) startSession(w http.ResponseWriter, who string, perms perm, ttl time.Duration) {
+func (s *Server) startSession(w http.ResponseWriter, who string, perms perm, ttl time.Duration, ids ...string) {
 	id := randToken(32)
 	s.sessMu.Lock()
-	s.sessions[id] = session{exp: time.Now().Add(ttl), who: who, perms: perms}
+	s.sessions[id] = session{exp: time.Now().Add(ttl), who: who, perms: perms, ids: ids}
 	s.sessMu.Unlock()
 	http.SetCookie(w, s.cookieFor("ccgw_session", id, "/", int(ttl/time.Second), http.SameSiteStrictMode))
 }

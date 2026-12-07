@@ -25,6 +25,24 @@ func (p perm) has(n need) bool {
 	return false
 }
 
+// permsForRole is what a role allows. An administrator can approve too, unless approving has been made a
+// separate duty by naming an approver group.
+func permsForRole(role string, approverSeparate bool) perm {
+	switch role {
+	case "reader":
+		return permRead
+	case "approver":
+		return permRead | permApprove
+	case "administrator":
+		p := permRead | permWrite
+		if !approverSeparate {
+			p |= permApprove
+		}
+		return p
+	}
+	return 0
+}
+
 // roleName describes a session's permissions for the person who has them.
 func roleName(p perm) string {
 	switch {

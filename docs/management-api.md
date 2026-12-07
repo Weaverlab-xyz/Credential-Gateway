@@ -26,6 +26,7 @@ admin:
     # scope_read: ccgateway.read       # these are the defaults
     # scope_write: ccgateway.write
     # scope_approve: ccgateway.approve
+    # scope_roles: ccgateway.roles     # only for the Entitle adapter
     # jwks_url / jwks_file / ca_file   # if the issuer's keys are not at its discovery document
     # swagger_client_id: <a PUBLIC client id>   # for the Swagger UI's Authorize button
 ```
@@ -37,6 +38,7 @@ In your authorization server, register an API (resource) with that audience and 
 | `ccgateway.read` | every GET (state, audit, cache, approvals, catalog), and the preview and audit-verify calls, which change nothing |
 | `ccgateway.write` | configuration changes, connector changes, test calls, clearing the cache and revoking a caller's secrets (also allows read) |
 | `ccgateway.approve` | approving, denying and revoking human approvals. Separate on purpose: it does not come with write |
+| `ccgateway.roles` | only the [Entitle adapter](entitle.md) (`/entitle/v1/`), and only when `admin.entitle.oauth` is on. It opens nothing else, and no other scope opens it |
 
 The console follows the same split: a person signed in with SSO has the permissions of their [role](admin-guide.md) (reader: read; approver: read and approve; administrator: read and write, and approve unless a separate approver group is set), and the break-glass token has all three.
 

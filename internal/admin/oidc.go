@@ -130,17 +130,15 @@ func (o *oidcAuth) authorize(claims map[string]any) (who string, perms perm, ok 
 			}
 			return false
 		}
+		sep := o.cfg.ApproverGroup != ""
 		if member(o.cfg.AdminGroup) {
-			perms |= permRead | permWrite
-			if o.cfg.ApproverGroup == "" {
-				perms |= permApprove
-			}
+			perms |= permsForRole("administrator", sep)
 		}
 		if member(o.cfg.ApproverGroup) {
-			perms |= permRead | permApprove
+			perms |= permsForRole("approver", sep)
 		}
 		if member(o.cfg.ReaderGroup) {
-			perms |= permRead
+			perms |= permsForRole("reader", sep)
 		}
 	}
 	for _, s := range o.cfg.AllowedSubjects {
@@ -288,12 +286,55 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	who, perms, ok := s.oidc.authorize(claims)
+	ids := signInIDs(claims, s.oidc.cfg.AllowUnverifiedEmail)
+	if extra := s.assigned(ids); extra != 0 { // roles an access manager assigned this person
+		perms |= extra
+		ok = true
+	}
 	if !ok {
 		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "sso: user is not an authorized admin", Caller: who})
 		http.Redirect(w, r, "/?error=denied", http.StatusFound)
 		return
 	}
-	s.startSession(w, who, perms, s.App.State().Cfg.Admin.OIDC.SessionLife())
+	s.recordSignIn(claims, ids)
+	s.startSession(w, who, perms, s.App.State().Cfg.Admin.OIDC.SessionLife(), ids...)
 	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "sso login as " + roleName(perms), Caller: who})
 	http.Redirect(w, r, "/", http.StatusFound) // fixed destination: no open redirect
+}
+
+// signInIDs are the identifiers an access manager may know a person by: their subject, and their email
+// when the identity provider vouches for it (the same rule as allowed_emails).
+func signInIDs(claims map[string]any, allowUnverified bool) []string {
+	var ids []string
+	if sub, _ := claims["sub"].(string); sub != "" {
+		ids = append(ids, sub)
+	}
+	if email, _ := claims["email"].(string); email != "" {
+		verified := claims["email_verified"] == true
+		if v, isStr := claims["email_verified"].(string); isStr {
+			verified = strings.EqualFold(v, "true")
+		}
+		if verified || allowUnverified {
+			ids = append(ids, strings.ToLower(email))
+		}
+	}
+	return ids
+}
+
+// recordSignIn lets the access manager list a person who has signed in, so it can grant them a role.
+func (s *Server) recordSignIn(claims map[string]any, ids []string) {
+	if !s.App.State().Cfg.Admin.Entitle.Enabled() || len(ids) == 0 {
+		return
+	}
+	st, err := s.roleStore()
+	if err != nil {
+		return
+	}
+	email, _ := claims["email"].(string)
+	name, _ := claims["name"].(string)
+	// Only a person with an email an access manager can match is worth listing.
+	if email == "" || !strings.Contains(strings.Join(ids, " "), strings.ToLower(email)) {
+		return
+	}
+	st.Seen(strings.ToLower(email), name, email)
 }
