@@ -130,7 +130,10 @@ type ssoEnv struct {
 
 // setupSSO starts the admin console with SSO configured. oidcYAML is the body of
 // the admin.oidc block (indented 4 spaces) after issuer/client/redirect lines.
-func setupSSO(t *testing.T, rules string) *ssoEnv {
+func setupSSO(t *testing.T, rules string) *ssoEnv { return setupSSOWith(t, rules, "") }
+
+// setupSSOWith is setupSSO with more settings under admin: (indented 2 spaces).
+func setupSSOWith(t *testing.T, rules, adminExtra string) *ssoEnv {
 	t.Helper()
 	t.Setenv("GW_ADMIN_TOKEN", "letmein")
 	gw := httptest.NewUnstartedServer(nil)
@@ -141,7 +144,7 @@ func setupSSO(t *testing.T, rules string) *ssoEnv {
 	auditPath := filepath.Join(dir, "audit.jsonl")
 	cfgPath := filepath.Join(dir, "config.yaml")
 	y := "audit_file: " + filepath.ToSlash(auditPath) + "\nadmin:\n  listen: 127.0.0.1:0\n  insecure_http: true\n  token_env: GW_ADMIN_TOKEN\n  oidc:\n" +
-		"    issuer: " + p.srv.URL + "\n    client_id: gw-client\n    redirect_url: " + redirect + "\n" + rules
+		"    issuer: " + p.srv.URL + "\n    client_id: gw-client\n    redirect_url: " + redirect + "\n" + rules + adminExtra
 	if err := os.WriteFile(cfgPath, []byte(y), 0o600); err != nil {
 		t.Fatal(err)
 	}

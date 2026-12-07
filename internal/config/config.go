@@ -97,6 +97,8 @@ type AdminConfig struct {
 	OIDC OIDCConfig `yaml:"oidc"`
 	// API lets automation call the management API with OAuth 2.0 access tokens (see docs/management-api.md).
 	API AdminAPIConfig `yaml:"api"`
+	// Entitle serves the remote-adapter API an access manager uses to assign console roles.
+	Entitle Entitle `yaml:"entitle"`
 }
 
 type OIDCConfig struct {
@@ -312,6 +314,9 @@ func (c *Config) Validate() error {
 	if m := c.Proxy.MITM; m.Enabled() && (m.CACert == "" || m.CAKey == "") {
 		return fmt.Errorf("proxy.mitm needs both ca_cert and ca_key")
 	}
+	if c.Admin.Entitle.Enabled() && c.Admin.Listen == "" {
+		return fmt.Errorf("admin.entitle needs admin.listen: the adapter is served by the admin listener")
+	}
 	if c.Admin.API.Enabled() && c.Admin.Listen == "" {
 		return fmt.Errorf("admin.api needs admin.listen: the API is served by the admin listener")
 	}
@@ -323,6 +328,9 @@ func (c *Config) Validate() error {
 			return err
 		}
 		if err := c.Admin.OIDC.validate(c.Admin.Insecure); err != nil {
+			return err
+		}
+		if err := c.Admin.Entitle.validate(c.Admin); err != nil {
 			return err
 		}
 		if !c.Admin.Insecure && (c.Admin.CertFile == "" || c.Admin.KeyFile == "") {

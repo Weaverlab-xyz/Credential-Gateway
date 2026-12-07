@@ -22,6 +22,9 @@ type AdminAPIConfig struct {
 	ScopeRead    string `yaml:"scope_read,omitempty"`
 	ScopeWrite   string `yaml:"scope_write,omitempty"`
 	ScopeApprove string `yaml:"scope_approve,omitempty"`
+	// ScopeRoles (default ccgateway.roles) is what an access token needs to call the Entitle adapter
+	// (admin.entitle.oauth). It carries no other power.
+	ScopeRoles string `yaml:"scope_roles,omitempty"`
 
 	// Used only to fill in the Swagger UI's Authorize dialog. Default: the issuer's discovery
 	// document. SwaggerClientID is a PUBLIC client id (no secret) registered for the PKCE flow.
@@ -44,9 +47,17 @@ func (a AdminAPIConfig) Scopes() (read, write, approve string) {
 	return pick(a.ScopeRead, "ccgateway.read"), pick(a.ScopeWrite, "ccgateway.write"), pick(a.ScopeApprove, "ccgateway.approve")
 }
 
+// ScopeRolesName is the scope for the Entitle adapter, with its default.
+func (a AdminAPIConfig) ScopeRolesName() string {
+	if a.ScopeRoles != "" {
+		return a.ScopeRoles
+	}
+	return "ccgateway.roles"
+}
+
 func (a AdminAPIConfig) validate() error {
 	if !a.Enabled() {
-		if a.Audience != "" || a.JWKSURL != "" || a.JWKSFile != "" || a.CAFile != "" || a.ScopeRead != "" || a.ScopeWrite != "" || a.ScopeApprove != "" {
+		if a.Audience != "" || a.JWKSURL != "" || a.JWKSFile != "" || a.CAFile != "" || a.ScopeRead != "" || a.ScopeWrite != "" || a.ScopeApprove != "" || a.ScopeRoles != "" {
 			return fmt.Errorf("admin.api has settings but no issuer")
 		}
 		return nil
@@ -75,13 +86,14 @@ func (a AdminAPIConfig) validate() error {
 		}
 	}
 	r, w, ap := a.Scopes()
-	for _, s := range []string{r, w, ap} {
+	roles := a.ScopeRolesName()
+	for _, s := range []string{r, w, ap, roles} {
 		if strings.ContainsAny(s, " \t\r\n\"") {
 			return fmt.Errorf("admin.api: scope names must not contain spaces or quotes")
 		}
 	}
-	if r == w || r == ap || w == ap {
-		return fmt.Errorf("admin.api: the read, write and approve scopes must be different")
+	if r == w || r == ap || w == ap || roles == r || roles == w || roles == ap {
+		return fmt.Errorf("admin.api: the read, write, approve and roles scopes must be different")
 	}
 	return nil
 }
