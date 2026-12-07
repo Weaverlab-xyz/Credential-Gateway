@@ -335,3 +335,41 @@ func TestAdapterAcceptsAnOAuthTokenWithTheRolesScopeOnly(t *testing.T) {
 		t.Fatalf("the roles scope must not read the console: %d", code)
 	}
 }
+
+// A subject that looks like an email address but has capitals: assignments are kept lower-cased, so the
+// session must be found by the same form when the role is revoked.
+func TestARevokeEndsTheSessionOfASubjectWithCapitalsAndAnAtSign(t *testing.T) {
+	e := entitleEnv(t, "")
+	e.adapter(t, "POST", "give_access", entitleToken, access("Ann@Corp", "reader"))
+	e.idp.claims = map[string]any{"sub": "Ann@Corp", "groups": []string{"staff"}}
+	if _, ok := e.signIn(t); !ok {
+		t.Fatal("a person assigned by subject can sign in")
+	}
+	if code, _ := e.adapter(t, "POST", "revoke_access", entitleToken, access("Ann@Corp", "reader")); code != 200 {
+		t.Fatalf("revoke: %d", code)
+	}
+	if code, _ := e.do(t, "GET", "/api/state"); code != 401 {
+		t.Fatalf("the revoke must end the live session: %d", code)
+	}
+}
+
+// Failed adapter calls must not lock the console's break-glass sign-in out for the same address.
+func TestBadAdapterCallsDoNotLockOutBreakGlassSignIn(t *testing.T) {
+	e := entitleEnv(t, "")
+	for i := 0; i < 6; i++ {
+		e.adapter(t, "GET", "assets", "wrong", nil)
+	}
+	if code, _ := e.adapter(t, "GET", "assets", entitleToken, nil); code != 429 {
+		t.Fatalf("the adapter itself is locked: %d", code)
+	}
+	req, _ := http.NewRequest("POST", e.gw.URL+"/api/login", strings.NewReader(`{"token":"letmein"}`))
+	req.Header.Set("X-Requested-With", "ccgw")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("break-glass sign-in must still work: %d", resp.StatusCode)
+	}
+}

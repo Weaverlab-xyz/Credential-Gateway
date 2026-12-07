@@ -127,14 +127,17 @@ func (s *Server) entitle(op string, h func(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		ip := s.clientAddr(r)
-		if s.lockedOut(ip) {
+		// The adapter keeps its own failure count: bad adapter calls must not lock the console's
+		// break-glass sign-in out for the same address (a proxy's, for one).
+		lockKey := "entitle|" + ip
+		if s.lockedOut(lockKey) {
 			count("locked")
 			jerr(w, http.StatusTooManyRequests, "too many failed attempts; wait a minute")
 			return
 		}
 		who, ok := s.entitleAuth(r, cfg)
 		if !ok {
-			s.noteFailure(ip)
+			s.noteFailure(lockKey)
 			s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "entitle adapter: " + op + ": credential refused", Caller: ip})
 			count("denied")
 			w.Header().Set("WWW-Authenticate", `Bearer realm="ccgateway-entitle"`)

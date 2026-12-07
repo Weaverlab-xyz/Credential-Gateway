@@ -35,6 +35,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/identity"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/rolestore"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/version"
 )
 
@@ -285,8 +286,14 @@ func (s *Server) sessionOf(r *http.Request) (session, bool) {
 // startSession creates a console session that lasts ttl and may do what perms allows, and sets its cookie.
 func (s *Server) startSession(w http.ResponseWriter, who string, perms perm, ttl time.Duration, ids ...string) {
 	id := randToken(32)
+	norm := make([]string, 0, len(ids)) // in the form the assignments use, so a revoke finds this session
+	for _, raw := range ids {
+		if n, err := rolestore.Normalize(raw); err == nil {
+			norm = append(norm, n)
+		}
+	}
 	s.sessMu.Lock()
-	s.sessions[id] = session{exp: time.Now().Add(ttl), who: who, perms: perms, ids: ids}
+	s.sessions[id] = session{exp: time.Now().Add(ttl), who: who, perms: perms, ids: norm}
 	s.sessMu.Unlock()
 	http.SetCookie(w, s.cookieFor("ccgw_session", id, "/", int(ttl/time.Second), http.SameSiteStrictMode))
 }
