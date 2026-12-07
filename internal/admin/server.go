@@ -42,8 +42,9 @@ import (
 var staticFS embed.FS
 
 type session struct {
-	exp time.Time
-	who string
+	exp   time.Time
+	who   string
+	perms perm
 }
 
 type Server struct {
@@ -241,33 +242,39 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 401, "invalid token")
 		return
 	}
-	s.startSession(w, "admin-token")
+	s.startSession(w, breakGlassWho, permAll, breakGlassTTL)
 	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "login", Caller: ip})
 	jsonOut(w, 200, map[string]bool{"ok": true})
 }
 
 func (s *Server) valid(r *http.Request) bool {
+	_, ok := s.sessionOf(r)
+	return ok
+}
+
+// sessionOf returns the console session of a request, if it has a live one.
+func (s *Server) sessionOf(r *http.Request) (session, bool) {
 	c, err := r.Cookie("ccgw_session")
 	if err != nil {
-		return false
+		return session{}, false
 	}
 	s.sessMu.Lock()
 	defer s.sessMu.Unlock()
 	sess, ok := s.sessions[c.Value]
 	if !ok || time.Now().After(sess.exp) {
 		delete(s.sessions, c.Value)
-		return false
+		return session{}, false
 	}
-	return true
+	return sess, true
 }
 
-// startSession creates an admin session and sets its cookie.
-func (s *Server) startSession(w http.ResponseWriter, who string) {
+// startSession creates a console session that lasts ttl and may do what perms allows, and sets its cookie.
+func (s *Server) startSession(w http.ResponseWriter, who string, perms perm, ttl time.Duration) {
 	id := randToken(32)
 	s.sessMu.Lock()
-	s.sessions[id] = session{exp: time.Now().Add(8 * time.Hour), who: who}
+	s.sessions[id] = session{exp: time.Now().Add(ttl), who: who, perms: perms}
 	s.sessMu.Unlock()
-	http.SetCookie(w, s.cookieFor("ccgw_session", id, "/", 8*3600, http.SameSiteStrictMode))
+	http.SetCookie(w, s.cookieFor("ccgw_session", id, "/", int(ttl/time.Second), http.SameSiteStrictMode))
 }
 
 // who names the signed-in admin for audit records, falling back to the client address.
@@ -362,7 +369,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOut(w, 200, map[string]any{
 		"providers": prov, "callers": callers, "ccp_accounts": accts, "connectors": conns,
-		"me": s.who(r), "read_only": cfg.Admin.ReadOnly, "version": version.Info(), "platform": runtime.GOOS, "listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "admin": cfg.Admin.Listen},
+		"me": s.who(r), "role": s.roleOf(r), "can_write": s.can(r, needWrite), "can_approve": s.can(r, needApprove), "read_only": cfg.Admin.ReadOnly, "version": version.Info(), "platform": runtime.GOOS, "listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "admin": cfg.Admin.Listen},
 		"schema": Schema, "audit_enabled": cfg.AuditFile != "",
 		"config_version": sectionsVersion(cfg.Providers, cfg.Callers, cfg.Accounts),
 	})

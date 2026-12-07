@@ -1,59 +1,51 @@
 package identity
 
 import (
-	"context"
-	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-type countingKeys struct {
-	calls int
-	okKid string
-}
-
-func (c *countingKeys) VerifySignature(_ context.Context, raw string) ([]byte, error) {
-	c.calls++
-	if tokenKid(raw) == c.okKid {
-		return []byte("{}"), nil
-	}
-	return nil, errors.New("unknown key")
-}
-
-func tok(kid string) string {
-	return base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","kid":"`+kid+`"}`)) + ".e30.sig"
-}
-
-func TestUnknownKeyIdsDoNotCauseAFetchPerRequest(t *testing.T) {
-	in := &countingKeys{okKid: "good"}
-	g := newGuardedKeySet(in)
+func TestKeyFetchesAreLimitedNotTokens(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) }))
+	defer srv.Close()
+	tr := newThrottledTransport(http.DefaultTransport)
 	now := time.Now()
-	g.now = func() time.Time { return now }
+	tr.now = func() time.Time { return now }
+	get := func() error {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+		resp, err := tr.RoundTrip(req)
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+		return err
+	}
 
+	if err := get(); err != nil {
+		t.Fatalf("the first fetch must go through: %v", err)
+	}
 	for i := 0; i < 50; i++ {
-		_, _ = g.VerifySignature(context.Background(), tok("made-up"))
+		if err := get(); !errors.Is(err, errKeyFetchThrottled) {
+			t.Fatalf("fetches within the window must be refused: %v", err)
+		}
 	}
-	if in.calls != 1 {
-		t.Fatalf("50 unknown key ids reached the issuer %d times, want 1", in.calls)
+	if hits.Load() != 1 {
+		t.Fatalf("the issuer was called %d times, want 1", hits.Load())
 	}
-	now = now.Add(unknownKidWait + time.Second)
-	_, _ = g.VerifySignature(context.Background(), tok("another"))
-	if in.calls != 2 {
-		t.Fatalf("a later attempt may refresh again: %d", in.calls)
+	now = now.Add(keyFetchEvery + time.Second)
+	if err := get(); err != nil || hits.Load() != 2 {
+		t.Fatalf("a later fetch may go through: %v, %d calls", err, hits.Load())
 	}
 }
 
-func TestAKnownKeyIsNeverThrottled(t *testing.T) {
-	in := &countingKeys{okKid: "good"}
-	g := newGuardedKeySet(in)
-	if _, err := g.VerifySignature(context.Background(), tok("good")); err != nil {
-		t.Fatal(err)
-	}
-	_, _ = g.VerifySignature(context.Background(), tok("bad")) // starts the wait
-	for i := 0; i < 5; i++ {
-		if _, err := g.VerifySignature(context.Background(), tok("good")); err != nil {
-			t.Fatalf("a valid token must still verify while unknown ids are throttled: %v", err)
-		}
+func TestThrottledClientKeepsTheClientSettings(t *testing.T) {
+	hc := &http.Client{Timeout: 7 * time.Second}
+	c := throttledClient(hc)
+	if c.Timeout != 7*time.Second || c.Transport == hc.Transport {
+		t.Fatalf("timeout kept and transport wrapped: %+v", c)
 	}
 }

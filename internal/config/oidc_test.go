@@ -41,6 +41,15 @@ func TestOIDCValidation(t *testing.T) {
 			o.Issuer, o.RedirectURL = "http://localhost:8080/realm", "http://127.0.0.1:9443/auth/callback"
 		}), false, false), ""},
 		{"http allowed with insecure_http", adminCfg(mut(func(o *OIDCConfig) { o.Issuer = "http://idp.lab.internal" }), false, true), ""},
+		{"reader group alone is enough", adminCfg(mut(func(o *OIDCConfig) { o.AdminGroup, o.ReaderGroup = "", "gw-readers" }), false, false), ""},
+		{"approver group alone is enough", adminCfg(mut(func(o *OIDCConfig) { o.AdminGroup, o.ApproverGroup = "", "gw-approvers" }), false, false), ""},
+		{"all three groups", adminCfg(mut(func(o *OIDCConfig) { o.ApproverGroup, o.ReaderGroup = "gw-approvers", "gw-readers" }), false, false), ""},
+		{"reader group needs a claim name", adminCfg(mut(func(o *OIDCConfig) { o.ReaderGroup, o.GroupClaim = "gw-readers", "" }), false, false), "group_claim"},
+		{"one group cannot be two roles", adminCfg(mut(func(o *OIDCConfig) { o.ReaderGroup = "gw-admins" }), false, false), "name the same group"},
+		{"session_ttl ok", adminCfg(mut(func(o *OIDCConfig) { o.SessionTTL = "30m" }), false, false), ""},
+		{"session_ttl too short", adminCfg(mut(func(o *OIDCConfig) { o.SessionTTL = "1m" }), false, false), "session_ttl"},
+		{"session_ttl too long", adminCfg(mut(func(o *OIDCConfig) { o.SessionTTL = "48h" }), false, false), "session_ttl"},
+		{"session_ttl garbage", adminCfg(mut(func(o *OIDCConfig) { o.SessionTTL = "soon" }), false, false), "session_ttl"},
 		{"garbage issuer", adminCfg(mut(func(o *OIDCConfig) { o.Issuer = "not a url" }), false, false), "valid URL"},
 	}
 	for _, tc := range cases {

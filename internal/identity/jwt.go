@@ -135,12 +135,14 @@ func (jv *jwtVerifier) build() (*oidc.IDTokenVerifier, error) {
 		return nil, err
 	}
 	ctx := oidc.ClientContext(context.Background(), hc)
+	// The key set keeps this context, so its fetches (and only those) are rate limited.
+	keyCtx := oidc.ClientContext(context.Background(), throttledClient(hc))
 	oc := &oidc.Config{ClientID: jv.cfg.Audience, SupportedSigningAlgs: jwtAlgs}
 	switch {
 	case jv.cfg.JWKSFile != "":
 		return oidc.NewVerifier(jv.cfg.Issuer, &fileKeySet{path: jv.cfg.JWKSFile}, oc), nil
 	case jv.cfg.JWKSURL != "":
-		return oidc.NewVerifier(jv.cfg.Issuer, newGuardedKeySet(oidc.NewRemoteKeySet(ctx, jv.cfg.JWKSURL)), oc), nil
+		return oidc.NewVerifier(jv.cfg.Issuer, oidc.NewRemoteKeySet(keyCtx, jv.cfg.JWKSURL), oc), nil
 	default:
 		p, err := oidc.NewProvider(ctx, jv.cfg.Issuer)
 		if err != nil {
@@ -152,7 +154,7 @@ func (jv *jwtVerifier) build() (*oidc.IDTokenVerifier, error) {
 		if err := p.Claims(&doc); err != nil || doc.JWKSURL == "" {
 			return p.Verifier(oc), nil
 		}
-		return oidc.NewVerifier(jv.cfg.Issuer, newGuardedKeySet(oidc.NewRemoteKeySet(ctx, doc.JWKSURL)), oc), nil
+		return oidc.NewVerifier(jv.cfg.Issuer, oidc.NewRemoteKeySet(keyCtx, doc.JWKSURL), oc), nil
 	}
 }
 

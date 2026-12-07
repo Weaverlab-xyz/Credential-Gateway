@@ -1,80 +1,51 @@
 package identity
 
 import (
-	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"strings"
+	"net/http"
 	"sync"
 	"time"
-
-	"github.com/coreos/go-oidc/v3/oidc"
 )
 
-// unknownKidWait is how long after one failed lookup the gateway refuses to fetch the issuer's keys again
-// for a key id it has never seen verify a token.
-const unknownKidWait = 10 * time.Second
+// keyFetchEvery is the shortest time between two fetches of an issuer's signing keys.
+const keyFetchEvery = 10 * time.Second
 
-// guardedKeySet wraps a remote key set. go-oidc fetches the issuer's keys again for every token whose key id
-// it does not know, so anyone who can reach the gateway could make it call the issuer once per request with
-// made-up tokens. Key ids that have verified a token before are always passed through; an unknown one may
-// trigger a fetch at most once per unknownKidWait.
-type guardedKeySet struct {
-	inner oidc.KeySet
-	now   func() time.Time
+var errKeyFetchThrottled = errors.New("signing keys were fetched moments ago; not fetching again yet")
 
-	mu      sync.Mutex
-	known   map[string]bool
-	lastTry time.Time
+// throttledTransport limits how often the issuer's key set is fetched. go-oidc fetches it again for every
+// token whose key id it does not know, so anyone who can reach the gateway could make it call the issuer
+// once per request with made-up tokens. Limiting the fetches, not the tokens, keeps this safe for real
+// users: a key already fetched verifies tokens at any rate, and a fetch an attacker's token causes also
+// loads the issuer's new keys for everyone else.
+type throttledTransport struct {
+	next http.RoundTripper
+	now  func() time.Time
+
+	mu   sync.Mutex
+	last time.Time
 }
 
-func newGuardedKeySet(inner oidc.KeySet) *guardedKeySet {
-	return &guardedKeySet{inner: inner, now: time.Now, known: map[string]bool{}}
+func newThrottledTransport(next http.RoundTripper) *throttledTransport {
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	return &throttledTransport{next: next, now: time.Now}
 }
 
-var errKeyLookupThrottled = errors.New("unknown signing key id; key refresh throttled")
-
-func (g *guardedKeySet) VerifySignature(ctx context.Context, raw string) ([]byte, error) {
-	kid := tokenKid(raw)
-	g.mu.Lock()
-	known := g.known[kid]
-	if !known {
-		if !g.lastTry.IsZero() && g.now().Sub(g.lastTry) < unknownKidWait {
-			g.mu.Unlock()
-			return nil, errKeyLookupThrottled
-		}
-		g.lastTry = g.now()
+func (t *throttledTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.mu.Lock()
+	if !t.last.IsZero() && t.now().Sub(t.last) < keyFetchEvery {
+		t.mu.Unlock()
+		return nil, errKeyFetchThrottled
 	}
-	g.mu.Unlock()
-
-	payload, err := g.inner.VerifySignature(ctx, raw)
-	if err == nil {
-		g.mu.Lock()
-		if len(g.known) < 64 { // bounded: an issuer has a handful of keys
-			g.known[kid] = true
-		}
-		g.mu.Unlock()
-	}
-	return payload, err
+	t.last = t.now()
+	t.mu.Unlock()
+	return t.next.RoundTrip(req)
 }
 
-// tokenKid reads the key id from a token's header without trusting it for anything else.
-func tokenKid(raw string) string {
-	h, _, ok := strings.Cut(raw, ".")
-	if !ok {
-		return ""
-	}
-	b, err := base64.RawURLEncoding.DecodeString(h)
-	if err != nil {
-		return ""
-	}
-	var hdr struct {
-		Kid string `json:"kid"`
-	}
-	_ = json.Unmarshal(b, &hdr)
-	if len(hdr.Kid) > 256 {
-		return ""
-	}
-	return hdr.Kid
+// throttledClient returns hc with its transport limited to one request per keyFetchEvery.
+func throttledClient(hc *http.Client) *http.Client {
+	c := *hc
+	c.Transport = newThrottledTransport(hc.Transport)
+	return &c
 }

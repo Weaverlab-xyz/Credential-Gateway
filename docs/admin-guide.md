@@ -78,6 +78,9 @@ admin:
     # Who may administer. DEFAULT DENY: at least one rule is required.
     group_claim: groups
     admin_group: gateway-admins          # a group name or id, depending on the IdP
+    # reader_group: gateway-readers      # may only look
+    # approver_group: gateway-approvers  # may approve requests, not change configuration
+    # session_ttl: 1h                    # how long a sign-in lasts (default 8h, 5m to 24h)
     # allowed_subjects: ["00u1abc..."]   # immutable IdP user ids ("sub"): the most robust allowlist
     # allowed_emails: ["ann@example.com"]  # only honored when the IdP says email_verified
 ```
@@ -89,7 +92,7 @@ Having an account at your IdP is **not** enough; the user must match a rule:
 
 | Rule | Matches |
 |---|---|
-| `admin_group` + `group_claim` | the claim equals the group, or is a list containing it |
+| `admin_group`, `approver_group`, `reader_group` + `group_claim` | the claim equals the group, or is a list containing it. The group decides the role (below) |
 | `allowed_subjects` | the user's immutable `sub` id |
 | `allowed_emails` | the email (case-insensitive) **and** `email_verified: true` |
 
@@ -98,12 +101,29 @@ is ignored unless the IdP asserts the email is verified. (`allow_unverified_emai
 fully control.) **Microsoft Entra** does not send `email_verified`: use a group (object id) or `allowed_subjects`. Entra also stops
 including groups in the token for users in very many groups (use *groups assigned to the application*).
 
+### Roles
+What a signed-in person can do depends on how they got in:
+
+| Role | How | Can |
+|---|---|---|
+| **reader** | `reader_group` | look: Safes, connectors, callers, CCP accounts, approvals, the audit log |
+| **approver** | `approver_group` | everything a reader can, and approve, deny and revoke approvals. Cannot change configuration |
+| **administrator** | `admin_group` | everything a reader can, and change configuration, test connections, clear the cache and revoke a caller. Can also approve **unless `approver_group` is set** |
+| **administrator** | `allowed_subjects`, `allowed_emails`, the break-glass token | everything, as before |
+
+A person in several groups gets all of what they allow. Setting `approver_group` is how you separate the two duties: from then on the people who change configuration cannot approve their own change. A reader still sees every caller's identifiers and the audit log, so give the role to people who may see them. Buttons a role cannot use are hidden in the console, and the gateway refuses the call (`403`) even if it is sent directly. The console shows the role next to the name, and each sign-in is in the audit log with its role.
+
+The break-glass admin token is for emergencies when SSO is down. It has full access, appears in the audit log as `admin-token (break-glass)`, and its session lasts one hour.
+
+#### Letting Entitle (or another access manager) control roles
+The gateway reads groups when someone signs in. If your access manager (BeyondTrust Entitle, for example) grants and removes membership of these groups at your identity provider, with an approval and an end time, then who can use the console is governed there and the gateway needs nothing else. Set `session_ttl` to the longest you will wait for a removal to take effect: a person removed from a group keeps their current session until it ends, and cannot sign in again after that. The gateway does not offer an API for the access manager to call.
+
 ### Safeguards
 State and nonce are random and single use; the state is bound to the browser that started the login (a cookie), so a callback link
 opened in a different browser is refused; the ID token's signature, issuer, audience and expiry are verified; the redirect after login
 is fixed (no open redirect); error text from the IdP is never shown. Every sign-in, denial and failure is in the audit log with the
 admin's identity, and the console records which admin made each change. If the IdP is unreachable the gateway still runs and the
-admin token (if configured) still works. Sessions last 8 hours; **Sign out** ends the gateway session but not your IdP session.
+admin token (if configured) still works. Sessions last 8 hours unless `session_ttl` says otherwise; **Sign out** ends the gateway session but not your IdP session.
 
 ## 3. How the gateway authenticates to each safe
 

@@ -63,6 +63,28 @@ func (s *Server) api(mux *http.ServeMux, pattern string, n need, h http.HandlerF
 	mux.HandleFunc(pattern, s.authorize(n, h))
 }
 
+// roleOf names what the request's console session may do ("access token" for an API caller).
+func (s *Server) roleOf(r *http.Request) string {
+	if _, ok := principalOf(r); ok {
+		return "access token"
+	}
+	sess, ok := s.sessionOf(r)
+	if !ok {
+		return ""
+	}
+	return roleName(sess.perms)
+}
+
+// can reports whether the request may do n: by its console session, or always for an access token that
+// got this far, because the API checked its scopes before the handler ran.
+func (s *Server) can(r *http.Request, n need) bool {
+	if _, ok := principalOf(r); ok {
+		return true
+	}
+	sess, ok := s.sessionOf(r)
+	return ok && sess.perms.has(n)
+}
+
 func bearerToken(r *http.Request) string {
 	h := r.Header.Get("Authorization")
 	if len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
@@ -101,6 +123,11 @@ func (s *Server) authorize(n need, h http.HandlerFunc) http.HandlerFunc {
 		if !s.valid(r) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="ccgateway"`)
 			jerr(w, 401, "not signed in")
+			return
+		}
+		sess, _ := s.sessionOf(r)
+		if !sess.perms.has(n) {
+			jerr(w, 403, "your console role ("+roleName(sess.perms)+") does not allow this")
 			return
 		}
 		// A console session carries a cookie the browser sends on its own, so a change also needs

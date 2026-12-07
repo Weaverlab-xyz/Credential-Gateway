@@ -96,7 +96,16 @@ func (o *oidcAuth) oauthConfig(p *oidc.Provider) *oauth2.Config {
 
 // authorize applies the default-deny admin rules to verified ID token claims.
 // It returns a display identity and whether the user may administer the gateway.
-func (o *oidcAuth) authorize(claims map[string]any) (who string, ok bool) {
+//
+// What the user may do depends on how they were admitted:
+//   - reader_group: read only;
+//   - approver_group: read and approve (approvals, not configuration);
+//   - admin_group: read and change configuration, and approve too unless approver_group is set, so that
+//     separating the two duties is a matter of configuring that group;
+//   - allowed_subjects and allowed_emails: everything, as they always did.
+//
+// A user who matches several rules gets the union.
+func (o *oidcAuth) authorize(claims map[string]any) (who string, perms perm, ok bool) {
 	email, _ := claims["email"].(string)
 	sub, _ := claims["sub"].(string)
 	who = email
@@ -104,23 +113,39 @@ func (o *oidcAuth) authorize(claims map[string]any) (who string, ok bool) {
 		who = sub
 	}
 
-	if g := o.cfg.AdminGroup; g != "" && o.cfg.GroupClaim != "" {
-		switch v := claims[o.cfg.GroupClaim].(type) {
-		case string:
-			if v == g {
-				return who, true
+	if o.cfg.GroupClaim != "" {
+		member := func(g string) bool {
+			if g == "" {
+				return false
 			}
-		case []any:
-			for _, x := range v {
-				if s, _ := x.(string); s == g {
-					return who, true
+			switch v := claims[o.cfg.GroupClaim].(type) {
+			case string:
+				return v == g
+			case []any:
+				for _, x := range v {
+					if s, _ := x.(string); s == g {
+						return true
+					}
 				}
 			}
+			return false
+		}
+		if member(o.cfg.AdminGroup) {
+			perms |= permRead | permWrite
+			if o.cfg.ApproverGroup == "" {
+				perms |= permApprove
+			}
+		}
+		if member(o.cfg.ApproverGroup) {
+			perms |= permRead | permApprove
+		}
+		if member(o.cfg.ReaderGroup) {
+			perms |= permRead
 		}
 	}
 	for _, s := range o.cfg.AllowedSubjects {
 		if sub != "" && subtle.ConstantTimeCompare([]byte(s), []byte(sub)) == 1 {
-			return who, true
+			return who, permAll, true
 		}
 	}
 	if email != "" {
@@ -131,12 +156,12 @@ func (o *oidcAuth) authorize(claims map[string]any) (who string, ok bool) {
 		if verified || o.cfg.AllowUnverifiedEmail {
 			for _, e := range o.cfg.AllowedEmails {
 				if strings.EqualFold(e, email) {
-					return who, true
+					return who, permAll, true
 				}
 			}
 		}
 	}
-	return who, false
+	return who, perms, perms != 0
 }
 
 func (s *Server) cookieFor(name, value, path string, maxAge int, site http.SameSite) *http.Cookie {
@@ -262,13 +287,13 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		fail("failed", "unreadable claims")
 		return
 	}
-	who, ok := s.oidc.authorize(claims)
+	who, perms, ok := s.oidc.authorize(claims)
 	if !ok {
 		s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "denied", Detail: "sso: user is not an authorized admin", Caller: who})
 		http.Redirect(w, r, "/?error=denied", http.StatusFound)
 		return
 	}
-	s.startSession(w, who)
-	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "sso login", Caller: who})
+	s.startSession(w, who, perms, s.App.State().Cfg.Admin.OIDC.SessionLife())
+	s.App.Audit.Log(audit.Event{Kind: "admin", Outcome: "ok", Detail: "sso login as " + roleName(perms), Caller: who})
 	http.Redirect(w, r, "/", http.StatusFound) // fixed destination: no open redirect
 }
