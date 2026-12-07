@@ -105,8 +105,13 @@ type OIDCConfig struct {
 	RedirectURL string   `yaml:"redirect_url"` // https://gateway:9443/auth/callback
 	Scopes      []string `yaml:"scopes"`       // openid is always added; default profile email
 	// Admin authorization is default deny: at least one rule is required.
-	GroupClaim           string   `yaml:"group_claim"` // e.g. groups
-	AdminGroup           string   `yaml:"admin_group"`
+	GroupClaim    string `yaml:"group_claim"`    // e.g. groups
+	AdminGroup    string `yaml:"admin_group"`    // may read and change configuration (and approve, unless approver_group is set)
+	ApproverGroup string `yaml:"approver_group"` // may read and approve or deny requests, not change configuration
+	ReaderGroup   string `yaml:"reader_group"`   // may only look
+	// SessionTTL is how long a sign-in lasts (default 8h, from 5m to 24h). Groups are read at sign-in, so
+	// when an access manager takes someone out of a group the change reaches the console at the next one.
+	SessionTTL           string   `yaml:"session_ttl"`
 	AllowedSubjects      []string `yaml:"allowed_subjects"` // immutable IdP user ids (the "sub" claim): preferred
 	AllowedEmails        []string `yaml:"allowed_emails"`   // requires email_verified unless allow_unverified_email
 	AllowUnverifiedEmail bool     `yaml:"allow_unverified_email"`
@@ -355,11 +360,47 @@ func (o OIDCConfig) validate(insecure bool) error {
 			return fmt.Errorf("admin.oidc.%s must be https (http only for localhost or admin.insecure_http lab use)", name)
 		}
 	}
-	if o.AdminGroup == "" && len(o.AllowedSubjects) == 0 && len(o.AllowedEmails) == 0 {
-		return fmt.Errorf("admin.oidc needs admin_group, allowed_subjects or allowed_emails: refusing to let every SSO user administer the gateway")
+	if o.AdminGroup == "" && o.ApproverGroup == "" && o.ReaderGroup == "" && len(o.AllowedSubjects) == 0 && len(o.AllowedEmails) == 0 {
+		return fmt.Errorf("admin.oidc needs admin_group, approver_group, reader_group, allowed_subjects or allowed_emails: refusing to let every SSO user in")
 	}
-	if o.AdminGroup != "" && o.GroupClaim == "" {
-		return fmt.Errorf("admin.oidc.admin_group requires group_claim")
+	groups := map[string]string{}
+	for _, f := range []struct{ field, group string }{{"admin_group", o.AdminGroup}, {"approver_group", o.ApproverGroup}, {"reader_group", o.ReaderGroup}} {
+		if f.group == "" {
+			continue
+		}
+		if o.GroupClaim == "" {
+			return fmt.Errorf("admin.oidc.%s requires group_claim", f.field)
+		}
+		if other, dup := groups[f.group]; dup {
+			return fmt.Errorf("admin.oidc: %s and %s name the same group %q", f.field, other, f.group)
+		}
+		groups[f.group] = f.field
+	}
+	if _, err := o.sessionTTL(); err != nil {
+		return fmt.Errorf("admin.oidc.session_ttl: %w", err)
 	}
 	return nil
+}
+
+func (o OIDCConfig) sessionTTL() (time.Duration, error) {
+	d, set, err := ParseCacheDuration(o.SessionTTL)
+	if err != nil {
+		return 0, err
+	}
+	if !set {
+		return 8 * time.Hour, nil
+	}
+	if d < 5*time.Minute || d > 24*time.Hour {
+		return 0, fmt.Errorf("must be between 5m and 24h")
+	}
+	return d, nil
+}
+
+// SessionLife is how long an SSO sign-in lasts.
+func (o OIDCConfig) SessionLife() time.Duration {
+	d, err := o.sessionTTL()
+	if err != nil {
+		return 8 * time.Hour
+	}
+	return d
 }

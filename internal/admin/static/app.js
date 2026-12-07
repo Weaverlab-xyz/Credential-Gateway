@@ -427,11 +427,11 @@ function approvalsView() {
     let d; try { d = await api('GET', '/api/approvals'); } catch (e) { return flash(msg, false, e.message); }
     const pend = d.pending.map(p => h('tr', {},
       h('td', {}, p.info.caller), h('td', {}, p.info.subject || ''), h('td', {}, p.info.target), h('td', {}, p.info.reason || ''), h('td', {}, ago(p.created)),
-      h('td', {}, h('button', { class: 'btn pri', 'data-write': true, onclick: () => act('POST', '/api/approvals/' + p.id + '/approve', {}) }, 'Approve up to ' + p.max_grant), ' ',
-        h('button', { class: 'btn danger', 'data-write': true, onclick: () => act('POST', '/api/approvals/' + p.id + '/deny') }, 'Deny'))));
+      h('td', {}, h('button', { class: 'btn pri', 'data-approve': true, onclick: () => act('POST', '/api/approvals/' + p.id + '/approve', {}) }, 'Approve up to ' + p.max_grant), ' ',
+        h('button', { class: 'btn danger', 'data-approve': true, onclick: () => act('POST', '/api/approvals/' + p.id + '/deny') }, 'Deny'))));
     const gr = d.grants.map(g => h('tr', {},
       h('td', {}, g.info.caller), h('td', {}, g.info.subject || ''), h('td', {}, g.info.target), h('td', {}, g.approver), h('td', {}, until(g.expires) + (g.uses_left ? ', ' + g.uses_left + ' use(s) left' : '')),
-      h('td', {}, h('button', { class: 'btn danger', 'data-write': true, onclick: () => act('DELETE', '/api/approvals/grants/' + g.id) }, 'Revoke'))));
+      h('td', {}, h('button', { class: 'btn danger', 'data-approve': true, onclick: () => act('DELETE', '/api/approvals/grants/' + g.id) }, 'Revoke'))));
     root.replaceChildren(
       h('p', { class: 'sub' }, 'Some connectors and CCP accounts need a person to approve before a credential is handed out. A request waits here; approve it for a limited time and the caller\'s next request goes through. Requests nobody answers are dropped after an hour. Approvals live in this gateway\'s memory: a restart forgets them.'),
       h('h2', {}, 'Waiting for a decision'),
@@ -453,12 +453,14 @@ function render() {
   // New installs land on the checklist; once something is set up, on the Safes.
   if (!tab) tab = (S.providers || []).length && ((S.connectors || []).length || (S.ccp_accounts || []).length) ? 'safes' : 'start';
   const body = h('main');
-  document.body.classList.toggle('ro', !!S.read_only);
+  document.body.classList.toggle('ro', !!S.read_only || S.can_write === false);
+  document.body.classList.toggle('noapprove', !!S.read_only || S.can_approve === false);
   if (S.read_only) body.append(h('div', { class: 'msg warn' }, 'Read-only: this gateway\'s configuration is managed outside the console (for example a Kubernetes ConfigMap or Helm values). You can browse, test connections and secret references, and clear the cache. To change something, use Copy YAML on a form and apply it where your configuration is kept.'));
+  if (!S.read_only && S.role && S.role !== 'administrator' && S.role !== 'access token') body.append(h('div', { class: 'msg warn' }, 'You are signed in as: ' + S.role + '. Buttons you cannot use are hidden.'));
   body.append(TABS[tab][1]());
   $app.replaceChildren(
     h('header', {}, h('h1', {}, 'Credential Gateway'),
-      h('span', { class: 'help' }, S.me ? 'Signed in as ' + S.me : ''),
+      h('span', { class: 'help' }, S.me ? 'Signed in as ' + S.me + (S.role ? ' (' + S.role + ')' : '') : ''),
       h('button', { class: 'btn', onclick: async () => { await api('POST', '/api/logout'); S = null; render(); } }, 'Sign out')),
     h('nav', {}, Object.entries(TABS).map(([k, [t]]) => h('button', { class: k === tab ? 'on' : '', onclick: () => { tab = k; render(); } }, t))),
     body);

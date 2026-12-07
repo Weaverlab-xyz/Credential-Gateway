@@ -38,6 +38,8 @@ In your authorization server, register an API (resource) with that audience and 
 | `ccgateway.write` | configuration changes, connector changes, test calls, clearing the cache and revoking a caller's secrets (also allows read) |
 | `ccgateway.approve` | approving, denying and revoking human approvals. Separate on purpose: it does not come with write |
 
+The console follows the same split: a person signed in with SSO has the permissions of their [role](admin-guide.md) (reader: read; approver: read and approve; administrator: read and write, and approve unless a separate approver group is set), and the break-glass token has all three.
+
 A token with no matching scope gets `403` and a `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."` header. An invalid, expired or wrong-audience token gets `401` with `error="invalid_token"`.
 
 ## Call it
