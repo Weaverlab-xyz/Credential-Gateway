@@ -307,8 +307,12 @@ func TestCheckConfigSaysWhetherAssignmentsCanBeStored(t *testing.T) {
 	if code != 400 || d["valid"] != false || d["reason"] == "" {
 		t.Fatalf("an unwritable location must be reported: %d %v", code, m)
 	}
-	if code, _ := bad.adapter(t, "POST", "give_access", entitleToken, access("a@example.com", "reader")); code != 500 {
+	code, m = bad.adapter(t, "POST", "give_access", entitleToken, access("a@example.com", "reader"))
+	if code != 500 {
 		t.Fatalf("a grant that cannot be stored must fail: %d", code)
+	}
+	if raw, _ := json.Marshal(m); strings.Contains(string(raw), "missing-dir") {
+		t.Fatalf("the failure must not tell Entitle where the file is: %s", raw)
 	}
 }
 
@@ -371,5 +375,32 @@ func TestBadAdapterCallsDoNotLockOutBreakGlassSignIn(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 200 {
 		t.Fatalf("break-glass sign-in must still work: %d", resp.StatusCode)
+	}
+}
+
+// Entitle matches people by email: someone assigned by a bare subject works at sign-in, but is not listed
+// as an actor, so it is not listed with permissions either.
+func TestPermissionsListOnlyThePeopleActorsListsToo(t *testing.T) {
+	e := entitleEnv(t, "")
+	e.adapter(t, "POST", "give_access", entitleToken, access("abc123", "reader"))
+	e.adapter(t, "POST", "give_access", entitleToken, access("ann@example.com", "reader"))
+	_, m := e.adapter(t, "GET", "permissions", entitleToken, nil)
+	list := m["data"].(map[string]any)["actors_permissions"].(map[string]any)["credential-gateway-console"].([]any)
+	if len(list) != 1 || list[0].(map[string]any)["actor_id"] != "ann@example.com" {
+		t.Fatalf("%v", list)
+	}
+}
+
+// An unverified email is not an identifier: a subject that merely contains its text must not get it listed.
+func TestAnUnverifiedEmailIsNotRecordedAsAnActor(t *testing.T) {
+	e := entitleEnv(t, "")
+	e.adapter(t, "POST", "give_access", entitleToken, access("xann@example.com", "reader"))
+	e.idp.claims = map[string]any{"sub": "xann@example.com", "email": "ann@example.com", "email_verified": false, "groups": []string{"staff"}}
+	if _, ok := e.signIn(t); !ok {
+		t.Fatal("the subject was assigned a role")
+	}
+	_, m := e.adapter(t, "GET", "actors", entitleToken, nil)
+	if actors := m["data"].(map[string]any)["actors"].([]any); len(actors) != 1 || actors[0].(map[string]any)["identifier"] == "ann@example.com" {
+		t.Fatalf("the unverified email must not be recorded: %v", actors)
 	}
 }

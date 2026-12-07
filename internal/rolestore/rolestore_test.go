@@ -142,7 +142,7 @@ func TestTheStoreIsBounded(t *testing.T) {
 	s, _, _ := open(t, 0)
 	s.d.Actors = map[string]*Actor{}
 	for i := 0; i < maxActors; i++ {
-		s.d.Actors[strings.Repeat("a", 1)+string(rune('A'+i%26))+time.Duration(i).String()] = &Actor{}
+		s.d.Actors[strings.Repeat("a", 1)+string(rune('A'+i%26))+time.Duration(i).String()] = &Actor{Roles: map[string]time.Time{Reader: time.Now()}}
 	}
 	if _, err := s.Give("new@example.com", Reader); !errors.Is(err, ErrFull) {
 		t.Fatalf("a full store must refuse new people: %v", err)
@@ -236,5 +236,39 @@ func TestConcurrentChangesAreSafe(t *testing.T) {
 	}
 	if n != 10 {
 		t.Fatalf("10 people should still hold a role, got %d", n)
+	}
+}
+
+func TestPeopleWithoutARoleAreForgottenToMakeRoom(t *testing.T) {
+	s, _, _ := open(t, 0)
+	s.d.Actors = map[string]*Actor{}
+	base := time.Now()
+	for i := 0; i < maxActors; i++ {
+		id := "p" + time.Duration(i).String()
+		s.d.Actors[id] = &Actor{ID: id, LastUsed: base.Add(time.Duration(i) * time.Second)}
+	}
+	s.d.Actors["held"] = &Actor{ID: "held", Roles: map[string]time.Time{Reader: base}}
+	delete(s.d.Actors, "p0s") // keep the count at the limit with one role holder among the idle
+	if ok, err := s.Give("new@example.com", Reader); !ok || err != nil {
+		t.Fatalf("a full store of idle sign-ins must make room: %v %v", ok, err)
+	}
+	if _, ok := s.d.Actors["held"]; !ok {
+		t.Fatal("someone holding a role must never be forgotten")
+	}
+	if len(s.d.Actors) > maxActors {
+		t.Fatalf("store grew past its limit: %d", len(s.d.Actors))
+	}
+}
+
+func TestMaxAgeCanChangeWithoutReopening(t *testing.T) {
+	s, _, now := open(t, 0)
+	_, _ = s.Give("ann@example.com", Reader)
+	*now = now.Add(2 * time.Hour)
+	if len(s.RolesOf("ann@example.com")) != 1 {
+		t.Fatal("no limit yet")
+	}
+	s.SetMaxAge(time.Hour)
+	if len(s.RolesOf("ann@example.com")) != 0 {
+		t.Fatal("the new limit applies at once")
 	}
 }

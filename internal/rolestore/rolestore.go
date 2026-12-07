@@ -77,6 +77,13 @@ func Normalize(id string) (string, error) {
 	return id, nil
 }
 
+// SetMaxAge changes the age limit of assignments (0 = none) without reopening the file.
+func (s *Store) SetMaxAge(d time.Duration) {
+	s.mu.Lock()
+	s.maxAge = d
+	s.mu.Unlock()
+}
+
 // Open loads the file, or starts empty if it does not exist yet. maxAge, when above zero, makes
 // assignments older than it stop counting, as a backstop if the access manager never revokes.
 func Open(path string, maxAge time.Duration) (*Store, error) {
@@ -215,7 +222,7 @@ func (s *Store) actor(id string, create bool) (*Actor, error) {
 	if !create {
 		return nil, nil
 	}
-	if len(s.d.Actors) >= maxActors {
+	if len(s.d.Actors) >= maxActors && !s.evictIdle() {
 		return nil, ErrFull
 	}
 	a := &Actor{ID: id, Roles: map[string]time.Time{}}
@@ -224,6 +231,22 @@ func (s *Store) actor(id string, create bool) (*Actor, error) {
 	}
 	s.d.Actors[id] = a
 	return a, nil
+}
+
+// evictIdle makes room by forgetting the person who signed in longest ago and holds no role. People who
+// merely signed in are only recorded so an access manager can list them; they must not fill the store.
+func (s *Store) evictIdle() bool {
+	var oldest *Actor
+	for _, a := range s.d.Actors {
+		if len(a.Roles) == 0 && (oldest == nil || a.LastUsed.Before(oldest.LastUsed)) {
+			oldest = a
+		}
+	}
+	if oldest == nil {
+		return false
+	}
+	delete(s.d.Actors, oldest.ID)
+	return true
 }
 
 // Create records a person with no role yet (so an access manager can list them and grant one).
