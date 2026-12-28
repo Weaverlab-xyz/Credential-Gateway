@@ -17,6 +17,7 @@ gateway:
     - {type: syslog, address: "syslog.example.com:6514"}
   listeners:
     ccp: {proxyProtocol: true}
+    reverse: {enabled: true, proxyProtocol: true, allowedOrigins: ["https://app.example.com"], maxStreamLife: 2h, streamIdleTimeout: 10m}
   tls:
     existingSecret: gateway-tls
     clientCA:

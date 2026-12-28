@@ -392,8 +392,8 @@ func TestNetworkPolicyDefaultsToDenyAndOpensOnlyWhatIsAsked(t *testing.T) {
 		t.Fatalf("expected a callers rule and a metrics rule: %v", ing)
 	}
 	callerPorts := ing[0].(obj)["ports"].([]any)
-	if len(callerPorts) != 2 {
-		t.Fatalf("callers get the proxy and CCP ports only: %v", callerPorts)
+	if len(callerPorts) != 3 {
+		t.Fatalf("callers get the proxy, CCP and reverse ports only: %v", callerPorts)
 	}
 	opsPorts := ing[1].(obj)["ports"].([]any)
 	if len(opsPorts) != 1 || opsPorts[0].(obj)["port"] != 8081 {

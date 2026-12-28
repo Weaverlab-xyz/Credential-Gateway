@@ -17,6 +17,9 @@ func TestReverseListenerSettingsAreValidated(t *testing.T) {
 		"bad life":                {ReverseConfig{Listen: ":8443", Insecure: true, MaxStreamLife: "soon"}, "max_stream_life"},
 		"life too short":          {ReverseConfig{Listen: ":8443", Insecure: true, MaxStreamLife: "10s"}, "between 1m and 24h"},
 		"life too long":           {ReverseConfig{Listen: ":8443", Insecure: true, MaxStreamLife: "48h"}, "between 1m and 24h"},
+		"idle too short":          {ReverseConfig{Listen: ":8443", Insecure: true, StreamIdleTimeout: "5s"}, "stream_idle_timeout"},
+		"idle too long":           {ReverseConfig{Listen: ":8443", Insecure: true, StreamIdleTimeout: "48h"}, "stream_idle_timeout"},
+		"idle not a duration":     {ReverseConfig{Listen: ":8443", Insecure: true, StreamIdleTimeout: "soon"}, "stream_idle_timeout"},
 	}
 	for name, tc := range cases {
 		c := Config{Reverse: tc.r}

@@ -80,6 +80,9 @@ ops:
 | `ccgateway_request_duration_seconds` | `endpoint` (proxy, ccp), `connector` (proxy only) | histogram of time to serve a request |
 | `ccgateway_upstream_responses_total` | `connector`, `class` (2xx, 3xx, 4xx, 5xx) | responses from destinations |
 | `ccgateway_inflight_requests` | `endpoint` | requests being served right now |
+| `ccgateway_credential_refresh_total` | `connector`, `result` (retried, unchanged, error) | forced refreshes after a 401, see [reverse-proxy.md](reverse-proxy.md) |
+| `ccgateway_reverse_streams_active` | `connector` | reverse-proxy requests open right now, see [reverse-proxy.md](reverse-proxy.md) |
+| `ccgateway_reverse_streams_ended_total` | `connector`, `reason` (completed, client_gone, idle, max_life, revoked) | why reverse-proxy requests ended |
 | `ccgateway_limited_total` | `endpoint`, `connector`, `reason` | requests refused by a gateway limit, see [limits.md](limits.md) |
 | `ccgateway_cache_events_total` | `event`: hit, miss, revalidated, refetched, refreshed_ahead, error | cache behavior (monotonic across config reloads) |
 | `ccgateway_cache_entries` | `safe` | values currently cached |

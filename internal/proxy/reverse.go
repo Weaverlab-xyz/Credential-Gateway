@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -24,6 +25,36 @@ type reverseRequest struct {
 	publicPath   string // the path the client asked for
 	publicScheme string
 	publicHost   string
+	touch        func() // called when bytes move, to restart the idle timer
+}
+
+// Why a reverse request ended, carried as the cause of its context.
+var (
+	errMaxLife = errors.New("the time limit for one request was reached")
+	errIdle    = errors.New("no bytes moved for too long")
+	errRevoked = errors.New("the caller was revoked or expired")
+)
+
+// endReason names how a reverse request ended, for metrics and the audit log.
+func endReason(ctx context.Context) string {
+	if ctx.Err() == nil {
+		return "completed"
+	}
+	switch c := context.Cause(ctx); {
+	case errors.Is(c, errMaxLife):
+		return "max_life"
+	case errors.Is(c, errIdle):
+		return "idle"
+	case errors.Is(c, errRevoked):
+		return "revoked"
+	}
+	return "client_gone"
+}
+
+var reasonText = map[string]string{
+	"max_life": "the time limit for one request was reached",
+	"idle":     "no bytes moved for too long",
+	"revoked":  "the caller was revoked or expired",
 }
 
 // ServeReverse serves a request on the reverse-proxy listener.
@@ -104,12 +135,15 @@ func (rv *reverseRequest) shapeResponse(h http.Header, _ *http.Request) {
 
 // flushCopy copies a response body and flushes after every chunk, so server-sent events reach the client
 // when they are produced.
-func flushCopy(w http.ResponseWriter, body io.Reader) {
+func flushCopy(w http.ResponseWriter, body io.Reader, touch func()) {
 	rc := http.NewResponseController(w)
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
+			if touch != nil {
+				touch()
+			}
 			if _, werr := w.Write(buf[:n]); werr != nil { //nolint:gosec // a forwarded response: the gateway relays bytes, it does not render them
 				return
 			}
@@ -124,14 +158,14 @@ func flushCopy(w http.ResponseWriter, body io.Reader) {
 // streams tracks the open reverse-proxy requests by caller, so revoking or disabling a caller ends them.
 var streams = struct {
 	mu sync.Mutex
-	by map[string]map[*context.CancelFunc]struct{}
-}{by: map[string]map[*context.CancelFunc]struct{}{}}
+	by map[string]map[*context.CancelCauseFunc]struct{}
+}{by: map[string]map[*context.CancelCauseFunc]struct{}{}}
 
-func trackStream(caller string, cancel context.CancelFunc) (untrack func()) {
+func trackStream(caller string, cancel context.CancelCauseFunc) (untrack func()) {
 	k := &cancel
 	streams.mu.Lock()
 	if streams.by[caller] == nil {
-		streams.by[caller] = map[*context.CancelFunc]struct{}{}
+		streams.by[caller] = map[*context.CancelCauseFunc]struct{}{}
 	}
 	streams.by[caller][k] = struct{}{}
 	streams.mu.Unlock()
@@ -147,13 +181,13 @@ func trackStream(caller string, cancel context.CancelFunc) (untrack func()) {
 
 func closeStreams(caller string) int {
 	streams.mu.Lock()
-	list := make([]context.CancelFunc, 0, len(streams.by[caller]))
+	list := make([]context.CancelCauseFunc, 0, len(streams.by[caller]))
 	for k := range streams.by[caller] {
 		list = append(list, *k)
 	}
 	streams.mu.Unlock()
 	for _, cancel := range list {
-		cancel()
+		cancel(errRevoked)
 	}
 	return len(list)
 }

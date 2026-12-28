@@ -64,6 +64,10 @@ spec:
             - name: ccp
               containerPort: {{ .Values.gateway.listeners.ccp.port }}
             {{- end }}
+            {{- if .Values.gateway.listeners.reverse.enabled }}
+            - name: reverse
+              containerPort: {{ .Values.gateway.listeners.reverse.port }}
+            {{- end }}
             - name: ops
               containerPort: {{ .Values.gateway.listeners.ops.port }}
             {{- if .Values.gateway.admin.enabled }}

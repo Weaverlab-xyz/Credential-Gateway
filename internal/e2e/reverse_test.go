@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bufio"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/proxy"
 )
@@ -28,6 +30,13 @@ type reverseRig struct {
 }
 
 func setupReverse(t *testing.T, extraCfg func(*config.Config)) *reverseRig {
+	t.Helper()
+	return setupReverseWith(t, extraCfg, nil)
+}
+
+// setupReverseWith also runs post after validation, so a test can set limits (a stream idle timeout of
+// 50ms) that the configuration would refuse.
+func setupReverseWith(t *testing.T, extraCfg, post func(*config.Config)) *reverseRig {
 	t.Helper()
 	t.Setenv("AGENT_TOKEN", "agent-secret-0123456789")
 	v := mockSafe()
@@ -72,6 +81,9 @@ func setupReverse(t *testing.T, extraCfg func(*config.Config)) *reverseRig {
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
+	}
+	if post != nil {
+		post(cfg)
 	}
 	br := broker.New()
 	p, err := provider.New("workloadcreds", "wlc", map[string]any{"site_id": "site1", "api_url": v.URL + "/site", "token": "pat"})
@@ -232,5 +244,86 @@ func TestReverseStreamsAndARevokeEndsTheStream(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the stream must end when its caller is revoked")
 	}
+	close(rr.release)
+}
+
+func streamsActive(connector string) float64 {
+	var out strings.Builder
+	metrics.Default.Expose(&out)
+	for _, l := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(l, `ccgateway_reverse_streams_active{connector="`+connector+`"}`) {
+			var v float64
+			_, _ = fmt.Sscanf(l[strings.LastIndex(l, " ")+1:], "%g", &v)
+			return v
+		}
+	}
+	return 0
+}
+
+func endedReason(connector, reason string) bool {
+	var out strings.Builder
+	metrics.Default.Expose(&out)
+	return strings.Contains(out.String(), `ccgateway_reverse_streams_ended_total{connector="`+connector+`",reason="`+reason+`"}`)
+}
+
+func openSSE(t *testing.T, rr *reverseRig) *http.Response {
+	t.Helper()
+	req, _ := http.NewRequest("GET", rr.gw.URL+"/pathfinder/sse", nil)
+	req.Header.Set("Authorization", "Bearer agent-secret-0123456789")
+	resp, err := http.DefaultClient.Do(req) //nolint:bodyclose // the caller closes it
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func waitEnded(t *testing.T, resp *http.Response) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { _, _ = io.Copy(io.Discard, resp.Body); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream was not ended")
+	}
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		if ok() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for: " + what)
+}
+
+func TestReverseIdleTimeoutEndsASilentStream(t *testing.T) {
+	rr := setupReverseWith(t, nil, func(c *config.Config) { c.Reverse.StreamIdleTimeout = "200ms" })
+	resp := openSSE(t, rr) //nolint:bodyclose // closed by a cleanup in openSSE
+	waitFor(t, "the stream to be counted", func() bool { return streamsActive("mcp") >= 1 })
+	waitEnded(t, resp)
+	waitFor(t, "reason idle", func() bool { return endedReason("mcp", "idle") })
+	waitFor(t, "the gauge to return to zero", func() bool { return streamsActive("mcp") == 0 })
+	close(rr.release)
+}
+
+func TestReverseMaxLifeEndsAStream(t *testing.T) {
+	rr := setupReverseWith(t, nil, func(c *config.Config) { c.Reverse.MaxStreamLife = "200ms" })
+	resp := openSSE(t, rr) //nolint:bodyclose // closed by a cleanup in openSSE
+	waitEnded(t, resp)
+	waitFor(t, "reason max_life", func() bool { return endedReason("mcp", "max_life") })
+	close(rr.release)
+}
+
+func TestReverseRevokeRecordsItsReason(t *testing.T) {
+	rr := setupReverse(t, nil)
+	resp := openSSE(t, rr) //nolint:bodyclose // closed by a cleanup in openSSE
+	waitFor(t, "the stream to be counted", func() bool { return streamsActive("mcp") >= 1 })
+	proxy.CloseTunnels("agent")
+	waitEnded(t, resp)
+	waitFor(t, "reason revoked", func() bool { return endedReason("mcp", "revoked") })
 	close(rr.release)
 }

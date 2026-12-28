@@ -27,6 +27,15 @@ gateway:
       enabled: true
       port: 8443
       proxyProtocol: false
+    # Reverse proxy for MCP clients that cannot use a proxy: they send their gateway token to a URL here and the
+    # gateway adds the Safe's token for connectors with `reverse.enabled`. See docs/reverse-proxy.md.
+    reverse:
+      enabled: false
+      port: 8444
+      proxyProtocol: false
+      allowedOrigins: []     # browser origins allowed to call it (none by default)
+      maxStreamLife: ""      # longest one request or stream may last, 1m to 24h (default 1h)
+      streamIdleTimeout: ""  # end a request that moves no bytes for this long, 30s to 24h (default off)
     ops:
       port: 8081          # /healthz /readyz /metrics (never exposed by the Service; see networkPolicy)
   tls:

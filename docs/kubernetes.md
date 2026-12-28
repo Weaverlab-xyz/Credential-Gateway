@@ -48,7 +48,7 @@ helm install gateway oci://ghcr.io/weaverlab-xyz/charts/credential-gateway --ver
 helm test gateway -n credential-gateway
 ```
 
-Applications then use the `gateway-credential-gateway` Service: proxy port `3128`, CCP port `8443`. Password Safe and Secrets Safe use an API key or OAuth secret mounted from a Secret:
+Applications then use the `gateway-credential-gateway` Service: proxy port `3128`, CCP port `8443`. With `gateway.listeners.reverse.enabled: true` the Service also exposes the reverse proxy on port `8444` for MCP clients that can only be given a URL and a header (see [reverse-proxy.md](reverse-proxy.md)); it uses the same TLS Secret as the CCP endpoint. Behind an ingress or load balancer, turn response buffering off for that port (for ingress-nginx, `nginx.ingress.kubernetes.io/proxy-buffering: "off"`) and allow long idle connections (`proxy-read-timeout`), or server-sent events will stall; set `streamIdleTimeout` so abandoned connections are cleaned up. Password Safe and Secrets Safe use an API key or OAuth secret mounted from a Secret:
 
 ```yaml
 safes:

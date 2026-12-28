@@ -8,7 +8,9 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -196,10 +199,22 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, rv *reverseRequ
 		if !picked.Until.IsZero() && time.Until(picked.Until) < life {
 			life = time.Until(picked.Until)
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), life)
-		defer cancel()
+		ctx, cancel := context.WithCancelCause(r.Context())
+		lifeT := time.AfterFunc(life, func() { cancel(errMaxLife) })
+		defer lifeT.Stop()
+		if idle := h.Cfg.Reverse.IdleTimeout(); idle > 0 {
+			idleT := time.AfterFunc(idle, func() { cancel(errIdle) })
+			defer idleT.Stop()
+			rv.touch = func() { idleT.Reset(idle) }
+		}
+		defer cancel(nil)
 		defer trackStream(caller, cancel)()
 		r = r.WithContext(ctx)
+		metrics.Default.AddGauge("ccgateway_reverse_streams_active", 1, "connector", c.Name)
+		defer func() { // runs first: the reason is read before the context is cancelled
+			metrics.Default.AddGauge("ccgateway_reverse_streams_active", -1, "connector", c.Name)
+			metrics.Default.Inc("ccgateway_reverse_streams_ended_total", "connector", c.Name, "reason", endReason(ctx))
+		}()
 	}
 
 	// Limits come after the caller is authorized (so a stranger cannot spend or probe them) and
@@ -277,29 +292,61 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, rv *reverseRequ
 		return
 	}
 
-	out := r.Clone(r.Context())
-	out.RequestURI = ""
-	out.URL = &url.URL{Scheme: c.UpstreamScheme, Host: r.URL.Host, Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery}
-	out.Host = r.URL.Host
-	for _, hh := range hopHeaders {
-		out.Header.Del(hh)
+	// With refresh_on_401 the body is held (up to a cap) so the request can be sent again once.
+	var held []byte
+	replayable := r.Body == nil || r.Body == http.NoBody
+	if c.RefreshOn401 && !replayable {
+		b, err := io.ReadAll(io.LimitReader(r.Body, maxReplayBody+1))
+		if err != nil {
+			ev.Outcome, ev.Detail = "error", "request body unreadable"
+			h.Audit.Log(ev)
+			deny(w, http.StatusBadRequest, "the request body could not be read")
+			return
+		}
+		if int64(len(b)) <= maxReplayBody {
+			held, replayable = b, true
+			r.Body = io.NopCloser(bytes.NewReader(b))
+		} else {
+			r.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(b), r.Body), r.Body}
+		}
 	}
-	if rv != nil {
-		rv.shapeRequest(out)
+	build := func(f map[string]string) (*http.Request, error) {
+		out := r.Clone(r.Context())
+		out.RequestURI = ""
+		out.URL = &url.URL{Scheme: c.UpstreamScheme, Host: r.URL.Host, Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery}
+		out.Host = r.URL.Host
+		if held != nil {
+			out.Body = io.NopCloser(bytes.NewReader(held))
+		}
+		for _, hh := range hopHeaders {
+			out.Header.Del(hh)
+		}
+		if rv != nil {
+			rv.shapeRequest(out)
+		}
+		out.Header.Set(reqid.Header, rid) // the destination's logs can be matched to ours
+		out.Header.Set("Traceparent", traceparent)
+		if c.ScrubResponseBody {
+			out.Header.Del("Accept-Encoding") // let the transport ask for gzip itself and decode it, so the body can be scanned
+		}
+		c.ShapeRequest(out) // header rules first: nothing configured there can override the credential
+		if err := c.Apply(out, f); err != nil {
+			return nil, err
+		}
+		return out, nil
 	}
-	out.Header.Set(reqid.Header, rid) // the destination's logs can be matched to ours
-	out.Header.Set("Traceparent", traceparent)
-	if c.ScrubResponseBody {
-		out.Header.Del("Accept-Encoding") // let the transport ask for gzip itself and decode it, so the body can be scanned
-	}
-	c.ShapeRequest(out) // header rules first: nothing configured there can override the credential
-	if err := c.Apply(out, fields); err != nil {
+	out, err := build(fields)
+	if err != nil {
 		ev.Outcome, ev.Detail = "error", "inject: "+err.Error() // error names a field, never a value
 		h.Audit.Log(ev)
 		deny(w, http.StatusBadGateway, "credential injection failed")
 		return
 	}
 	secrets := connector.Secrets(fields) // to remove an echo of the credential from the response
+	firstSum := fieldsSum(fields)
 	for k := range fields {
 		fields[k] = ""
 	}
@@ -316,6 +363,42 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, rv *reverseRequ
 		h.Audit.Log(ev)
 		deny(w, http.StatusBadGateway, "upstream unreachable")
 		return
+	}
+	refreshed := ""
+	if c.RefreshOn401 && resp.StatusCode == http.StatusUnauthorized && replayable && refreshAllowed(c.Name) {
+		// The Safe's value may have been rotated since it was cached: fetch it fresh, and send the request
+		// again once only if the value really is different.
+		h.Broker.Revoke(c.Provider, provider.Ref(c.Ref))
+		nf, rerr := h.read(readCtx, c)
+		switch {
+		case rerr != nil:
+			refreshed = "credential refresh after 401 failed: " + kind(rerr)
+			metrics.Default.Inc("ccgateway_credential_refresh_total", "connector", c.Name, "result", "error")
+		case fieldsSum(nf) == firstSum:
+			refreshed = "credential re-read after 401: unchanged"
+			metrics.Default.Inc("ccgateway_credential_refresh_total", "connector", c.Name, "result", "unchanged")
+		default:
+			out2, berr := build(nf)
+			if berr != nil {
+				refreshed = "credential refresh after 401 failed: inject"
+				metrics.Default.Inc("ccgateway_credential_refresh_total", "connector", c.Name, "result", "error")
+				break
+			}
+			secrets = append(secrets, connector.Secrets(nf)...)
+			for k := range nf {
+				nf[k] = ""
+			}
+			resp2, terr := h.transport(c.AllowInternalUpstream).RoundTrip(out2)
+			if terr != nil {
+				refreshed = "credential refreshed after 401, but the retry failed"
+				metrics.Default.Inc("ccgateway_credential_refresh_total", "connector", c.Name, "result", "error")
+				break
+			}
+			resp.Body.Close()
+			resp = resp2
+			refreshed = "credential refreshed after 401"
+			metrics.Default.Inc("ccgateway_credential_refresh_total", "connector", c.Name, "result", "retried")
+		}
 	}
 	defer resp.Body.Close()
 	for _, hh := range hopHeaders {
@@ -359,14 +442,19 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, rv *reverseRequ
 		_, _ = w.Write(body) //nolint:gosec // a forwarded response with the credential removed: the gateway relays bytes, it does not render them
 	} else {
 		if rv != nil {
-			flushCopy(w, resp.Body) // a stream must reach the client as it is produced
+			flushCopy(w, resp.Body, rv.touch) // a stream must reach the client as it is produced
 		} else {
 			_, _ = io.Copy(w, resp.Body)
 		}
 	}
 	ev.Outcome, ev.Detail = "ok", strings.TrimSpace(resp.Status)
-	if rv != nil && r.Context().Err() != nil {
-		ev.Detail += "; the stream was ended (time limit reached, or the caller was revoked or expired)"
+	if refreshed != "" {
+		ev.Detail += "; " + refreshed
+	}
+	if rv != nil {
+		if why := reasonText[endReason(r.Context())]; why != "" {
+			ev.Detail += "; the request was ended: " + why
+		}
 	}
 	if served.Stale {
 		ev.Detail += "; served from the cache past its ttl: the Safe was unavailable"
@@ -544,4 +632,40 @@ func (h *Handler) read(ctx context.Context, c *connector.Connector) (map[string]
 		return h.Broker.GetWith(ctx, c.Provider, provider.Ref(c.Ref), pol)
 	}
 	return h.Broker.Get(ctx, c.Provider, provider.Ref(c.Ref))
+}
+
+// maxReplayBody is the largest request body held so it can be sent again after a credential refresh.
+const maxReplayBody = 64 << 10
+
+var (
+	refreshMu   sync.Mutex
+	refreshLast = map[string]time.Time{}
+)
+
+// refreshAllowed lets a connector force a credential refresh once per 30 seconds, so a token that is
+// simply revoked does not send every request to the Safe.
+func refreshAllowed(name string) bool {
+	refreshMu.Lock()
+	defer refreshMu.Unlock()
+	if t, ok := refreshLast[name]; ok && time.Since(t) < 30*time.Second {
+		return false
+	}
+	refreshLast[name] = time.Now()
+	return true
+}
+
+// fieldsSum identifies a credential value without keeping it.
+func fieldsSum(f map[string]string) [32]byte {
+	keys := make([]string, 0, len(f))
+	for k := range f {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	h := sha256.New()
+	for _, k := range keys {
+		_, _ = io.WriteString(h, k+"\x00"+f[k]+"\x00")
+	}
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
 }

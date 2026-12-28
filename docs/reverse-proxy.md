@@ -22,6 +22,7 @@ reverse:
   # client_ca: ./certs/clients-ca.crt   # also accept a client certificate as the caller's identity
   # allowed_origins: []                 # browser origins that may call it; none by default
   # max_stream_life: 1h                 # longest one request or stream may last (1m to 24h)
+  # stream_idle_timeout: 10m            # end a request that moves no bytes for this long (30s to 24h; default off)
 ```
 
 Use `insecure_http: true` instead of the certificate only in a lab, or behind a load balancer that ends TLS.
@@ -49,7 +50,7 @@ reverse:
 - **Only exposed connectors are reachable.** A request is routed by its path to a connector with `reverse.enabled`; the upstream host always comes from the connector, never from the client. Anything else (unknown path, unknown or unauthorized caller, a connector that is not exposed, a refused `Origin`) gets the same `403`, so a stranger learns nothing about what exists.
 - **Everything the connector has still applies:** callers, `methods`, `path_prefix` (the upstream path must stay inside it), [limits](limits.md), [approval](approvals.md), cache policy, request and response header rules, and the audit log. The audit record has `mode: reverse` and the path the client asked for.
 - **Streaming works.** Server-sent events and long responses are relayed as they are produced. `scrub_response_body` is refused on an exposed connector, because a scanned body cannot be a stream.
-- **The kill switch reaches streams.** Revoking or disabling a caller, or its time box or token expiring, ends its open requests. Any request also ends after `max_stream_life`.
+- **The kill switch reaches streams.** Revoking or disabling a caller, or its time box or token expiring, ends its open requests. Any request also ends after `max_stream_life`, and after `stream_idle_timeout` if you set it (off by default: a quiet notification stream is legitimate, and MCP clients reconnect with `Last-Event-ID`; 10m is a sensible value). `ccgateway_reverse_streams_active` and `ccgateway_reverse_streams_ended_total{reason}` show how many are open and why they ended (`completed`, `client_gone`, `idle`, `max_life`, `revoked`); the audit record names the reason.
 - **The client's side of the connection is not passed on:** cookies, `Origin`, `Forwarded` and `X-Forwarded-*` are removed. `Mcp-Session-Id` and `Last-Event-ID` pass through.
 - **The upstream's sign-in hints stay behind.** An upstream `WWW-Authenticate` is removed (a `401` with an OAuth discovery link would send an MCP client off to authenticate with the upstream itself), and a redirect back to the upstream is rewritten to come back through the gateway.
 - **Browsers are refused by default.** A request with an `Origin` header that is not in `allowed_origins` is refused; agent clients send none. This keeps a web page from using a visitor's browser to reach the listener.
@@ -61,3 +62,27 @@ reverse:
 - Behind a load balancer, turn off response buffering for the listener (the gateway asks with `X-Accel-Buffering: no`) and allow long idle connections, or streams will stall.
 - Plain HTTP upstreams need `allow_plaintext`, and loopback or internal upstreams need `allow_internal_upstream`, exactly as for the forward proxy ([routing-and-safety.md](routing-and-safety.md)).
 - The listener starts when the gateway starts; changing `reverse:` needs a restart (exposing or hiding a connector reloads like any connector change).
+
+## When the Safe's token is rotated
+
+Set `refresh_on_401: true` on the connector (it works on the forward proxy too). When the destination answers 401, the gateway drops its cached copy, reads the credential from the Safe again and, only if the value changed, sends the request once more. If the value is the same, the 401 goes back to the client as it is.
+
+- The request must be replayable: no body, or a body of at most 64 KiB, which the gateway holds in memory for this. A larger body is sent once, with no retry.
+- A connector refreshes at most once every 30 seconds, so a token that is simply revoked does not send every request to the Safe.
+- The audit record says "credential refreshed after 401"; `ccgateway_credential_refresh_total{connector,result}` counts them.
+- On Password Safe a refresh can check out a fresh release of the account; use it where that is acceptable.
+
+## On Kubernetes
+
+Turn it on in the chart (a TLS Secret is required, as for the CCP endpoint):
+
+```yaml
+gateway:
+  listeners:
+    reverse:
+      enabled: true
+      port: 8444
+      streamIdleTimeout: 10m
+```
+
+The chart adds the container and Service port `reverse` and opens it in the network policy. See [kubernetes.md](kubernetes.md) for the ingress settings that server-sent events need.
