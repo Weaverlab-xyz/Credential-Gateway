@@ -37,6 +37,11 @@ proxy:                             # injecting forward proxy (omit listen to dis
   #   ca_cert: ./certs/ca.crt      # make one with: ccgateway gen-ca -permit api.example.com
   #   ca_key: ./certs/ca.key       # clients must trust ca_cert
 
+# reverse:                         # optional: for clients that cannot use a proxy (see docs/reverse-proxy.md)
+#   listen: ":8443"
+#   tls_cert: ./certs/server.crt
+#   tls_key: ./certs/server.key
+
 # One entry per safe instance. Add as many as you like, of any mix of types.
 providers:
   - name: wlc-prod

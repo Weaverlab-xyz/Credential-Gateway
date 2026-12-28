@@ -133,16 +133,26 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // forward applies connector, caller and injection rules to an absolute-URI
 // request (from a plain proxy request or decrypted inside a CONNECT tunnel).
-func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) forward(w http.ResponseWriter, r *http.Request) { h.handle(w, r, nil) }
+
+// handle is the core both entry points share. rv is nil for a forward-proxy request; for a reverse-proxy
+// request it carries the connector the client's path selected, and r already names the upstream.
+func (h *Handler) handle(w http.ResponseWriter, r *http.Request, rv *reverseRequest) {
 	start := time.Now()
 	rid := reqid.ID(r)
 	traceparent, traceID := reqid.Trace(r.Header.Get("Traceparent"))
 	w.Header().Set(reqid.Header, rid)
 	ev := audit.Event{Kind: "proxy", RequestID: rid, TraceID: traceID, Ref: map[string]string{"host": r.URL.Host, "path": r.URL.Path, "method": r.Method}, Asserted: identity.Asserted(r, h.Cfg.AuditHeaders)}
-	metrics.Default.AddGauge("ccgateway_inflight_requests", 1, "endpoint", "proxy")
+	endpoint := "proxy"
+	if rv != nil {
+		endpoint = "reverse"
+		ev.Ref["mode"] = "reverse"
+		ev.Ref["path"] = rv.publicPath // what the client asked for, not the rewritten upstream path
+	}
+	metrics.Default.AddGauge("ccgateway_inflight_requests", 1, "endpoint", endpoint)
 	defer func() {
-		metrics.Default.AddGauge("ccgateway_inflight_requests", -1, "endpoint", "proxy")
-		metrics.Default.Observe("ccgateway_request_duration_seconds", time.Since(start).Seconds(), "endpoint", "proxy", "connector", ev.Connector)
+		metrics.Default.AddGauge("ccgateway_inflight_requests", -1, "endpoint", endpoint)
+		metrics.Default.Observe("ccgateway_request_duration_seconds", time.Since(start).Seconds(), "endpoint", endpoint, "connector", ev.Connector)
 	}()
 
 	if connector.HasDotSegment(r.URL.Path) {
@@ -151,7 +161,15 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 		deny(w, http.StatusBadRequest, "the request path must not contain . or .. segments")
 		return
 	}
-	c := h.Connectors.Find(r.URL.Host, r.Method, r.URL)
+	var c *connector.Connector
+	var matchedHere []identity.Result
+	if rv != nil {
+		c = rv.c
+		matchedHere = h.matcher().Identify(r, "", identity.CCP) // the client's own token or certificate, as at the CCP endpoint
+	} else {
+		c = h.Connectors.Find(r.URL.Host, r.Method, r.URL)
+		matchedHere = h.callersOf(r)
+	}
 	if c == nil {
 		ev.Outcome, ev.Detail = "denied", "no connector for host"
 		h.Audit.Log(ev)
@@ -159,7 +177,6 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ev.Connector, ev.Provider = c.Name, c.Provider
-	matchedHere := h.callersOf(r)
 	picked, ok := identity.Pick(matchedHere, c.Callers)
 	if !ok {
 		ev.Outcome, ev.Detail = "denied", "caller not permitted"
@@ -172,6 +189,17 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	caller := picked.Name
 	ev.Caller, ev.Actor = caller, actorOf(picked.Actor)
+	if rv != nil {
+		// A stream is identified once and then runs for minutes: bound it, and let a revoke end it.
+		life := h.Cfg.Reverse.StreamLife()
+		if !picked.Until.IsZero() && time.Until(picked.Until) < life {
+			life = time.Until(picked.Until)
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), life)
+		defer cancel()
+		defer trackStream(caller, cancel)()
+		r = r.WithContext(ctx)
+	}
 
 	// Limits come after the caller is authorized (so a stranger cannot spend or probe them) and
 	// before the credential is fetched (so a refused request costs the Safe nothing).
@@ -255,6 +283,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	for _, hh := range hopHeaders {
 		out.Header.Del(hh)
 	}
+	if rv != nil {
+		rv.shapeRequest(out)
+	}
 	out.Header.Set(reqid.Header, rid) // the destination's logs can be matched to ours
 	out.Header.Set("Traceparent", traceparent)
 	if c.ScrubResponseBody {
@@ -288,6 +319,9 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 	for _, hh := range hopHeaders {
 		resp.Header.Del(hh)
+	}
+	if rv != nil {
+		rv.shapeResponse(resp.Header, r)
 	}
 	metrics.Default.Inc("ccgateway_upstream_responses_total", "connector", c.Name, "class", strconv.Itoa(resp.StatusCode/100)+"xx")
 	echoed := c.ShapeResponse(resp.Header, secrets)
@@ -323,9 +357,16 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request) {
 	if c.ScrubResponseBody {
 		_, _ = w.Write(body) //nolint:gosec // a forwarded response with the credential removed: the gateway relays bytes, it does not render them
 	} else {
-		_, _ = io.Copy(w, resp.Body)
+		if rv != nil {
+			flushCopy(w, resp.Body) // a stream must reach the client as it is produced
+		} else {
+			_, _ = io.Copy(w, resp.Body)
+		}
 	}
 	ev.Outcome, ev.Detail = "ok", strings.TrimSpace(resp.Status)
+	if rv != nil && r.Context().Err() != nil {
+		ev.Detail += "; the stream was ended (time limit reached, or the caller was revoked or expired)"
+	}
 	if served.Stale {
 		ev.Detail += "; served from the cache past its ttl: the Safe was unavailable"
 	}

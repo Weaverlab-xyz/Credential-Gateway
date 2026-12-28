@@ -35,7 +35,8 @@ func trackTunnel(caller string, c net.Conn) (untrack func()) {
 	}
 }
 
-// CloseTunnels ends every open CONNECT tunnel that was opened as caller, and returns how many.
+// CloseTunnels ends every open CONNECT tunnel and reverse-proxy request that was opened as caller, and
+// returns how many.
 func CloseTunnels(caller string) int {
 	tunnels.mu.Lock()
 	conns := make([]net.Conn, 0, len(tunnels.by[caller]))
@@ -46,5 +47,5 @@ func CloseTunnels(caller string) int {
 	for _, c := range conns {
 		c.Close()
 	}
-	return len(conns)
+	return len(conns) + closeStreams(caller)
 }

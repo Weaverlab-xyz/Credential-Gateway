@@ -38,6 +38,8 @@ type State struct {
 	Conns    *connector.Set
 	CCP      http.Handler
 	Proxy    http.Handler
+	// Reverse serves the reverse-proxy listener (nil handler behaviour: refused) from the same proxy core.
+	Reverse http.Handler
 	// Warm lists the consumers that ask to be read into the cache in the background after a load.
 	Warm []WarmTarget
 }
@@ -176,11 +178,13 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 	ident := identity.NewMatcher(cfg, log.Printf)
 	connLimits := ConnectorLimits(conns, cfg.FleetSize)
 	ccpLimit := CCPLimit(cfg)
+	px := &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca, Policies: connPol, Identity: ident, Limits: connLimits, Approvers: approvers}
 	return &State{
 		Limiters: limiters, Warm: warm,
 		Cfg: cfg, Broker: br, Conns: conns,
-		CCP:   (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al, Policies: acctPol, Identity: ident, CallerLimit: ccpLimit, Approvers: approvers}).Routes(),
-		Proxy: &proxy.Handler{Cfg: cfg, Connectors: conns, Broker: br, Audit: al, CA: ca, Policies: connPol, Identity: ident, Limits: connLimits, Approvers: approvers},
+		CCP:     (&ccp.Handler{Cfg: cfg, Broker: br, Audit: al, Policies: acctPol, Identity: ident, CallerLimit: ccpLimit, Approvers: approvers}).Routes(),
+		Proxy:   px,
+		Reverse: http.HandlerFunc(px.ServeReverse),
 	}, nil
 }
 
@@ -311,6 +315,16 @@ func (a *App) Close() {
 // CCPHandler and ProxyHandler always dispatch to the current state.
 func (a *App) CCPHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { a.State().CCP.ServeHTTP(w, r) })
+}
+
+func (a *App) ReverseHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := a.State().Reverse; h != nil {
+			h.ServeHTTP(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	})
 }
 
 func (a *App) ProxyHandler() http.Handler {
