@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/tlsutil"
 	"net"
 	"net/url"
 	"os"
@@ -11,6 +12,8 @@ import (
 )
 
 type Config struct {
+	// TLS sets the key-exchange policy for every listener and outbound connection (restart to change).
+	TLS       TLSConfig     `yaml:"tls,omitempty"`
 	CCP       CCPConfig     `yaml:"ccp"`
 	Proxy     ProxyConfig   `yaml:"proxy"`
 	Reverse   ReverseConfig `yaml:"reverse"`
@@ -50,6 +53,13 @@ type Config struct {
 	AuditHeaders []string `yaml:"audit_headers,omitempty"`
 
 	trustedNets []*net.IPNet
+}
+
+// TLSConfig is the gateway-wide TLS policy. KeyExchange is "default" (or empty: Go's defaults, which
+// include the hybrid post-quantum X25519MLKEM768 on TLS 1.3), "classical-only" or "pq-required".
+// See docs/post-quantum.md before changing it.
+type TLSConfig struct {
+	KeyExchange string `yaml:"key_exchange,omitempty"`
 }
 
 // TrustedNets are TrustedProxies parsed by Validate.
@@ -100,6 +110,8 @@ type AdminConfig struct {
 	API AdminAPIConfig `yaml:"api"`
 	// Entitle serves the remote-adapter API an access manager uses to assign console roles.
 	Entitle Entitle `yaml:"entitle"`
+	// Theme sets the console's colors and product name (see docs/admin-guide.md).
+	Theme ThemeConfig `yaml:"theme,omitempty"`
 }
 
 type OIDCConfig struct {
@@ -196,6 +208,9 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) Validate() error {
+	if err := tlsutil.Validate(c.TLS.KeyExchange); err != nil {
+		return err
+	}
 	if c.FleetSize < 0 {
 		return fmt.Errorf("fleet_size must not be negative")
 	}
@@ -317,6 +332,9 @@ func (c *Config) Validate() error {
 	}
 	if m := c.Proxy.MITM; m.Enabled() && (m.CACert == "" || m.CAKey == "") {
 		return fmt.Errorf("proxy.mitm needs both ca_cert and ca_key")
+	}
+	if err := c.Admin.Theme.validate(); err != nil {
+		return err
 	}
 	if c.Admin.Entitle.Enabled() && c.Admin.Listen == "" {
 		return fmt.Errorf("admin.entitle needs admin.listen: the adapter is served by the admin listener")

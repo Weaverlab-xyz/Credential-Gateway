@@ -9,12 +9,14 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/tlsutil"
 )
 
 // NewClient builds an HTTP client. caFile optionally adds a trusted CA bundle;
 // insecure disables verification (lab use only).
 func NewClient(caFile string, insecure bool) (*http.Client, error) {
-	tc := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure} //nolint:gosec
+	tc := tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure}) //nolint:gosec
 	if caFile != "" {
 		pem, err := os.ReadFile(caFile)
 		if err != nil {

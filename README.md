@@ -71,6 +71,7 @@ Other commands: `ccgateway check` (says whether a config would start and each Sa
 | Decide who may call, and for how long | [caller-identity.md](docs/caller-identity.md), [approvals.md](docs/approvals.md), [limits.md](docs/limits.md) |
 | Use it for AI agents and other non-human identities | [agents.md](docs/agents.md) |
 | Run it | [deployment.md](docs/deployment.md) (Linux, Windows, container), [kubernetes.md](docs/kubernetes.md), [operations.md](docs/operations.md), [caching.md](docs/caching.md) |
+| Plan for post-quantum cryptography | [post-quantum.md](docs/post-quantum.md) |
 | Watch and audit it | [operations.md](docs/operations.md) (probes, metrics, tracing), [audit-sinks.md](docs/audit-sinks.md) |
 | Automate it | [management-api.md](docs/management-api.md) (OpenAPI, Swagger UI, OAuth 2.0) |
 | Understand the risks, and what has been verified | [threat-model.md](docs/threat-model.md), [verification.md](docs/verification.md) |

@@ -6,6 +6,8 @@
 # log_format: json           # one JSON object per line, for log collectors
 # shutdown_delay: 5s         # keep serving but report not-ready for this long before closing
 # watch_config: 10s          # re-read this file (and connectors/) when it changes
+# tls:
+#   key_exchange: default    # default | classical-only | pq-required (docs/post-quantum.md; leave at default)
 # ops:
 #   listen: ":8081"          # /healthz /readyz /metrics: keep on a pod or admin network
 

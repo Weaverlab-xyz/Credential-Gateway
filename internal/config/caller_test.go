@@ -24,6 +24,9 @@ func TestCallerIdentifierRules(t *testing.T) {
 		{"uri prefix without slash", Caller{Name: "a", CertURIPrefix: []string{"spiffe://x/ns/a"}}, "ending in a slash"},
 		{"uri prefix", Caller{Name: "a", CertURIPrefix: []string{"spiffe://x/ns/a/"}}, ""},
 		{"jwt ok", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Audience: "gw", SubjectPrefix: []string{"system:serviceaccount:a:"}})}, ""},
+		{"jwt algs ok", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Audience: "gw", Subject: []string{"x"}, Algs: []string{"ES256", "EdDSA"}})}, ""},
+		{"jwt alg none", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Audience: "gw", Subject: []string{"x"}, Algs: []string{"none"}})}, "not a supported algorithm"},
+		{"jwt alg hmac", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Audience: "gw", Subject: []string{"x"}, Algs: []string{"HS256"}})}, "not a supported algorithm"},
 		{"jwt accepts everyone", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Audience: "gw"})}, "otherwise every token"},
 		{"jwt no audience", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Subject: []string{"x"}})}, "issuer and audience"},
 		{"jwt http issuer", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "http://oidc.example", Audience: "gw", Subject: []string{"x"}})}, "must be https"},
@@ -212,5 +215,16 @@ func TestAuditSinkSettingsAreValidated(t *testing.T) {
 		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
 			t.Fatalf("%s: %v should mention %q", name, err, tc.want)
 		}
+	}
+}
+
+func TestTLSKeyExchangeIsValidated(t *testing.T) {
+	for _, ok := range []string{"", "default", "classical-only", "pq-required"} {
+		if err := validate(Config{TLS: TLSConfig{KeyExchange: ok}}); err != nil {
+			t.Fatalf("%q: %v", ok, err)
+		}
+	}
+	if err := validate(Config{TLS: TLSConfig{KeyExchange: "kyber"}}); err == nil || !strings.Contains(err.Error(), "key_exchange") {
+		t.Fatalf("an unknown key_exchange must be refused: %v", err)
 	}
 }

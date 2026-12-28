@@ -33,6 +33,28 @@ function flash(host, ok, text) {
   host.replaceChildren(h('div', { class: 'msg ' + (ok ? 'ok' : 'bad') }, text));
 }
 
+// ---------- theme ----------
+// The operator's colors come from the server (admin.theme), already validated there. They are checked
+// again here and only ever reach a stylesheet as #RRGGBB, so a value can never carry CSS.
+let BRAND = 'Credential Gateway';
+const HEX = /^#[0-9a-fA-F]{6}$/;
+function themeRules(c) {
+  const v = (name, val) => (typeof val === 'string' && HEX.test(val)) ? '--' + name + ':' + val + ';' : '';
+  c = c || {};
+  return v('acc', c.primary) + v('on-acc', c.on_primary) + v('hdr-bg', c.header) + v('hdr-fg', c.on_header) + v('hl', c.accent);
+}
+function applyTheme(t) {
+  if (!t || typeof t !== 'object') return;
+  if (typeof t.product_name === 'string' && t.product_name) { BRAND = t.product_name; document.title = BRAND; }
+  const light = themeRules(t.light), dark = themeRules(t.dark);
+  if (!light && !dark) return;
+  const el = document.getElementById('theme') || document.head.appendChild(h('style', { id: 'theme' }));
+  el.textContent = ':root{' + light + '}' + (dark ? '@media (prefers-color-scheme:dark){:root{' + dark + '}}' : '');
+}
+async function loadTheme() {
+  try { applyTheme(await (await fetch('/api/theme', { credentials: 'same-origin' })).json()); } catch (e) { /* the built-in look is fine */ }
+}
+
 async function load() { S = await api('GET', '/api/state'); }
 async function saveConfig() {
   // Say which version of the configuration this edit started from: if someone else changed it since,
@@ -61,7 +83,7 @@ const SSO_ERRORS = {
 function loginView() {
   const msg = h('div');
   const card = h('div', { id: 'login', class: 'card' },
-    h('h2', {}, 'Credential Gateway'));
+    h('h2', {}, BRAND));
   const code = new URLSearchParams(location.search).get('error');
   if (code && SSO_ERRORS[code]) msg.replaceChildren(h('div', { class: 'msg bad' }, SSO_ERRORS[code]));
   api('GET', '/api/login-options').then(o => {
@@ -455,15 +477,16 @@ function render() {
   const body = h('main');
   document.body.classList.toggle('ro', !!S.read_only || S.can_write === false);
   document.body.classList.toggle('noapprove', !!S.read_only || S.can_approve === false);
+  if (S.theme_warnings && S.theme_warnings.length) body.append(h('div', { class: 'msg warn' }, 'Console colors are hard to read: ' + S.theme_warnings.join('; ') + '. Adjust admin.theme in the configuration.'));
   if (S.read_only) body.append(h('div', { class: 'msg warn' }, 'Read-only: this gateway\'s configuration is managed outside the console (for example a Kubernetes ConfigMap or Helm values). You can browse, test connections and secret references, and clear the cache. To change something, use Copy YAML on a form and apply it where your configuration is kept.'));
   if (!S.read_only && S.role && S.role !== 'administrator' && S.role !== 'access token') body.append(h('div', { class: 'msg warn' }, 'You are signed in as: ' + S.role + '. Buttons you cannot use are hidden.'));
   body.append(TABS[tab][1]());
   $app.replaceChildren(
-    h('header', {}, h('h1', {}, 'Credential Gateway'),
+    h('header', {}, h('h1', {}, BRAND),
       h('span', { class: 'help' }, S.me ? 'Signed in as ' + S.me + (S.role ? ' (' + S.role + ')' : '') : ''),
       h('button', { class: 'btn', onclick: async () => { await api('POST', '/api/logout'); S = null; render(); } }, 'Sign out')),
     h('nav', {}, Object.entries(TABS).map(([k, [t]]) => h('button', { class: k === tab ? 'on' : '', onclick: () => { tab = k; render(); } }, t))),
     body);
 }
 
-load().then(render).catch(() => { S = null; render(); });
+loadTheme().then(load).then(render).catch(() => { S = null; render(); });

@@ -32,6 +32,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/mitm"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/reqid"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/tlsutil"
 )
 
 type Handler struct {
@@ -101,7 +102,7 @@ func (h *Handler) transport(allowInternal bool) http.RoundTripper {
 		mk := func(allow bool) *http.Transport {
 			return &http.Transport{
 				DialContext:           dialer(allow).DialContext,
-				TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+				TLSClientConfig:       tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12}),
 				Proxy:                 nil, // never chain through env proxies (would loop / leak creds)
 				TLSHandshakeTimeout:   10 * time.Second,
 				ResponseHeaderTimeout: 60 * time.Second,
