@@ -21,6 +21,9 @@ spec:
         {{- if $.Values.gateway.listeners.ccp.enabled }}
         - {port: {{ $.Values.gateway.listeners.ccp.port }}, protocol: TCP}
         {{- end }}
+        {{- if $.Values.gateway.listeners.reverse.enabled }}
+        - {port: {{ $.Values.gateway.listeners.reverse.port }}, protocol: TCP}
+        {{- end }}
     {{- end }}
     {{- with .Values.networkPolicy.allowMetricsFrom }}
     - from:

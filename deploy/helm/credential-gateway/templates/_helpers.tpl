@@ -70,6 +70,9 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- if and .Values.gateway.listeners.ccp.enabled (not .Values.gateway.insecureHTTP) (not .Values.gateway.tls.existingSecret) -}}
 {{- fail "gateway.tls.existingSecret is required while the CCP endpoint is enabled (a Secret with tls.crt and tls.key). Disable gateway.listeners.ccp, or set gateway.insecureHTTP=true for a lab." -}}
 {{- end -}}
+{{- if and .Values.gateway.listeners.reverse.enabled (not .Values.gateway.insecureHTTP) (not .Values.gateway.tls.existingSecret) -}}
+{{- fail "gateway.tls.existingSecret is required while the reverse proxy is enabled (a Secret with tls.crt and tls.key). Disable gateway.listeners.reverse, or set gateway.insecureHTTP=true for a lab." -}}
+{{- end -}}
 {{- if and .Values.gateway.admin.enabled (not .Values.gateway.admin.tokenSecret.name) -}}
 {{- fail "gateway.admin.tokenSecret.name is required when the console is enabled" -}}
 {{- end -}}
@@ -79,7 +82,7 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- if and .Values.workloadIdentity.enabled (not .Values.workloadIdentity.audience) -}}
 {{- fail "workloadIdentity.audience is required (your Workload Credentials site ID)" -}}
 {{- end -}}
-{{- if and (or .Values.gateway.listeners.proxy.proxyProtocol .Values.gateway.listeners.ccp.proxyProtocol) (not .Values.gateway.trustedProxies) -}}
+{{- if and (or .Values.gateway.listeners.proxy.proxyProtocol .Values.gateway.listeners.ccp.proxyProtocol .Values.gateway.listeners.reverse.proxyProtocol) (not .Values.gateway.trustedProxies) -}}
 {{- fail "gateway.trustedProxies is required when proxyProtocol is on: only your load balancer may supply the client address" -}}
 {{- end -}}
 {{- if and (not .Values.gateway.listeners.proxy.enabled) (not .Values.gateway.listeners.ccp.enabled) -}}
@@ -137,6 +140,23 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- end -}}
 {{- end -}}
 {{- $_ := set $c "ccp" $ccp -}}
+{{- end -}}
+{{- if $v.gateway.listeners.reverse.enabled -}}
+{{- $rev := dict "listen" (printf ":%d" (int $v.gateway.listeners.reverse.port)) -}}
+{{- if $v.gateway.listeners.reverse.proxyProtocol -}}{{- $_ := set $rev "proxy_protocol" true -}}{{- end -}}
+{{- with $v.gateway.listeners.reverse.allowedOrigins -}}{{- $_ := set $rev "allowed_origins" . -}}{{- end -}}
+{{- with $v.gateway.listeners.reverse.maxStreamLife -}}{{- $_ := set $rev "max_stream_life" . -}}{{- end -}}
+{{- with $v.gateway.listeners.reverse.streamIdleTimeout -}}{{- $_ := set $rev "stream_idle_timeout" . -}}{{- end -}}
+{{- if $v.gateway.insecureHTTP -}}
+{{- $_ := set $rev "insecure_http" true -}}
+{{- else -}}
+{{- $_ := set $rev "tls_cert" "/etc/ccgateway-tls/tls.crt" -}}
+{{- $_ := set $rev "tls_key" "/etc/ccgateway-tls/tls.key" -}}
+{{- if $v.gateway.tls.clientCA.existingSecret -}}
+{{- $_ := set $rev "client_ca" (printf "/etc/ccgateway-clientca/%s" $v.gateway.tls.clientCA.key) -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $c "reverse" $rev -}}
 {{- end -}}
 {{- if $v.gateway.admin.enabled -}}
 {{- $admin := dict "listen" (printf ":%d" (int $v.gateway.admin.port)) "read_only" true "token_file" (printf "/etc/ccgateway-admin/%s" $v.gateway.admin.tokenSecret.key) -}}

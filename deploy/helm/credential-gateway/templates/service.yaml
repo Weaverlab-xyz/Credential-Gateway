@@ -23,6 +23,11 @@ spec:
       port: {{ .Values.gateway.listeners.ccp.port }}
       targetPort: ccp
     {{- end }}
+    {{- if .Values.gateway.listeners.reverse.enabled }}
+    - name: reverse
+      port: {{ .Values.gateway.listeners.reverse.port }}
+      targetPort: reverse
+    {{- end }}
 ---
 # Probes, metrics and `helm test` use this. It is separate from the main Service so that the
 # ops port is never exposed to callers; restrict it further with networkPolicy.

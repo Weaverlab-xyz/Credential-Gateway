@@ -71,3 +71,18 @@ Set `refresh_on_401: true` on the connector (it works on the forward proxy too).
 - A connector refreshes at most once every 30 seconds, so a token that is simply revoked does not send every request to the Safe.
 - The audit record says "credential refreshed after 401"; `ccgateway_credential_refresh_total{connector,result}` counts them.
 - On Password Safe a refresh can check out a fresh release of the account; use it where that is acceptable.
+
+## On Kubernetes
+
+Turn it on in the chart (a TLS Secret is required, as for the CCP endpoint):
+
+```yaml
+gateway:
+  listeners:
+    reverse:
+      enabled: true
+      port: 8444
+      streamIdleTimeout: 10m
+```
+
+The chart adds the container and Service port `reverse` and opens it in the network policy. See [kubernetes.md](kubernetes.md) for the ingress settings that server-sent events need.
