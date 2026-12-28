@@ -427,3 +427,31 @@ func TestDocsPageStaysSelfOnlyWithoutTheAPI(t *testing.T) {
 		t.Fatalf("%q", resp.Header.Get("Content-Security-Policy"))
 	}
 }
+
+func TestThemeEndpoint(t *testing.T) {
+	e := setupWith(t, "  theme:\n    preset: beyondtrust\n    product_name: Acme Gateway\n    accent: \"#00AA55\"\n")
+	// Public: the sign-in page needs it before anyone has signed in.
+	code, m := e.do("GET", "/api/theme", nil, false)
+	if code != 200 || m["preset"] != "beyondtrust" || m["product_name"] != "Acme Gateway" {
+		t.Fatalf("theme: %d %v", code, m)
+	}
+	light, _ := m["light"].(map[string]any)
+	if light["primary"] != "#1903a6" || light["header"] != "#030973" || light["accent"] != "#00aa55" {
+		t.Fatalf("light colors: %v", light)
+	}
+	e.login(t)
+	if _, st := e.do("GET", "/api/state", nil, false); st["theme_warnings"] != nil {
+		t.Fatalf("no warnings expected: %v", st["theme_warnings"])
+	}
+}
+
+func TestThemeDefaultIsEmpty(t *testing.T) {
+	e := setup(t)
+	_, m := e.do("GET", "/api/theme", nil, false)
+	if m["preset"] != "default" || m["product_name"] != nil {
+		t.Fatalf("%v", m)
+	}
+	if l, _ := m["light"].(map[string]any); len(l) != 0 {
+		t.Fatalf("default must not override colors: %v", l)
+	}
+}
