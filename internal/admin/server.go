@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -77,6 +78,10 @@ func (s *Server) Routes() http.Handler {
 	sub, _ := fs.Sub(staticFS, "static")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
 	mux.HandleFunc("GET /api/login-options", s.loginOptions)
+	mux.HandleFunc("GET /api/theme", s.theme)
+	for _, w := range s.App.State().Cfg.Admin.Theme.Resolve().Warnings {
+		log.Printf("WARNING: admin.theme: %s", w)
+	}
 	mux.HandleFunc("GET /auth/login", s.oidcLogin)
 	mux.HandleFunc("GET /auth/callback", s.oidcCallback)
 	mux.HandleFunc("POST /api/login", s.login)
@@ -392,8 +397,15 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 		"providers": prov, "callers": callers, "ccp_accounts": accts, "connectors": conns,
 		"me": s.who(r), "role": s.roleOf(r), "can_write": s.can(r, needWrite), "can_approve": s.can(r, needApprove), "read_only": cfg.Admin.ReadOnly, "version": version.Info(), "platform": runtime.GOOS, "listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "admin": cfg.Admin.Listen},
 		"schema": Schema, "audit_enabled": cfg.AuditFile != "",
+		"theme_warnings": cfg.Admin.Theme.Resolve().Warnings,
 		"config_version": sectionsVersion(cfg.Providers, cfg.Callers, cfg.Accounts),
 	})
+}
+
+// theme serves the console's colors and product name before sign-in, so the sign-in page matches. It holds
+// nothing but validated #RRGGBB values and a plain-text name.
+func (s *Server) theme(w http.ResponseWriter, _ *http.Request) {
+	jsonOut(w, 200, s.App.State().Cfg.Admin.Theme.Resolve())
 }
 
 // ---------- guardrails ----------

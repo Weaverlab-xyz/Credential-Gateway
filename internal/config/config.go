@@ -99,6 +99,8 @@ type AdminConfig struct {
 	API AdminAPIConfig `yaml:"api"`
 	// Entitle serves the remote-adapter API an access manager uses to assign console roles.
 	Entitle Entitle `yaml:"entitle"`
+	// Theme sets the console's colors and product name (see docs/admin-guide.md).
+	Theme ThemeConfig `yaml:"theme,omitempty"`
 }
 
 type OIDCConfig struct {
@@ -313,6 +315,9 @@ func (c *Config) Validate() error {
 	}
 	if m := c.Proxy.MITM; m.Enabled() && (m.CACert == "" || m.CAKey == "") {
 		return fmt.Errorf("proxy.mitm needs both ca_cert and ca_key")
+	}
+	if err := c.Admin.Theme.validate(); err != nil {
+		return err
 	}
 	if c.Admin.Entitle.Enabled() && c.Admin.Listen == "" {
 		return fmt.Errorf("admin.entitle needs admin.listen: the adapter is served by the admin listener")
