@@ -13,11 +13,12 @@ import (
 
 type Config struct {
 	// TLS sets the key-exchange policy for every listener and outbound connection (restart to change).
-	TLS       TLSConfig   `yaml:"tls,omitempty"`
-	CCP       CCPConfig   `yaml:"ccp"`
-	Proxy     ProxyConfig `yaml:"proxy"`
-	Admin     AdminConfig `yaml:"admin"`
-	AuditFile string      `yaml:"audit_file"`
+	TLS       TLSConfig     `yaml:"tls,omitempty"`
+	CCP       CCPConfig     `yaml:"ccp"`
+	Proxy     ProxyConfig   `yaml:"proxy"`
+	Reverse   ReverseConfig `yaml:"reverse"`
+	Admin     AdminConfig   `yaml:"admin"`
+	AuditFile string        `yaml:"audit_file"`
 	// AuditSinks forward each audit entry to a log collector (syslog or a webhook) as it is written.
 	// The audit file stays the record; a change here needs a restart.
 	AuditSinks []AuditSink      `yaml:"audit_sinks,omitempty"`
@@ -320,7 +321,10 @@ func (c *Config) Validate() error {
 	if c.CCP.CallerRateLimitRPS < 0 || c.CCP.CallerRateLimitBurst < 0 || c.CCP.ActorRateLimitRPS < 0 || c.CCP.ActorRateLimitBurst < 0 {
 		return fmt.Errorf("ccp rate limits (caller_rate_limit_*, actor_rate_limit_*) must not be negative")
 	}
-	if (c.CCP.ProxyProtocol || c.Proxy.ProxyProtocol) && len(c.trustedNets) == 0 {
+	if err := c.Reverse.validate(); err != nil {
+		return err
+	}
+	if (c.CCP.ProxyProtocol || c.Proxy.ProxyProtocol || c.Reverse.ProxyProtocol) && len(c.trustedNets) == 0 {
 		return fmt.Errorf("proxy_protocol needs trusted_proxies: only your load balancer may supply the client address")
 	}
 	if c.CCP.Listen != "" && !c.CCP.Insecure && (c.CCP.CertFile == "" || c.CCP.KeyFile == "") {

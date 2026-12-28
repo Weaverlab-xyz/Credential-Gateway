@@ -56,7 +56,7 @@ The output shows `Negotiated TLS1.3 group: X25519MLKEM768` when it worked. To se
 
 | Item | Algorithm today | Where it is set | Can change without a code change? | Depends on |
 |---|---|---|---|---|
-| Listener certificates (CCP, admin) | Your choice (RSA or ECDSA) | `tls_cert`, `tls_key` | Yes: swap the files | Your CA, and PQ certificates being usable in Go and in clients (not yet) |
+| Listener certificates (CCP, admin, reverse proxy) | Your choice (RSA or ECDSA) | `tls_cert`, `tls_key` | Yes: swap the files | Your CA, and PQ certificates being usable in Go and in clients (not yet) |
 | MITM CA and per-host certificates | ECDSA P-256, SHA-256 | Your CA files; `ccgateway init` and the lab generator create P-256 | The CA, yes (supply your own key). The generated type, no | Go `crypto/x509`; clients' trust stores |
 | Caller client certificates (mTLS) | Whatever your CA issues | `client_ca` | Yes | Your CA |
 | Caller identity tokens (JWT) | RS256, RS384, RS512, ES256, ES384, PS256 by default | `jwt.algs` on the caller | **Yes**: narrow it, or add ES512, PS384, PS512, EdDSA | The issuer (Kubernetes, cloud, CI). **Unverified: when each will offer post-quantum signatures.** The gateway cannot accept an algorithm its JOSE library cannot verify |

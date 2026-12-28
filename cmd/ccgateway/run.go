@@ -187,6 +187,30 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 			return nil, err
 		}
 	}
+	if rc := cfg.Reverse; rc.Enabled() {
+		var tc *tls.Config
+		cert, key := rc.CertFile, rc.KeyFile
+		if rc.Insecure {
+			log.Printf("WARNING: reverse proxy on plain HTTP %s (lab use only, or behind a load balancer that ends TLS)", rc.Listen)
+			cert, key = "", ""
+		} else {
+			tc = tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12})
+			if rc.ClientCA != "" {
+				pem, err := os.ReadFile(rc.ClientCA)
+				if err != nil {
+					closeAll()
+					return nil, err
+				}
+				pool := x509.NewCertPool()
+				pool.AppendCertsFromPEM(pem)
+				tc.ClientCAs, tc.ClientAuth = pool, tls.VerifyClientCertIfGiven
+			}
+		}
+		if err := add("reverse proxy", rc.Listen, a.ReverseHandler(), tc, cert, key, rc.ProxyProtocol); err != nil {
+			closeAll()
+			return nil, err
+		}
+	}
 	if cfg.Proxy.Listen != "" {
 		if err := add("injecting proxy", cfg.Proxy.Listen, a.ProxyHandler(), nil, "", "", cfg.Proxy.ProxyProtocol); err != nil {
 			closeAll()
