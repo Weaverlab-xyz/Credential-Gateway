@@ -81,6 +81,9 @@ type JWTMatch struct {
 	JWKSURL  string `yaml:"jwks_url,omitempty"`  // fetch the key set from here instead
 	JWKSFile string `yaml:"jwks_file,omitempty"` // or read it from a file (private clusters)
 	CAFile   string `yaml:"ca_file,omitempty"`   // CA that signed the issuer's TLS certificate
+	// Algs are the signing algorithms accepted for this issuer. Default: RS256, RS384, RS512, ES256,
+	// ES384, PS256. Narrow it to what the issuer really uses, or add ES512, PS384, PS512 or EdDSA.
+	Algs []string `yaml:"algs,omitempty"`
 
 	// At least one of these is required, otherwise every token the issuer signs would match.
 	Subject       []string          `yaml:"subject,omitempty"`        // exact sub
@@ -153,7 +156,27 @@ func httpsOrLoopback(u *url.URL) bool {
 	return u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname()))
 }
 
+// DefaultJWTAlgs are the signing algorithms accepted when a caller's jwt.algs is empty.
+var DefaultJWTAlgs = []string{"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}
+
+// supportedJWTAlgs are the algorithms the gateway's JOSE library can verify.
+var supportedJWTAlgs = map[string]bool{"RS256": true, "RS384": true, "RS512": true, "ES256": true, "ES384": true,
+	"ES512": true, "PS256": true, "PS384": true, "PS512": true, "EdDSA": true}
+
+// AlgList is the algorithms to accept: jwt.algs, or the defaults.
+func (j *JWTMatch) AlgList() []string {
+	if len(j.Algs) > 0 {
+		return j.Algs
+	}
+	return DefaultJWTAlgs
+}
+
 func (j *JWTMatch) validate(caller string) error {
+	for _, a := range j.Algs {
+		if !supportedJWTAlgs[a] {
+			return fmt.Errorf("caller %q: jwt.algs: %q is not a supported algorithm (RS256/384/512, ES256/384/512, PS256/384/512, EdDSA; \"none\" and HMAC are never accepted)", caller, a)
+		}
+	}
 	if j.Issuer == "" || j.Audience == "" {
 		return fmt.Errorf("caller %q: jwt needs issuer and audience", caller)
 	}

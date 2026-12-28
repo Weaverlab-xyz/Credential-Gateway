@@ -401,3 +401,22 @@ func TestAnIssuerWithoutAKeyLocationDenies(t *testing.T) {
 		t.Fatalf("a missing jwks_uri must be an error, not the unthrottled fallback: %v", err)
 	}
 }
+
+func TestJWTAlgsNarrowWhatAnIssuerMayUse(t *testing.T) {
+	is := newIssuer(t) // signs with RS256
+	try := func(algs []string) bool {
+		j := &config.JWTMatch{Issuer: is.srv.URL, Audience: "ccgateway", SubjectPrefix: []string{"system:serviceaccount:"}, Algs: algs}
+		m := NewMatcher(cfgOf(t, nil, config.Caller{Name: "a", JWT: j}), nil)
+		h := map[string]string{"Authorization": "Bearer " + is.token(t, is.key, nil)}
+		return len(m.Match(req("1.1.1.1:1", h), "", CCP)) == 1
+	}
+	if !try(nil) {
+		t.Fatal("the default algorithms must accept RS256")
+	}
+	if !try([]string{"RS256", "EdDSA"}) {
+		t.Fatal("RS256 listed in algs must be accepted")
+	}
+	if try([]string{"ES256"}) {
+		t.Fatal("an RS256 token must be refused when algs allows only ES256")
+	}
+}

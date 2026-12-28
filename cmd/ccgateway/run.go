@@ -20,6 +20,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/auditsink"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/tlsutil"
 )
 
 // listener is one bound port and how to serve it.
@@ -50,6 +51,12 @@ func run(ctx context.Context, cfgPath string) error {
 		return err
 	}
 	setupLogging(cfg.LogFormat)
+	if err := tlsutil.SetPolicy(cfg.TLS.KeyExchange); err != nil {
+		return err
+	}
+	if p := tlsutil.Policy(); p != tlsutil.Default {
+		log.Printf("TLS key exchange policy: %s", p)
+	}
 	warnInsecureFiles(cfg)
 	al, err := audit.Open(cfg.AuditFile)
 	if err != nil {
@@ -165,7 +172,7 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 			log.Printf("WARNING: CCP endpoint on plain HTTP %s (lab use only)", cfg.CCP.Listen)
 			cert, key = "", ""
 		} else {
-			tc = &tls.Config{MinVersion: tls.VersionTLS12}
+			tc = tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12})
 			if cfg.CCP.ClientCA != "" {
 				pem, err := os.ReadFile(cfg.CCP.ClientCA)
 				if err != nil {
@@ -188,11 +195,15 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 	}
 	if cfg.Admin.Listen != "" {
 		cert, key := cfg.Admin.CertFile, cfg.Admin.KeyFile
+		var adminTLS *tls.Config
+		if !cfg.Admin.Insecure {
+			adminTLS = tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12})
+		}
 		if cfg.Admin.Insecure {
 			log.Printf("WARNING: admin console on plain HTTP %s (lab use only)", cfg.Admin.Listen)
 			cert, key = "", ""
 		}
-		if err := add("admin console", cfg.Admin.Listen, (&admin.Server{App: a}).Routes(), nil, cert, key, false); err != nil {
+		if err := add("admin console", cfg.Admin.Listen, (&admin.Server{App: a}).Routes(), adminTLS, cert, key, false); err != nil {
 			closeAll()
 			return nil, err
 		}
