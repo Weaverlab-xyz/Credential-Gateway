@@ -196,10 +196,22 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, rv *reverseRequ
 		if !picked.Until.IsZero() && time.Until(picked.Until) < life {
 			life = time.Until(picked.Until)
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), life)
-		defer cancel()
+		ctx, cancel := context.WithCancelCause(r.Context())
+		lifeT := time.AfterFunc(life, func() { cancel(errMaxLife) })
+		defer lifeT.Stop()
+		if idle := h.Cfg.Reverse.IdleTimeout(); idle > 0 {
+			idleT := time.AfterFunc(idle, func() { cancel(errIdle) })
+			defer idleT.Stop()
+			rv.touch = func() { idleT.Reset(idle) }
+		}
+		defer cancel(nil)
 		defer trackStream(caller, cancel)()
 		r = r.WithContext(ctx)
+		metrics.Default.AddGauge("ccgateway_reverse_streams_active", 1, "connector", c.Name)
+		defer func() { // runs first: the reason is read before the context is cancelled
+			metrics.Default.AddGauge("ccgateway_reverse_streams_active", -1, "connector", c.Name)
+			metrics.Default.Inc("ccgateway_reverse_streams_ended_total", "connector", c.Name, "reason", endReason(ctx))
+		}()
 	}
 
 	// Limits come after the caller is authorized (so a stranger cannot spend or probe them) and
@@ -359,14 +371,16 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, rv *reverseRequ
 		_, _ = w.Write(body) //nolint:gosec // a forwarded response with the credential removed: the gateway relays bytes, it does not render them
 	} else {
 		if rv != nil {
-			flushCopy(w, resp.Body) // a stream must reach the client as it is produced
+			flushCopy(w, resp.Body, rv.touch) // a stream must reach the client as it is produced
 		} else {
 			_, _ = io.Copy(w, resp.Body)
 		}
 	}
 	ev.Outcome, ev.Detail = "ok", strings.TrimSpace(resp.Status)
-	if rv != nil && r.Context().Err() != nil {
-		ev.Detail += "; the stream was ended (time limit reached, or the caller was revoked or expired)"
+	if rv != nil {
+		if why := reasonText[endReason(r.Context())]; why != "" {
+			ev.Detail += "; the request was ended: " + why
+		}
 	}
 	if served.Stale {
 		ev.Detail += "; served from the cache past its ttl: the Safe was unavailable"
