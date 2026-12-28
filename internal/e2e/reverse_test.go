@@ -302,7 +302,7 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 
 func TestReverseIdleTimeoutEndsASilentStream(t *testing.T) {
 	rr := setupReverseWith(t, nil, func(c *config.Config) { c.Reverse.StreamIdleTimeout = "200ms" })
-	resp := openSSE(t, rr)
+	resp := openSSE(t, rr) //nolint:bodyclose // closed by a cleanup in openSSE
 	waitFor(t, "the stream to be counted", func() bool { return streamsActive("mcp") >= 1 })
 	waitEnded(t, resp)
 	waitFor(t, "reason idle", func() bool { return endedReason("mcp", "idle") })
@@ -312,7 +312,7 @@ func TestReverseIdleTimeoutEndsASilentStream(t *testing.T) {
 
 func TestReverseMaxLifeEndsAStream(t *testing.T) {
 	rr := setupReverseWith(t, nil, func(c *config.Config) { c.Reverse.MaxStreamLife = "200ms" })
-	resp := openSSE(t, rr)
+	resp := openSSE(t, rr) //nolint:bodyclose // closed by a cleanup in openSSE
 	waitEnded(t, resp)
 	waitFor(t, "reason max_life", func() bool { return endedReason("mcp", "max_life") })
 	close(rr.release)
@@ -320,7 +320,7 @@ func TestReverseMaxLifeEndsAStream(t *testing.T) {
 
 func TestReverseRevokeRecordsItsReason(t *testing.T) {
 	rr := setupReverse(t, nil)
-	resp := openSSE(t, rr)
+	resp := openSSE(t, rr) //nolint:bodyclose // closed by a cleanup in openSSE
 	waitFor(t, "the stream to be counted", func() bool { return streamsActive("mcp") >= 1 })
 	proxy.CloseTunnels("agent")
 	waitEnded(t, resp)
