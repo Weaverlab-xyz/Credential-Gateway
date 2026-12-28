@@ -62,3 +62,12 @@ reverse:
 - Behind a load balancer, turn off response buffering for the listener (the gateway asks with `X-Accel-Buffering: no`) and allow long idle connections, or streams will stall.
 - Plain HTTP upstreams need `allow_plaintext`, and loopback or internal upstreams need `allow_internal_upstream`, exactly as for the forward proxy ([routing-and-safety.md](routing-and-safety.md)).
 - The listener starts when the gateway starts; changing `reverse:` needs a restart (exposing or hiding a connector reloads like any connector change).
+
+## When the Safe's token is rotated
+
+Set `refresh_on_401: true` on the connector (it works on the forward proxy too). When the destination answers 401, the gateway drops its cached copy, reads the credential from the Safe again and, only if the value changed, sends the request once more. If the value is the same, the 401 goes back to the client as it is.
+
+- The request must be replayable: no body, or a body of at most 64 KiB, which the gateway holds in memory for this. A larger body is sent once, with no retry.
+- A connector refreshes at most once every 30 seconds, so a token that is simply revoked does not send every request to the Safe.
+- The audit record says "credential refreshed after 401"; `ccgateway_credential_refresh_total{connector,result}` counts them.
+- On Password Safe a refresh can check out a fresh release of the account; use it where that is acceptable.

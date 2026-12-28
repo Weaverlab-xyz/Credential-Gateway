@@ -419,6 +419,7 @@ func (a *App) RegisterMetrics(r *metrics.Registry) {
 	r.DescribeHistogram("ccgateway_request_duration_seconds", "Time to serve a request, from arrival to the last byte, by endpoint and connector.")
 	r.DescribeGauge("ccgateway_inflight_requests", "Requests being served right now, by endpoint.")
 	r.DescribeGauge("ccgateway_reverse_streams_active", "Reverse-proxy requests open right now, by connector.")
+	r.Describe("ccgateway_credential_refresh_total", "Forced credential refreshes after a 401 (refresh_on_401), by connector and result: retried, unchanged, error.")
 	r.Describe("ccgateway_reverse_streams_ended_total", "Reverse-proxy requests that ended, by connector and reason: completed, client_gone, idle, max_life, revoked.")
 	r.Gauge("ccgateway_approvals", "Requests waiting for approval and approvals in force, by state.", func() []metrics.Sample {
 		p, g := approval.Shared.Counts()

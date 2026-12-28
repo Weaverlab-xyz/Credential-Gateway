@@ -70,6 +70,9 @@ type Connector struct {
 	// (an API that echoes the key in an error message, a debug page). The response is held in memory
 	// and scanned, so it is not streamed; one larger than ScrubMaxBytes (default 2 MiB) is refused
 	// rather than passed on unscanned. Off by default.
+	// RefreshOn401 re-reads the credential from the Safe and sends the request once more when the destination
+	// answers 401 and the value has changed (it was rotated since it was cached). Off by default.
+	RefreshOn401      bool  `yaml:"refresh_on_401,omitempty"`
 	ScrubResponseBody bool  `yaml:"scrub_response_body,omitempty"`
 	ScrubMaxBytes     int64 `yaml:"scrub_max_bytes,omitempty"`
 	// AllowInternalUpstream lets this connector reach loopback, link-local and cloud-metadata
