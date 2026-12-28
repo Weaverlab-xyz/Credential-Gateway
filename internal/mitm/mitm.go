@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/tlsutil"
 )
 
 const leafLifetime = 24 * time.Hour
@@ -104,7 +106,7 @@ func (c *CA) Leaf(host string) (*tls.Certificate, error) {
 // different name (SNI) is refused, so a tunnel authorized for one host can
 // never be used to impersonate another.
 func (c *CA) TLSConfig(host string) *tls.Config {
-	return &tls.Config{
+	return tlsutil.Apply(&tls.Config{
 		MinVersion: tls.VersionTLS12,
 		NextProtos: []string{"http/1.1"},
 		GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
@@ -113,7 +115,7 @@ func (c *CA) TLSConfig(host string) *tls.Config {
 			}
 			return c.Leaf(host)
 		},
-	}
+	})
 }
 
 // Generate creates a CA for labs and pilots. permit lists the DNS domains the CA

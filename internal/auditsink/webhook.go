@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/tlsutil"
 )
 
 type webhook struct {
@@ -21,7 +22,7 @@ type webhook struct {
 }
 
 func newWebhook(name string, cfg config.AuditSink, logf func(string, ...any)) (Sink, error) {
-	tc := &tls.Config{MinVersion: tls.VersionTLS12}
+	tc := tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12})
 	if cfg.CAFile != "" {
 		pem, err := os.ReadFile(cfg.CAFile) //nolint:gosec // operator-supplied path
 		if err != nil {

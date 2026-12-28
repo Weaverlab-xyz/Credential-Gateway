@@ -75,7 +75,7 @@ callers:
       subject_prefix: ["system:serviceaccount:billing:"]
 ```
 
-The token goes in the same headers as a shared token (CCP: `Authorization`, proxy: `Proxy-Authorization`). Keys come from the issuer's discovery document by default. If the issuer is not reachable from the gateway, use `jwks_url`, or `jwks_file` with an exported key set (re-read when the file changes), and `ca_file` for a private CA.
+The token goes in the same headers as a shared token (CCP: `Authorization`, proxy: `Proxy-Authorization`). Keys come from the issuer's discovery document by default. If the issuer is not reachable from the gateway, use `jwks_url`, or `jwks_file` with an exported key set (re-read when the file changes), and `ca_file` for a private CA. Signing algorithms accepted by default are RS256, RS384, RS512, ES256, ES384 and PS256; set `algs` on the `jwt` block to narrow that to what your issuer really uses, or to add ES512, PS384, PS512 or EdDSA. `none` and HMAC algorithms are never accepted.
 
 | Where the application runs | Token | Issuer |
 |---|---|---|

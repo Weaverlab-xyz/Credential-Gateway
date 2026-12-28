@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/tlsutil"
 )
 
 type syslogSink struct {
@@ -45,7 +46,7 @@ func newSyslog(name string, cfg config.AuditSink, logf func(string, ...any)) (Si
 		if err != nil {
 			return nil, fmt.Errorf("address must be host:port: %w", err)
 		}
-		s.tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
+		s.tlsCfg = tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12, ServerName: host})
 		if cfg.CAFile != "" {
 			pem, err := os.ReadFile(cfg.CAFile) //nolint:gosec // operator-supplied path
 			if err != nil {
