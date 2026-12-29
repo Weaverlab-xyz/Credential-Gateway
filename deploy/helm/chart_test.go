@@ -209,7 +209,7 @@ func TestFullValuesRenderAConfigTheGatewayAccepts(t *testing.T) {
 	}
 	var jwtCaller, tokenCaller bool
 	for _, c := range cfg.Callers {
-		jwtCaller = jwtCaller || (c.JWT != nil && c.JWT.Audience == "ccgateway" && c.JWT.Claims["namespace"] == "billing")
+		jwtCaller = jwtCaller || (c.JWT != nil && c.JWT.Audience == "ccgateway" && len(c.JWT.Claims["namespace"]) == 1 && c.JWT.Claims["namespace"][0] == "billing" && len(c.JWT.Claims["groups"]) == 2)
 		tokenCaller = tokenCaller || c.TokenFile == "/var/run/secrets/ps/pipeline-token"
 	}
 	if !jwtCaller || !tokenCaller {

@@ -52,7 +52,8 @@ Set exactly one of these in `reverse.oauth`:
 |---|---|
 | No token, or a token that does not verify, on an opted-in connector | `401` with `WWW-Authenticate: Bearer resource_metadata="<public_url>/.well-known/oauth-protected-resource/<path>"` (and `error="invalid_token"` if a token was sent) |
 | `GET /.well-known/oauth-protected-resource/<path>` for an opted-in connector | the protected-resource metadata ([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)): `resource`, `authorization_servers`, `bearer_methods_supported`, `scopes_supported` |
-| A valid token for someone who may not use this connector | `403`: signing in again would not help |
+| A token that verifies but does not satisfy any caller's rules (wrong group or scope, say) | the same `401` with `error="invalid_token"`: nobody was identified, so the client is told to sign in again |
+| A token that identifies a caller who may not use this connector | `403`: signing in again would not help |
 | Anything else: a connector that did not opt in, an unknown path, another `/.well-known/` path, a refused `Origin` | the same `403` as always |
 
 What this reveals: a stranger who asks for an opted-in path learns that the path exists and which issuer signs people in. That is the point of discovery, and it is why it is per connector and off by default. Connectors you leave alone keep the uniform `403`.
@@ -78,7 +79,7 @@ Not tried against a real tenant; the shape below follows Microsoft's documentati
        authorization_servers: ["https://login.microsoftonline.com/<tenant-id>/v2.0"]
        scopes: ["api://<app-id>/mcp.access"]
    ```
-   `claims` compares strings exactly, so a token whose `scp` holds several scopes separated by spaces will not match `mcp.access` alone. A group or role claim (an array) cannot be matched; use *Assignment required* for that.
+   `claims` takes one value or a list (any of). A claim that holds an array, such as `groups`, matches when it contains a wanted value, and `scp` matches one scope in a space-separated list. To limit access to members of particular groups, list their object IDs: `claims: {tid: <tenant-id>, scp: mcp.access, groups: [<group object id>, <group object id>]}`. Add the `groups` claim to the application's token configuration first. If a user belongs to more than about 200 groups, Entra leaves `groups` out of the token (a "group overage"), so the match fails and that user is refused; use app roles or *Assignment required* for large directories. Not tried against a real tenant.
 
 Things that may stop a client from working with Entra, to check first:
 - **No dynamic client registration.** Entra does not let a client register itself on the fly. A client that insists on it will fail; a client that accepts a pre-registered client ID will work.
@@ -106,9 +107,11 @@ Not tried against a real org either. Use a custom authorization server (the org 
        authorization_servers: ["https://<org>.okta.com/oauth2/default"]
        scopes: ["mcp.access"]
    ```
-   Okta access tokens carry the client's ID in `cid` and the user in `sub` (use `subject_prefix` to match a domain's users if `sub` is the login name in your configuration). Who may get a token is decided by the authorization server's access policy.
+   To limit access by group, add a `groups` claim to the authorization server's access tokens (a claim of type Groups with a filter) and list the group names: `claims: {groups: [mcp-users, mcp-admins], cid: <client id>}`. Okta access tokens carry the client's ID in `cid` and the user in `sub` (use `subject_prefix` to match a domain's users if `sub` is the login name in your configuration). Who may get a token is decided by the authorization server's access policy.
 
 Things to check first: whether the client you use registers itself dynamically (Okta supports it, but an admin must allow it), and whether it sends the `resource` parameter, which Okta custom authorization servers may ignore (the audience is fixed on the server).
+
+Challenges and metadata requests are counted: `ccgateway_oauth_challenges_total{connector,reason}` (`no_token`, `invalid_token`) and `ccgateway_oauth_metadata_total{connector}`, so you can see how many clients arrive without a token compared with how many sign in.
 
 ## Other providers
 

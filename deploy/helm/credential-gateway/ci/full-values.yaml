@@ -67,7 +67,7 @@ callers:
       issuer: https://oidc.example.com/id/ABC
       audience: ccgateway
       subject_prefix: ["system:serviceaccount:billing:"]
-      claims: {namespace: billing}
+      claims: {namespace: billing, groups: [team-a, team-b]}
   - name: billing
     app_id: billing
     cidrs: ["10.1.0.0/16"]

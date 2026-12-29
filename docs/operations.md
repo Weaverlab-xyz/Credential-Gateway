@@ -81,6 +81,8 @@ ops:
 | `ccgateway_upstream_responses_total` | `connector`, `class` (2xx, 3xx, 4xx, 5xx) | responses from destinations |
 | `ccgateway_inflight_requests` | `endpoint` | requests being served right now |
 | `ccgateway_credential_refresh_total` | `connector`, `result` (retried, unchanged, error) | forced refreshes after a 401, see [reverse-proxy.md](reverse-proxy.md) |
+| `ccgateway_oauth_challenges_total` | `connector`, `reason` (no_token, invalid_token) | sign-in challenges sent to reverse-proxy clients, see [mcp-oidc.md](mcp-oidc.md) |
+| `ccgateway_oauth_metadata_total` | `connector` | protected-resource metadata documents served |
 | `ccgateway_reverse_streams_active` | `connector` | reverse-proxy requests open right now, see [reverse-proxy.md](reverse-proxy.md) |
 | `ccgateway_reverse_streams_ended_total` | `connector`, `reason` (completed, client_gone, idle, max_life, revoked) | why reverse-proxy requests ended |
 | `ccgateway_limited_total` | `endpoint`, `connector`, `reason` | requests refused by a gateway limit, see [limits.md](limits.md) |

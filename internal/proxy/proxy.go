@@ -188,6 +188,11 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, rv *reverseRequ
 		if base, advertise := h.Cfg.Reverse.OAuth.BaseFor(rv.publicHost); advertise {
 			ev.Outcome, ev.Detail = "denied", "oauth challenge: no valid token"
 			h.Audit.Log(ev)
+			why := "no_token"
+			if rv.hadToken {
+				why = "invalid_token"
+			}
+			metrics.Default.Inc("ccgateway_oauth_challenges_total", "connector", c.Name, "reason", why)
 			rv.challenge(w, base)
 			return
 		}

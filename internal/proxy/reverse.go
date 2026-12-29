@@ -13,6 +13,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/audit"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/identity"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/reqid"
 )
 
@@ -57,6 +58,7 @@ func (h *Handler) serveResourceMetadata(w http.ResponseWriter, r *http.Request, 
 	if len(o.Scopes) > 0 {
 		doc["scopes_supported"] = o.Scopes
 	}
+	metrics.Default.Inc("ccgateway_oauth_metadata_total", "connector", c.Name)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	_ = json.NewEncoder(w).Encode(doc)
