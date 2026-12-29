@@ -14,7 +14,7 @@ The gateway issues no tokens and does not take part in the sign-in. It only says
 ## Set it up
 
 1. **A caller that accepts the token.** Add a caller with a `jwt` block for your identity provider. `audience` must be what the provider puts in the token's `aud`, and at least one of `subject`, `subject_prefix` or `claims` is required.
-2. **The listener says where clients sign in.** Add `oauth` to the `reverse` section. `public_url` is how clients reach the reverse listener (https, host and port only). It is set here and never taken from the request's Host header. Every `authorization_servers` entry must equal the `jwt.issuer` of a caller, or the gateway refuses to start:
+2. **The listener says where clients sign in.** Add `oauth` to the `reverse` section. The address clients use to reach the reverse listener is set here (see "Telling clients the address" below) and is never taken from the request alone. Every `authorization_servers` entry must equal the `jwt.issuer` of a caller, or the gateway refuses to start:
 
    ```yaml
    reverse:
@@ -33,6 +33,18 @@ The gateway issues no tokens and does not take part in the sign-in. It only says
    ```
    In the console, tick "Let MCP clients sign in with OIDC" on the connector. On Kubernetes set `gateway.listeners.reverse.oauth` in the chart ([kubernetes.md](kubernetes.md)).
 4. **Point the client at the URL** (`https://gateway.example.com:8443/pathfinder`) with no token configured. A client that follows the MCP authorization flow finds the sign-in details itself.
+
+## Telling clients the address
+
+Set exactly one of these in `reverse.oauth`:
+
+| Setting | Use it when |
+|---|---|
+| `public_url: https://gateway.example.com:8443` | you know the address when you write the configuration (https, host and port only) |
+| `public_url_env: GATEWAY_PUBLIC_URL` | the address is only known after the first deploy (an app that gets its address when it is created). Set the environment variable to the full URL and re-apply; the variable must be set when the gateway loads its configuration, or it refuses to start |
+| `public_hosts: [gateway.example.com, gateway.example.com:8443]` | clients may use more than one name. The gateway advertises `https://` plus the request's `Host` header, but only when it is in the list; any other host gets the plain `403`, so a forged `Host` header cannot steer clients anywhere else |
+
+`X-Forwarded-Host` is never used. Behind a load balancer, list the host name clients type, and make sure the balancer passes it through as the `Host` header.
 
 ## What the gateway answers
 

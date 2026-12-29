@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -34,9 +35,18 @@ type ReverseConfig struct {
 
 // ReverseOAuth is what the gateway advertises to a client that arrives without a valid token.
 type ReverseOAuth struct {
-	// PublicURL is the address clients use to reach the reverse listener (https, no path). It is never taken
-	// from the Host header, so a forged Host cannot change what clients are told.
-	PublicURL string `yaml:"public_url"`
+	// How clients are told the address of the reverse listener. Set exactly one. The address is never taken
+	// from the request alone, so a forged Host header cannot change what clients are told.
+	//
+	// PublicURL is the address (https, host and port only).
+	PublicURL string `yaml:"public_url,omitempty"`
+	// PublicURLEnv names an environment variable that holds that address, for a deployment where it is only
+	// known after the first start. The variable must be set when the configuration loads.
+	PublicURLEnv string `yaml:"public_url_env,omitempty"`
+	// PublicHosts lists the host names (with :port if not 443) clients use. The address advertised is
+	// https:// plus the request's Host header, and only when that header is in the list.
+	PublicHosts []string `yaml:"public_hosts,omitempty"`
+	resolved    string   // public_url, or the value of public_url_env, once loaded
 	// AuthorizationServers are the issuers a client may sign in with. Each must be the issuer of a caller's jwt block.
 	AuthorizationServers []string `yaml:"authorization_servers"`
 	// Scopes are advertised as scopes_supported (optional).
@@ -112,9 +122,36 @@ func (r ReverseConfig) validateOAuth(callers []Caller) error {
 	if o == nil {
 		return nil
 	}
-	u, err := url.Parse(o.PublicURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil || u.Fragment != "" {
-		return fmt.Errorf("reverse.oauth.public_url %q must look like https://gateway.example.com (https, host and port only)", o.PublicURL)
+	set := 0
+	for _, on := range []bool{o.PublicURL != "", o.PublicURLEnv != "", len(o.PublicHosts) > 0} {
+		if on {
+			set++
+		}
+	}
+	if set != 1 {
+		return fmt.Errorf("reverse.oauth needs exactly one of public_url, public_url_env or public_hosts")
+	}
+	switch {
+	case o.PublicURL != "":
+		if err := checkPublicURL("reverse.oauth.public_url", o.PublicURL); err != nil {
+			return err
+		}
+		o.resolved = strings.TrimRight(o.PublicURL, "/")
+	case o.PublicURLEnv != "":
+		v := strings.TrimSpace(os.Getenv(o.PublicURLEnv))
+		if v == "" {
+			return fmt.Errorf("reverse.oauth.public_url_env: the environment variable %s is not set", o.PublicURLEnv)
+		}
+		if err := checkPublicURL("reverse.oauth.public_url_env ("+o.PublicURLEnv+")", v); err != nil {
+			return err
+		}
+		o.resolved = strings.TrimRight(v, "/")
+	default:
+		for _, h := range o.PublicHosts {
+			if err := checkPublicURL("reverse.oauth.public_hosts", "https://"+h); err != nil || strings.Contains(h, "/") {
+				return fmt.Errorf("reverse.oauth.public_hosts: %q must be a host name, with :port if it is not 443", h)
+			}
+		}
 	}
 	if len(o.AuthorizationServers) == 0 {
 		return fmt.Errorf("reverse.oauth.authorization_servers needs at least one issuer")
@@ -138,5 +175,28 @@ func (r ReverseConfig) validateOAuth(callers []Caller) error {
 	return nil
 }
 
-// PublicBase is oauth.public_url without a trailing slash.
-func (o *ReverseOAuth) PublicBase() string { return strings.TrimRight(o.PublicURL, "/") }
+func checkPublicURL(what, v string) error {
+	u, err := url.Parse(v)
+	if err != nil || u.Scheme != "https" || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("%s %q must look like https://gateway.example.com (https, host and port only)", what, v)
+	}
+	return nil
+}
+
+// BaseFor is the address to advertise to a client that reached the listener with the given Host header:
+// the configured address, or https:// plus the host when it is one of public_hosts. ok is false when there
+// is nothing safe to advertise (a host that is not listed).
+func (o *ReverseOAuth) BaseFor(host string) (base string, ok bool) {
+	if o.resolved != "" {
+		return o.resolved, true
+	}
+	if o.PublicURL != "" {
+		return strings.TrimRight(o.PublicURL, "/"), true
+	}
+	for _, h := range o.PublicHosts {
+		if strings.EqualFold(h, host) {
+			return "https://" + strings.ToLower(h), true
+		}
+	}
+	return "", false
+}

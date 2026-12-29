@@ -39,7 +39,10 @@ gateway:
       # Lets MCP clients sign in with OIDC: connectors with reverse.oauth answer a client without a valid token
       # with a 401 that says where to sign in. Each authorization server must be the jwt issuer of a caller.
       oauth:
-        publicURL: ""             # e.g. https://gateway.example.com (how clients reach the reverse port)
+        # How clients are told the address of the reverse port. Set exactly one of these three.
+        publicURL: ""             # e.g. https://gateway.example.com
+        publicURLEnv: ""          # name of an environment variable holding it (set it with extraEnv): for an address known after the first install
+        publicHosts: []           # host names clients use; the Host header is advertised only when listed
         authorizationServers: []  # e.g. ["https://login.microsoftonline.com/<tenant>/v2.0"]
         scopes: []                # advertised as scopes_supported (optional)
     ops:

@@ -73,8 +73,9 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- if and .Values.gateway.listeners.reverse.enabled (not .Values.gateway.insecureHTTP) (not .Values.gateway.tls.existingSecret) -}}
 {{- fail "gateway.tls.existingSecret is required while the reverse proxy is enabled (a Secret with tls.crt and tls.key). Disable gateway.listeners.reverse, or set gateway.insecureHTTP=true for a lab." -}}
 {{- end -}}
-{{- if and .Values.gateway.listeners.reverse.enabled .Values.gateway.listeners.reverse.oauth.authorizationServers (not .Values.gateway.listeners.reverse.oauth.publicURL) -}}
-{{- fail "gateway.listeners.reverse.oauth.publicURL is required when authorizationServers is set (the https address clients use to reach the reverse port)" -}}
+{{- $o := .Values.gateway.listeners.reverse.oauth -}}
+{{- if and .Values.gateway.listeners.reverse.enabled $o.authorizationServers (ne (len (compact (list $o.publicURL $o.publicURLEnv (join "" $o.publicHosts)))) 1) -}}
+{{- fail "gateway.listeners.reverse.oauth needs exactly one of publicURL, publicURLEnv or publicHosts when authorizationServers is set" -}}
 {{- end -}}
 {{- if and .Values.gateway.admin.enabled (not .Values.gateway.admin.tokenSecret.name) -}}
 {{- fail "gateway.admin.tokenSecret.name is required when the console is enabled" -}}
@@ -152,7 +153,10 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- with $v.gateway.listeners.reverse.streamIdleTimeout -}}{{- $_ := set $rev "stream_idle_timeout" . -}}{{- end -}}
 {{- with $v.gateway.listeners.reverse.oauth -}}
 {{- if .authorizationServers -}}
-{{- $oauth := dict "public_url" .publicURL "authorization_servers" .authorizationServers -}}
+{{- $oauth := dict "authorization_servers" .authorizationServers -}}
+{{- with .publicURL -}}{{- $_ := set $oauth "public_url" . -}}{{- end -}}
+{{- with .publicURLEnv -}}{{- $_ := set $oauth "public_url_env" . -}}{{- end -}}
+{{- with .publicHosts -}}{{- $_ := set $oauth "public_hosts" . -}}{{- end -}}
 {{- with .scopes -}}{{- $_ := set $oauth "scopes" . -}}{{- end -}}
 {{- $_ := set $rev "oauth" $oauth -}}
 {{- end -}}
