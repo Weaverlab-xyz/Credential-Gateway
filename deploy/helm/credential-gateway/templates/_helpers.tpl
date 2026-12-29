@@ -73,6 +73,9 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- if and .Values.gateway.listeners.reverse.enabled (not .Values.gateway.insecureHTTP) (not .Values.gateway.tls.existingSecret) -}}
 {{- fail "gateway.tls.existingSecret is required while the reverse proxy is enabled (a Secret with tls.crt and tls.key). Disable gateway.listeners.reverse, or set gateway.insecureHTTP=true for a lab." -}}
 {{- end -}}
+{{- if and .Values.gateway.listeners.reverse.enabled .Values.gateway.listeners.reverse.oauth.authorizationServers (not .Values.gateway.listeners.reverse.oauth.publicURL) -}}
+{{- fail "gateway.listeners.reverse.oauth.publicURL is required when authorizationServers is set (the https address clients use to reach the reverse port)" -}}
+{{- end -}}
 {{- if and .Values.gateway.admin.enabled (not .Values.gateway.admin.tokenSecret.name) -}}
 {{- fail "gateway.admin.tokenSecret.name is required when the console is enabled" -}}
 {{- end -}}
@@ -147,6 +150,13 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- with $v.gateway.listeners.reverse.allowedOrigins -}}{{- $_ := set $rev "allowed_origins" . -}}{{- end -}}
 {{- with $v.gateway.listeners.reverse.maxStreamLife -}}{{- $_ := set $rev "max_stream_life" . -}}{{- end -}}
 {{- with $v.gateway.listeners.reverse.streamIdleTimeout -}}{{- $_ := set $rev "stream_idle_timeout" . -}}{{- end -}}
+{{- with $v.gateway.listeners.reverse.oauth -}}
+{{- if .authorizationServers -}}
+{{- $oauth := dict "public_url" .publicURL "authorization_servers" .authorizationServers -}}
+{{- with .scopes -}}{{- $_ := set $oauth "scopes" . -}}{{- end -}}
+{{- $_ := set $rev "oauth" $oauth -}}
+{{- end -}}
+{{- end -}}
 {{- if $v.gateway.insecureHTTP -}}
 {{- $_ := set $rev "insecure_http" true -}}
 {{- else -}}

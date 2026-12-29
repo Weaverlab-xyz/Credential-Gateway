@@ -17,7 +17,7 @@ gateway:
     - {type: syslog, address: "syslog.example.com:6514"}
   listeners:
     ccp: {proxyProtocol: true}
-    reverse: {enabled: true, proxyProtocol: true, allowedOrigins: ["https://app.example.com"], maxStreamLife: 2h, streamIdleTimeout: 10m}
+    reverse: {enabled: true, proxyProtocol: true, allowedOrigins: ["https://app.example.com"], maxStreamLife: 2h, streamIdleTimeout: 10m, oauth: {publicURL: "https://gateway.example.com", authorizationServers: ["https://oidc.example.com/id/ABC"], scopes: ["mcp.access"]}}
   tls:
     existingSecret: gateway-tls
     clientCA:

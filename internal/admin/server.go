@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -395,7 +396,7 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOut(w, 200, map[string]any{
 		"providers": prov, "callers": callers, "ccp_accounts": accts, "connectors": conns,
-		"me": s.who(r), "role": s.roleOf(r), "can_write": s.can(r, needWrite), "can_approve": s.can(r, needApprove), "read_only": cfg.Admin.ReadOnly, "version": version.Info(), "platform": runtime.GOOS, "listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "reverse": cfg.Reverse.Listen, "admin": cfg.Admin.Listen},
+		"me": s.who(r), "role": s.roleOf(r), "can_write": s.can(r, needWrite), "can_approve": s.can(r, needApprove), "read_only": cfg.Admin.ReadOnly, "version": version.Info(), "platform": runtime.GOOS, "listeners": map[string]string{"ccp": cfg.CCP.Listen, "proxy": cfg.Proxy.Listen, "reverse": cfg.Reverse.Listen, "reverse_oauth": strconv.FormatBool(cfg.Reverse.OAuth != nil), "admin": cfg.Admin.Listen},
 		"schema": Schema, "audit_enabled": cfg.AuditFile != "",
 		"theme_warnings": cfg.Admin.Theme.Resolve().Warnings,
 		"config_version": sectionsVersion(cfg.Providers, cfg.Callers, cfg.Accounts),
