@@ -66,6 +66,8 @@ On the proxy this travels in clear over plain HTTP unless the path to the gatewa
 
 The workload presents a signed token from an OpenID Connect issuer. The gateway checks the signature, issuer, audience and expiry, then your `subject`, `subject_prefix` and `claims` rules. At least one such rule is required: otherwise every token the issuer signs would match.
 
+`claims` lists other claims the token must carry; every listed claim must match. Give one value or a list (any of). A string claim matches when it is equal (case-sensitive); an array claim such as `groups` or `roles` matches when it contains a wanted value; and the scope claims `scope` and `scp` also match one item of a space-separated list. Other strings are never split. A missing or empty claim does not match. For example, `claims: {groups: [mcp-users, mcp-admins], scp: mcp.access}` accepts a token in either group that carries the `mcp.access` scope.
+
 ```yaml
 callers:
   - name: billing-pods
