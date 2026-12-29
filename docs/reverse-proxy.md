@@ -63,6 +63,10 @@ reverse:
 - Plain HTTP upstreams need `allow_plaintext`, and loopback or internal upstreams need `allow_internal_upstream`, exactly as for the forward proxy ([routing-and-safety.md](routing-and-safety.md)).
 - The listener starts when the gateway starts; changing `reverse:` needs a restart (exposing or hiding a connector reloads like any connector change).
 
+## Letting clients sign in with OIDC
+
+If the MCP client signs in on its own (the MCP authorization flow), turn on `reverse.oauth` and `oauth: true` on the connector: the gateway then answers a client without a valid token with a `401` that says where to sign in, and serves the protected-resource metadata. The gateway still issues no tokens: it verifies the client's OIDC access token with a caller's `jwt` block and swaps in the Safe's token as before. See [mcp-oidc.md](mcp-oidc.md), which has worked examples for Microsoft Entra ID and Okta.
+
 ## When the Safe's token is rotated
 
 Set `refresh_on_401: true` on the connector (it works on the forward proxy too). When the destination answers 401, the gateway drops its cached copy, reads the credential from the Safe again and, only if the value changed, sends the request once more. If the value is the same, the 401 goes back to the client as it is.
