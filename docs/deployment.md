@@ -107,7 +107,7 @@ writable by the image's user, and the entrypoint has to be overridden because th
 docker volume create ccgateway-config
 docker run --rm -v ccgateway-config:/v busybox chown 65532:65532 /v
 docker run --rm --entrypoint /ccgateway -v ccgateway-config:/etc/ccgateway \
-  ghcr.io/weaverlab-xyz/credential-gateway:26.0.0 init -dir /etc/ccgateway -listen 0.0.0.0
+  ghcr.io/weaverlab-xyz/credential-gateway:26.2.0 init -dir /etc/ccgateway -listen 0.0.0.0
 docker run --rm -v ccgateway-config:/etc/ccgateway busybox cat /etc/ccgateway/admin.token   # the console password
 ```
 
