@@ -14,6 +14,10 @@ type Reverse struct {
 	Enabled      bool   `yaml:"enabled,omitempty"`
 	Path         string `yaml:"path,omitempty"`          // public path prefix on the gateway, e.g. /pathfinder
 	UpstreamPath string `yaml:"upstream_path,omitempty"` // prefix added on the way to the upstream, e.g. /mcp
+	// OAuth makes this connector tell a client without a valid token where to sign in (a 401 with a
+	// resource_metadata link, and the metadata document), instead of the uniform 403. Needs reverse.oauth on the
+	// listener. It reveals that this path exists, so it is off by default.
+	OAuth bool `yaml:"oauth,omitempty"`
 }
 
 var (
@@ -24,7 +28,7 @@ var (
 func (c *Connector) validateReverse() error {
 	r := &c.Reverse
 	if !r.Enabled {
-		if r.Path != "" || r.UpstreamPath != "" {
+		if r.Path != "" || r.UpstreamPath != "" || r.OAuth {
 			return fmt.Errorf("connector %s: reverse has settings but is not enabled", c.Name)
 		}
 		return nil

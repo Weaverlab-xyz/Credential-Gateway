@@ -103,6 +103,26 @@
                 },
                 "streamIdleTimeout": {
                   "type": "string"
+                },
+                "oauth": {
+                  "type": "object",
+                  "properties": {
+                    "publicURL": {
+                      "type": "string"
+                    },
+                    "authorizationServers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "scopes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               }
             },

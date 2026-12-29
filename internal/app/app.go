@@ -101,6 +101,10 @@ func Build(cfg *config.Config, al *audit.Logger) (*State, error) {
 			br.Close()
 			return nil, fmt.Errorf("connector %s: unknown provider %q", c.Name, c.Provider)
 		}
+		if c.Reverse.OAuth && cfg.Reverse.OAuth == nil {
+			br.Close()
+			return nil, fmt.Errorf("connector %s: reverse.oauth needs the reverse.oauth section (public_url and authorization_servers) in the gateway configuration", c.Name)
+		}
 		for _, n := range c.Callers {
 			if cfg.CallerByName(n) == nil {
 				br.Close()

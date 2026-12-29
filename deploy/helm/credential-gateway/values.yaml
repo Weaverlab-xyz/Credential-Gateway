@@ -36,6 +36,12 @@ gateway:
       allowedOrigins: []     # browser origins allowed to call it (none by default)
       maxStreamLife: ""      # longest one request or stream may last, 1m to 24h (default 1h)
       streamIdleTimeout: ""  # end a request that moves no bytes for this long, 30s to 24h (default off)
+      # Lets MCP clients sign in with OIDC: connectors with reverse.oauth answer a client without a valid token
+      # with a 401 that says where to sign in. Each authorization server must be the jwt issuer of a caller.
+      oauth:
+        publicURL: ""             # e.g. https://gateway.example.com (how clients reach the reverse port)
+        authorizationServers: []  # e.g. ["https://login.microsoftonline.com/<tenant>/v2.0"]
+        scopes: []                # advertised as scopes_supported (optional)
     ops:
       port: 8081          # /healthz /readyz /metrics (never exposed by the Service; see networkPolicy)
   tls:

@@ -260,9 +260,10 @@ function connectorsView() {
     const rev = h('input', { type: 'checkbox', style: 'width:auto' }); rev.checked = !!o.reverse.enabled;
     const revPath = h('input', { value: o.reverse.path || '', placeholder: '/pathfinder' });
     const revUp = h('input', { value: o.reverse.upstream_path || '', placeholder: 'path on the destination, e.g. /mcp (default: its path prefix)' });
+    const oauth = h('input', { type: 'checkbox', style: 'width:auto' }); oauth.checked = !!o.reverse.oauth;
     const refresh = h('input', { type: 'checkbox', style: 'width:auto' }); refresh.checked = !!o.refresh_on_401;
     const applyExtras = () => {
-      if (rev.checked) { o.reverse = { enabled: true, path: revPath.value.trim() }; if (revUp.value.trim()) o.reverse.upstream_path = revUp.value.trim(); } else delete o.reverse;
+      if (rev.checked) { o.reverse = { enabled: true, path: revPath.value.trim() }; if (revUp.value.trim()) o.reverse.upstream_path = revUp.value.trim(); if (oauth.checked) o.reverse.oauth = true; } else delete o.reverse;
       if (refresh.checked) o.refresh_on_401 = true; else delete o.refresh_on_401;
     };
     const provSel = h('select', {}, provNames().map(n => h('option', { value: n }, n))); provSel.value = o.provider;
@@ -323,11 +324,11 @@ function connectorsView() {
       snip.textContent = 'curl -x http://<gateway>:' + ((S.listeners.proxy || ':3128').split(':').pop()) + ' http://' + (host.value || 'host') + (pref.value || '/');
       if (rev.checked) {
         const port = (S.listeners.reverse || ':8444').split(':').pop();
-        snip.textContent += '\n\n# MCP client (reverse proxy), using this client\'s gateway token:\n' + JSON.stringify({ mcpServers: { [name.value || 'name']: { url: 'https://<gateway>:' + port + (revPath.value || '/path'), headers: { Authorization: 'Bearer <this client\'s gateway token>' } } } }, null, 2);
+        snip.textContent += '\n\n# MCP client (reverse proxy)' + (oauth.checked ? ': the client signs in with OIDC when it is asked to' : ', using this client\'s gateway token') + ':\n' + JSON.stringify({ mcpServers: { [name.value || 'name']: Object.assign({ url: 'https://<gateway>:' + port + (revPath.value || '/path') }, oauth.checked ? {} : { headers: { Authorization: 'Bearer <this client\'s gateway token>' } }) } }, null, 2);
         if (!S.listeners.reverse) snip.textContent += '\n# The reverse proxy listener is not enabled: set reverse.listen (or gateway.listeners.reverse in the chart).';
       }
     };
-    host.addEventListener('input', upd); pref.addEventListener('input', upd); name.addEventListener('input', upd); revPath.addEventListener('input', upd); rev.addEventListener('change', upd);
+    host.addEventListener('input', upd); pref.addEventListener('input', upd); name.addEventListener('input', upd); revPath.addEventListener('input', upd); rev.addEventListener('change', upd); oauth.addEventListener('change', upd);
     drawRef(); drawInj(); upd();
     root.replaceChildren(h('div', { class: 'card' }, h('h2', {}, c ? 'Edit connector' : 'New connector'),
       from ? h('div', { class: 'tip' }, 'Prefilled from the "' + from + '" integration. Choose the Safe and the secret, tick the callers that may use it, and save.') : null,
@@ -348,6 +349,8 @@ function connectorsView() {
       h('label', {}, h('span', {}, rev, ' Also serve on the reverse proxy (for MCP clients that can only be given a URL and a header)')),
       h('label', {}, 'Reverse proxy path', h('div', { class: 'help' }, 'Clients call the gateway at this path; the gateway adds the Safe\'s token and forwards to the destination.')), revPath,
       h('label', {}, 'Upstream path'), revUp,
+      h('label', {}, h('span', {}, oauth, ' Let MCP clients sign in with OIDC (a client without a valid token is told where to sign in; reveals that this path exists)'),
+        S.listeners.reverse_oauth === 'true' ? null : h('div', { class: 'help' }, 'Needs the reverse.oauth section (public_url and authorization_servers) in the gateway configuration.')),
       h('label', {}, h('span', {}, refresh, ' If the destination answers 401, read the credential again and retry once (for a rotated token)')),
       h('label', {}, 'How apps use it'), snip, msg, yamlOut, h('p'),
       h('div', { class: 'row' }, h('div'), copyBtn, save, h('button', { class: 'btn', onclick: draw }, 'Cancel'))));

@@ -27,6 +27,20 @@ type ReverseConfig struct {
 	// StreamIdleTimeout ends a request that moves no bytes for this long (30s to 24h). Default off: a quiet
 	// stream that waits for server notifications is legitimate, and MCP clients resume with Last-Event-ID.
 	StreamIdleTimeout string `yaml:"stream_idle_timeout,omitempty"`
+	// OAuth lets connectors with reverse.oauth tell MCP clients where to sign in (RFC 9728 discovery). The
+	// gateway issues no tokens: callers still present an OIDC access token that a caller's jwt block verifies.
+	OAuth *ReverseOAuth `yaml:"oauth,omitempty"`
+}
+
+// ReverseOAuth is what the gateway advertises to a client that arrives without a valid token.
+type ReverseOAuth struct {
+	// PublicURL is the address clients use to reach the reverse listener (https, no path). It is never taken
+	// from the Host header, so a forged Host cannot change what clients are told.
+	PublicURL string `yaml:"public_url"`
+	// AuthorizationServers are the issuers a client may sign in with. Each must be the issuer of a caller's jwt block.
+	AuthorizationServers []string `yaml:"authorization_servers"`
+	// Scopes are advertised as scopes_supported (optional).
+	Scopes []string `yaml:"scopes,omitempty"`
 }
 
 // IdleTimeout is how long a request may move no bytes before it is ended (0 = never).
@@ -60,9 +74,9 @@ func (r ReverseConfig) OriginAllowed(origin string) bool {
 	return false
 }
 
-func (r ReverseConfig) validate() error {
+func (r ReverseConfig) validate(callers []Caller) error {
 	if !r.Enabled() {
-		if r.CertFile != "" || r.KeyFile != "" || r.ClientCA != "" || r.Insecure || r.ProxyProtocol || len(r.AllowedOrigins) > 0 || r.MaxStreamLife != "" || r.StreamIdleTimeout != "" {
+		if r.CertFile != "" || r.KeyFile != "" || r.ClientCA != "" || r.Insecure || r.ProxyProtocol || len(r.AllowedOrigins) > 0 || r.MaxStreamLife != "" || r.StreamIdleTimeout != "" || r.OAuth != nil {
 			return fmt.Errorf("reverse has settings but no listen address")
 		}
 		return nil
@@ -90,5 +104,39 @@ func (r ReverseConfig) validate() error {
 	if set && idle != 0 && (idle < 30*time.Second || idle > 24*time.Hour) {
 		return fmt.Errorf("reverse.stream_idle_timeout must be between 30s and 24h (or off)")
 	}
+	return r.validateOAuth(callers)
+}
+
+func (r ReverseConfig) validateOAuth(callers []Caller) error {
+	o := r.OAuth
+	if o == nil {
+		return nil
+	}
+	u, err := url.Parse(o.PublicURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil || u.Fragment != "" {
+		return fmt.Errorf("reverse.oauth.public_url %q must look like https://gateway.example.com (https, host and port only)", o.PublicURL)
+	}
+	if len(o.AuthorizationServers) == 0 {
+		return fmt.Errorf("reverse.oauth.authorization_servers needs at least one issuer")
+	}
+	for _, as := range o.AuthorizationServers {
+		au, err := url.Parse(as)
+		if err != nil || au.Scheme != "https" || au.Host == "" {
+			return fmt.Errorf("reverse.oauth.authorization_servers: %q must be an https URL", as)
+		}
+		found := false
+		for _, c := range callers {
+			if c.JWT != nil && c.JWT.Issuer == as {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("reverse.oauth.authorization_servers: %q is not the jwt issuer of any caller, so no client could sign in with it", as)
+		}
+	}
 	return nil
 }
+
+// PublicBase is oauth.public_url without a trailing slash.
+func (o *ReverseOAuth) PublicBase() string { return strings.TrimRight(o.PublicURL, "/") }

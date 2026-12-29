@@ -182,6 +182,13 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, rv *reverseRequ
 	}
 	ev.Connector, ev.Provider = c.Name, c.Provider
 	picked, ok := identity.Pick(matchedHere, c.Callers)
+	if !ok && rv != nil && rv.c.Reverse.OAuth && h.Cfg.Reverse.OAuth != nil && len(matchedHere) == 0 {
+		// Nobody was identified (no token, or one that did not verify): tell an MCP client where to sign in.
+		ev.Outcome, ev.Detail = "denied", "oauth challenge: no valid token"
+		h.Audit.Log(ev)
+		rv.challenge(w, h.Cfg.Reverse.OAuth.PublicBase())
+		return
+	}
 	if !ok {
 		ev.Outcome, ev.Detail = "denied", "caller not permitted"
 		if n, why, blocked := identity.Blocked(matchedHere, c.Callers); blocked {

@@ -38,3 +38,35 @@ func TestReverseListenerSettingsAreValidated(t *testing.T) {
 		t.Fatal("default stream life is an hour")
 	}
 }
+
+func TestReverseOAuthIsValidated(t *testing.T) {
+	const iss = "https://login.example.com/tenant/v2.0"
+	callers := []Caller{{Name: "agent", JWT: &JWTMatch{Issuer: iss, Audience: "gw", Subject: []string{"a"}}}}
+	ok := func(o *ReverseOAuth) Config {
+		return Config{Callers: callers, Reverse: ReverseConfig{Listen: ":8443", Insecure: true, OAuth: o}}
+	}
+	for name, tc := range map[string]struct {
+		o    *ReverseOAuth
+		want string
+	}{
+		"plain http":          {&ReverseOAuth{PublicURL: "http://gw.example.com", AuthorizationServers: []string{iss}}, "public_url"},
+		"path in public url":  {&ReverseOAuth{PublicURL: "https://gw.example.com/mcp", AuthorizationServers: []string{iss}}, "public_url"},
+		"no public url":       {&ReverseOAuth{AuthorizationServers: []string{iss}}, "public_url"},
+		"no servers":          {&ReverseOAuth{PublicURL: "https://gw.example.com"}, "at least one"},
+		"server not https":    {&ReverseOAuth{PublicURL: "https://gw.example.com", AuthorizationServers: []string{"http://login.example.com"}}, "https"},
+		"server is no issuer": {&ReverseOAuth{PublicURL: "https://gw.example.com", AuthorizationServers: []string{"https://other.example.com"}}, "not the jwt issuer"},
+	} {
+		c := ok(tc.o)
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: %v should mention %q", name, err, tc.want)
+		}
+	}
+	good := ok(&ReverseOAuth{PublicURL: "https://gw.example.com", AuthorizationServers: []string{iss}, Scopes: []string{"mcp.access"}})
+	if err := good.Validate(); err != nil {
+		t.Fatalf("%v", err)
+	}
+	none := Config{Callers: callers, Reverse: ReverseConfig{OAuth: &ReverseOAuth{PublicURL: "https://gw.example.com", AuthorizationServers: []string{iss}}}}
+	if err := none.Validate(); err == nil || !strings.Contains(err.Error(), "no listen") {
+		t.Fatalf("oauth without a listener: %v", err)
+	}
+}

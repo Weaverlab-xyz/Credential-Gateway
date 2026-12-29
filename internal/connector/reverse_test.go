@@ -25,6 +25,7 @@ func rc(name, host, extra string) string {
 func TestReverseSettingsAreValidated(t *testing.T) {
 	for name, tc := range map[string]struct{ extra, want string }{
 		"no path":             {"reverse: {enabled: true}\n", "reverse.path"},
+		"oauth not enabled":   {"reverse: {oauth: true}\n", "not enabled"},
 		"path without slash":  {"reverse: {enabled: true, path: mcp}\n", "reverse.path"},
 		"trailing slash":      {"reverse: {enabled: true, path: /mcp/}\n", "reverse.path"},
 		"dot segment":         {"reverse: {enabled: true, path: /a/../b}\n", "reverse.path"},
