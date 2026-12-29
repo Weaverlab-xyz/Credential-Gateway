@@ -3,6 +3,8 @@ package config
 import (
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestReverseListenerSettingsAreValidated(t *testing.T) {
@@ -112,5 +114,40 @@ func TestReverseOAuthPublicAddressSources(t *testing.T) {
 	}
 	if _, ok := c.Reverse.OAuth.BaseFor("evil.example"); ok {
 		t.Fatal("a host that is not listed must not be advertised")
+	}
+}
+
+func TestJWTClaimValuesParseAndValidate(t *testing.T) {
+	var c Config
+	y := "callers:\n  - name: a\n    jwt:\n      issuer: https://i.example.com\n      audience: gw\n      claims:\n        tid: t-1\n        groups: [g-1, g-2]\n"
+	if err := yaml.Unmarshal([]byte(y), &c); err != nil {
+		t.Fatal(err)
+	}
+	cl := c.Callers[0].JWT.Claims
+	if len(cl["tid"]) != 1 || cl["tid"][0] != "t-1" || len(cl["groups"]) != 2 {
+		t.Fatalf("%v", cl)
+	}
+	out, err := yaml.Marshal(cl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "tid: t-1") || !strings.Contains(string(out), "- g-1") {
+		t.Fatalf("a single value must stay a scalar and a list a list:\n%s", out)
+	}
+	if err := yaml.Unmarshal([]byte("claims:\n  x: {a: b}\n"), &struct {
+		Claims map[string]ClaimValues `yaml:"claims"`
+	}{}); err == nil {
+		t.Fatal("a mapping is not a claim value")
+	}
+	for name, vals := range map[string]ClaimValues{"empty value": {""}, "no values": {}, "too many": make(ClaimValues, 65)} {
+		for i := range vals {
+			if vals[i] == "" && name == "too many" {
+				vals[i] = "v"
+			}
+		}
+		cfg := Config{Callers: []Caller{{Name: "a", JWT: &JWTMatch{Issuer: "https://i.example.com", Audience: "gw", Claims: map[string]ClaimValues{"g": vals}}}}}
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "jwt.claims.g") {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
 }

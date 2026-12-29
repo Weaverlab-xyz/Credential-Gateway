@@ -267,7 +267,7 @@ func (is *issuer) token(t *testing.T, key *rsa.PrivateKey, claims map[string]any
 func TestIdentityTokensFromAnOIDCIssuer(t *testing.T) {
 	is := newIssuer(t)
 	other, _ := rsa.GenerateKey(rand.Reader, 2048)
-	j := &config.JWTMatch{Issuer: is.srv.URL, Audience: "ccgateway", SubjectPrefix: []string{"system:serviceaccount:billing:"}, Claims: map[string]string{"namespace": "billing"}}
+	j := &config.JWTMatch{Issuer: is.srv.URL, Audience: "ccgateway", SubjectPrefix: []string{"system:serviceaccount:billing:"}, Claims: map[string]config.ClaimValues{"namespace": {"billing"}}}
 	m := NewMatcher(cfgOf(t, nil, config.Caller{Name: "billing", JWT: j}), nil)
 	try := func(tok string, kind Kind) bool {
 		h := map[string]string{"Authorization": "Bearer " + tok}
@@ -418,5 +418,43 @@ func TestJWTAlgsNarrowWhatAnIssuerMayUse(t *testing.T) {
 	}
 	if try([]string{"ES256"}) {
 		t.Fatal("an RS256 token must be refused when algs allows only ES256")
+	}
+}
+
+func TestClaimMatchingStringsArraysAndScopes(t *testing.T) {
+	claims := map[string]any{
+		"namespace": "billing",
+		"groups":    []any{"g-admins", "g-mcp", 42, map[string]any{"x": "g-other"}},
+		"scp":       "mcp.access offline_access",
+		"scope":     []any{"a b", "c"},
+		"note":      "two words",
+		"empty":     []any{},
+	}
+	res := &jwtResult{sub: "u", claims: claims}
+	for name, tc := range map[string]struct {
+		claims map[string]config.ClaimValues
+		want   bool
+	}{
+		"string, exact":                     {map[string]config.ClaimValues{"namespace": {"billing"}}, true},
+		"string, different":                 {map[string]config.ClaimValues{"namespace": {"other"}}, false},
+		"string, different case":            {map[string]config.ClaimValues{"namespace": {"Billing"}}, false},
+		"array contains":                    {map[string]config.ClaimValues{"groups": {"g-mcp"}}, true},
+		"array lacks":                       {map[string]config.ClaimValues{"groups": {"g-nobody"}}, false},
+		"any of several":                    {map[string]config.ClaimValues{"groups": {"g-nobody", "g-mcp"}}, true},
+		"none of several":                   {map[string]config.ClaimValues{"groups": {"g-x", "g-y"}}, false},
+		"non-string elements are ignored":   {map[string]config.ClaimValues{"groups": {"g-other"}}, false},
+		"scp string holds the scope":        {map[string]config.ClaimValues{"scp": {"mcp.access"}}, true},
+		"scp string lacks the scope":        {map[string]config.ClaimValues{"scp": {"admin"}}, false},
+		"scope array items are split":       {map[string]config.ClaimValues{"scope": {"b"}}, true},
+		"other strings are not split":       {map[string]config.ClaimValues{"note": {"two"}}, false},
+		"other strings match whole":         {map[string]config.ClaimValues{"note": {"two words"}}, true},
+		"missing claim fails":               {map[string]config.ClaimValues{"nothing": {"x"}}, false},
+		"empty array fails":                 {map[string]config.ClaimValues{"empty": {"x"}}, false},
+		"every claim must match (and)":      {map[string]config.ClaimValues{"namespace": {"billing"}, "groups": {"g-nobody"}}, false},
+		"every claim matching passes (and)": {map[string]config.ClaimValues{"namespace": {"billing"}, "groups": {"g-admins"}, "scp": {"mcp.access"}}, true},
+	} {
+		if got := subjectAndClaimsMatch(&config.JWTMatch{Claims: tc.claims}, res); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
 	}
 }

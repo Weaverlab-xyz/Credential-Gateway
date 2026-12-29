@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
@@ -86,10 +88,44 @@ type JWTMatch struct {
 	Algs []string `yaml:"algs,omitempty"`
 
 	// At least one of these is required, otherwise every token the issuer signs would match.
-	Subject       []string          `yaml:"subject,omitempty"`        // exact sub
-	SubjectPrefix []string          `yaml:"subject_prefix,omitempty"` // sub prefix
-	Claims        map[string]string `yaml:"claims,omitempty"`         // other string claims that must equal
+	Subject       []string `yaml:"subject,omitempty"`        // exact sub
+	SubjectPrefix []string `yaml:"subject_prefix,omitempty"` // sub prefix
+	// Claims are other claims the token must carry: every listed claim must match. A value is one string or a
+	// list (any of). A string claim matches when equal; an array claim (groups, roles) when it contains the
+	// value; the scope claims scope and scp also match one item of a space-separated list.
+	Claims map[string]ClaimValues `yaml:"claims,omitempty"`
 }
+
+// ClaimValues is one wanted claim value or several (any of). In YAML it is a string or a list of strings.
+type ClaimValues []string
+
+// UnmarshalYAML accepts a scalar or a list.
+func (c *ClaimValues) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		*c = ClaimValues{n.Value}
+		return nil
+	case yaml.SequenceNode:
+		var l []string
+		if err := n.Decode(&l); err != nil {
+			return err
+		}
+		*c = l
+		return nil
+	}
+	return fmt.Errorf("a claim value must be a string or a list of strings")
+}
+
+// MarshalYAML writes a single value as a scalar, so a configuration round-trips unchanged.
+func (c ClaimValues) MarshalYAML() (any, error) {
+	if len(c) == 1 {
+		return c[0], nil
+	}
+	return []string(c), nil
+}
+
+// maxClaimValues bounds how many alternatives one claim may list.
+const maxClaimValues = 64
 
 // parseNetOrIP accepts "10.0.0.0/8" or a single address.
 func parseNetOrIP(s string) (*net.IPNet, error) {
@@ -194,6 +230,16 @@ func (j *JWTMatch) validate(caller string) error {
 		ju, err := url.Parse(j.JWKSURL)
 		if err != nil || ju.Host == "" || !httpsOrLoopback(ju) {
 			return fmt.Errorf("caller %q: jwt.jwks_url must be https", caller)
+		}
+	}
+	for k, vals := range j.Claims {
+		if len(vals) == 0 || len(vals) > maxClaimValues {
+			return fmt.Errorf("caller %q: jwt.claims.%s needs between 1 and %d values", caller, k, maxClaimValues)
+		}
+		for _, v := range vals {
+			if v == "" {
+				return fmt.Errorf("caller %q: jwt.claims.%s must not contain an empty value", caller, k)
+			}
 		}
 	}
 	if len(j.Subject) == 0 && len(j.SubjectPrefix) == 0 && len(j.Claims) == 0 {

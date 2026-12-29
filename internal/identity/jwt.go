@@ -67,8 +67,7 @@ func subjectAndClaimsMatch(j *config.JWTMatch, res *jwtResult) bool {
 		}
 	}
 	for k, want := range j.Claims {
-		got, _ := res.claims[k].(string)
-		if got == "" || got != want {
+		if !claimHasAny(res.claims, k, want) {
 			return false
 		}
 	}
