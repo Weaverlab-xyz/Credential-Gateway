@@ -321,7 +321,7 @@ func (c *Config) Validate() error {
 	if c.CCP.CallerRateLimitRPS < 0 || c.CCP.CallerRateLimitBurst < 0 || c.CCP.ActorRateLimitRPS < 0 || c.CCP.ActorRateLimitBurst < 0 {
 		return fmt.Errorf("ccp rate limits (caller_rate_limit_*, actor_rate_limit_*) must not be negative")
 	}
-	if err := c.Reverse.validate(); err != nil {
+	if err := c.Reverse.validate(c.Callers); err != nil {
 		return err
 	}
 	if (c.CCP.ProxyProtocol || c.Proxy.ProxyProtocol || c.Reverse.ProxyProtocol) && len(c.trustedNets) == 0 {

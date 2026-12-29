@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -26,6 +27,44 @@ type reverseRequest struct {
 	publicScheme string
 	publicHost   string
 	touch        func() // called when bytes move, to restart the idle timer
+	hadToken     bool   // the client sent an Authorization header
+}
+
+// wellKnownPRM is where OAuth protected-resource metadata (RFC 9728) is served: the well-known prefix, then the
+// connector's public path.
+const wellKnownPRM = "/.well-known/oauth-protected-resource"
+
+// serveResourceMetadata answers a metadata request for a connector that opted in to OAuth discovery. Anything
+// else, including every other /.well-known path, gets the same refusal as an unknown path.
+func (h *Handler) serveResourceMetadata(w http.ResponseWriter, r *http.Request, refuse func(int, string)) {
+	o := h.Cfg.Reverse.OAuth
+	p := strings.TrimPrefix(r.URL.Path, wellKnownPRM)
+	c, rest := h.Connectors.FindReverse(p, http.MethodGet)
+	if o == nil || c == nil || !c.Reverse.OAuth || rest != "" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+		refuse(http.StatusForbidden, "no resource metadata for this path")
+		return
+	}
+	doc := map[string]any{
+		"resource":                 o.PublicBase() + c.Reverse.Path,
+		"authorization_servers":    o.AuthorizationServers,
+		"bearer_methods_supported": []string{"header"},
+	}
+	if len(o.Scopes) > 0 {
+		doc["scopes_supported"] = o.Scopes
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	_ = json.NewEncoder(w).Encode(doc)
+}
+
+// challenge answers a client that could not be identified on a connector with OAuth discovery: where to sign in.
+func (rv *reverseRequest) challenge(w http.ResponseWriter, base string) {
+	v := `Bearer resource_metadata="` + base + wellKnownPRM + rv.c.Reverse.Path + `"`
+	if rv.hadToken {
+		v += `, error="invalid_token"`
+	}
+	w.Header().Set("WWW-Authenticate", v)
+	deny(w, http.StatusUnauthorized, "sign in to use this destination")
 }
 
 // Why a reverse request ended, carried as the cause of its context.
@@ -73,6 +112,10 @@ func (h *Handler) ServeReverse(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden, "origin not allowed")
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, wellKnownPRM) {
+		h.serveResourceMetadata(w, r, refuse)
+		return
+	}
 	c, rest := h.Connectors.FindReverse(r.URL.Path, r.Method)
 	if c == nil {
 		refuse(http.StatusForbidden, "no connector for this path")
@@ -92,7 +135,7 @@ func (h *Handler) ServeReverse(w http.ResponseWriter, r *http.Request) {
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	rv := &reverseRequest{c: c, publicPath: r.URL.Path, publicScheme: scheme, publicHost: r.Host}
+	rv := &reverseRequest{c: c, hadToken: r.Header.Get("Authorization") != "", publicPath: r.URL.Path, publicScheme: scheme, publicHost: r.Host}
 	r.URL, r.Host, r.RequestURI = u, c.Match.Host, ""
 	h.handle(w, r, rv)
 }
