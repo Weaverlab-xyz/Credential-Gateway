@@ -20,6 +20,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/broker"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/connector"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/provider"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/proxy"
 )
@@ -34,11 +35,20 @@ type oauthRig struct {
 
 func (o *oauthRig) token(t *testing.T, sub string) string {
 	t.Helper()
+	return o.tokenWith(t, sub, nil)
+}
+
+func (o *oauthRig) tokenWith(t *testing.T, sub string, extra map[string]any) string {
+	t.Helper()
 	sg, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: o.key}, (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", "k1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := jwt.Signed(sg).Claims(map[string]any{"iss": o.iss, "aud": "gateway-mcp", "sub": sub, "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix()}).Serialize()
+	claims := map[string]any{"iss": o.iss, "aud": "gateway-mcp", "sub": sub, "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix()}
+	for k, v := range extra {
+		claims[k] = v
+	}
+	s, err := jwt.Signed(sg).Claims(claims).Serialize()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,5 +249,41 @@ func TestOAuthPublicHostsAdvertiseOnlyListedHosts(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 403 {
 		t.Fatalf("metadata for an unlisted host: %d", resp.StatusCode)
+	}
+}
+
+func TestOAuthAGroupClaimDecidesWhoMayUseAConnector(t *testing.T) {
+	o := setupOAuth(t)
+	o.cfg.Callers[0].JWT = &config.JWTMatch{Issuer: o.iss, Audience: "gateway-mcp", Claims: map[string]config.ClaimValues{"groups": {"g-mcp", "g-admins"}, "scp": {"mcp.access"}}}
+	in := map[string]any{"groups": []string{"g-other", "g-mcp"}, "scp": "mcp.access offline_access"}
+	if s, _, _ := o.do(t, "POST", "/signin/x", o.tokenWith(t, "someone", in), nil); s != 200 {
+		t.Fatalf("a member of an allowed group with the scope: %d", s)
+	}
+	<-o.seen
+	for name, extra := range map[string]map[string]any{
+		"not in a group":   {"groups": []string{"g-other"}, "scp": "mcp.access"},
+		"scope is missing": {"groups": []string{"g-mcp"}, "scp": "offline_access"},
+		"no groups claim":  {"scp": "mcp.access"},
+	} {
+		// A token that does not satisfy any caller's rules identifies nobody, so the client is told to sign in again.
+		if s, h, _ := o.do(t, "POST", "/signin/x", o.tokenWith(t, "someone", extra), nil); s != 401 || !strings.Contains(h.Get("WWW-Authenticate"), `error="invalid_token"`) {
+			t.Fatalf("%s: %d %q", name, s, h.Get("WWW-Authenticate"))
+		}
+	}
+}
+
+func TestOAuthCountsChallengesAndMetadata(t *testing.T) {
+	o := setupOAuth(t)
+	chal := func(reason string) int64 {
+		return metrics.Default.Value("ccgateway_oauth_challenges_total", "connector", "open", "reason", reason)
+	}
+	meta := func() int64 { return metrics.Default.Value("ccgateway_oauth_metadata_total", "connector", "open") }
+	n0, i0, m0 := chal("no_token"), chal("invalid_token"), meta()
+	o.do(t, "POST", "/signin/x", "", nil)
+	o.do(t, "POST", "/signin/x", "not-a-valid-token-0123456789", nil)
+	o.do(t, "GET", "/.well-known/oauth-protected-resource/signin", "", nil)
+	o.do(t, "GET", "/.well-known/oauth-protected-resource/quiet", "", nil) // not opted in: not counted
+	if chal("no_token") != n0+1 || chal("invalid_token") != i0+1 || meta() != m0+1 {
+		t.Fatalf("counts: no_token %d, invalid_token %d, metadata %d", chal("no_token")-n0, chal("invalid_token")-i0, meta()-m0)
 	}
 }

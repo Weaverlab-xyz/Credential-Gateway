@@ -422,6 +422,8 @@ func (a *App) RegisterMetrics(r *metrics.Registry) {
 	r.Describe("ccgateway_upstream_responses_total", "Responses from destinations, by connector and status class (2xx, 4xx, 5xx).")
 	r.DescribeHistogram("ccgateway_request_duration_seconds", "Time to serve a request, from arrival to the last byte, by endpoint and connector.")
 	r.DescribeGauge("ccgateway_inflight_requests", "Requests being served right now, by endpoint.")
+	r.Describe("ccgateway_oauth_challenges_total", "OAuth sign-in challenges sent to reverse-proxy clients without a valid token, by connector and reason: no_token, invalid_token.")
+	r.Describe("ccgateway_oauth_metadata_total", "OAuth protected-resource metadata documents served, by connector.")
 	r.DescribeGauge("ccgateway_reverse_streams_active", "Reverse-proxy requests open right now, by connector.")
 	r.Describe("ccgateway_credential_refresh_total", "Forced credential refreshes after a 401 (refresh_on_401), by connector and result: retried, unchanged, error.")
 	r.Describe("ccgateway_reverse_streams_ended_total", "Reverse-proxy requests that ended, by connector and reason: completed, client_gone, idle, max_life, revoked.")
