@@ -10,10 +10,10 @@ Every release is built by the `release` workflow from a version tag and publishe
 
 ## Install a release
 
-The examples use `26.0.0`; substitute the version you want. The chart in a checkout reads `0.1.0` as a placeholder: the release workflow stamps the real version when it packages the chart.
+The examples use `26.2.0`; substitute the version you want. The chart in a checkout reads `0.1.0` as a placeholder: the release workflow stamps the real version when it packages the chart.
 
 ```powershell
-helm install gateway oci://ghcr.io/weaverlab-xyz/charts/credential-gateway --version 26.0.0 -n credential-gateway --create-namespace -f values.yaml
+helm install gateway oci://ghcr.io/weaverlab-xyz/charts/credential-gateway --version 26.2.0 -n credential-gateway --create-namespace -f values.yaml
 ```
 
 The chart pulls the image of the same version. See [kubernetes.md](kubernetes.md) for the values.
@@ -31,7 +31,7 @@ cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json `
 Image and chart:
 
 ```powershell
-cosign verify ghcr.io/weaverlab-xyz/credential-gateway:26.0.0 `
+cosign verify ghcr.io/weaverlab-xyz/credential-gateway:26.2.0 `
   --certificate-identity-regexp "^https://github.com/Weaverlab-xyz/Credential-Gateway/.github/workflows/release.yml@refs/tags/v" `
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```

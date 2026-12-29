@@ -74,6 +74,8 @@ Set `refresh_on_401: true` on the connector (it works on the forward proxy too).
 
 ## On Kubernetes
 
+The reverse proxy, `refresh_on_401` and `stream_idle_timeout` need release 26.2.0 or later.
+
 Turn it on in the chart (a TLS Secret is required, as for the CCP endpoint):
 
 ```yaml
