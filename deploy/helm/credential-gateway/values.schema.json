@@ -110,6 +110,15 @@
                     "publicURL": {
                       "type": "string"
                     },
+                    "publicURLEnv": {
+                      "type": "string"
+                    },
+                    "publicHosts": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
                     "authorizationServers": {
                       "type": "array",
                       "items": {

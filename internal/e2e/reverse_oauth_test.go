@@ -29,6 +29,7 @@ type oauthRig struct {
 	key  *rsa.PrivateKey
 	iss  string
 	seen chan string
+	cfg  *config.Config
 }
 
 func (o *oauthRig) token(t *testing.T, sub string) string {
@@ -91,6 +92,7 @@ func setupOAuth(t *testing.T) *oauthRig {
 	}
 	// The issuer here is plain http, which the configuration refuses to advertise: set it after validation.
 	cfg.Reverse.OAuth = &config.ReverseOAuth{PublicURL: "https://gateway.example.com", AuthorizationServers: []string{idp.URL}, Scopes: []string{"mcp.access"}}
+	o.cfg = cfg
 	br := broker.New()
 	p, err := provider.New("workloadcreds", "wlc", map[string]any{"site_id": "site1", "api_url": safe.URL + "/site", "token": "pat"})
 	if err != nil {
@@ -203,5 +205,39 @@ func TestOAuthResourceMetadata(t *testing.T) {
 		} else if b != first {
 			t.Fatalf("%s: a different body", name)
 		}
+	}
+}
+
+func TestOAuthPublicHostsAdvertiseOnlyListedHosts(t *testing.T) {
+	o := setupOAuth(t)
+	host := strings.TrimPrefix(o.gw.URL, "http://")
+	o.cfg.Reverse.OAuth = &config.ReverseOAuth{PublicHosts: []string{host}, AuthorizationServers: []string{o.iss}}
+	s, h, _ := o.do(t, "POST", "/signin/x", "", nil)
+	if want := `Bearer resource_metadata="https://` + host + `/.well-known/oauth-protected-resource/signin"`; s != 401 || h.Get("WWW-Authenticate") != want {
+		t.Fatalf("a listed host: %d %q", s, h.Get("WWW-Authenticate"))
+	}
+	if s, _, body := o.do(t, "GET", "/.well-known/oauth-protected-resource/signin", "", nil); s != 200 || !strings.Contains(body, `"resource":"https://`+host+`/signin"`) {
+		t.Fatalf("metadata for a listed host: %d %s", s, body)
+	}
+	// A host that is not listed gets the plain refusal: nothing is advertised, and a forged Host cannot steer clients.
+	req, _ := http.NewRequest("POST", o.gw.URL+"/signin/x", nil)
+	req.Host = "evil.example"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 403 || resp.Header.Get("WWW-Authenticate") != "" {
+		t.Fatalf("an unlisted host: %d %v", resp.StatusCode, resp.Header)
+	}
+	req, _ = http.NewRequest("GET", o.gw.URL+"/.well-known/oauth-protected-resource/signin", nil)
+	req.Host = "evil.example"
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("metadata for an unlisted host: %d", resp.StatusCode)
 	}
 }

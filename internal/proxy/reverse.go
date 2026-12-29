@@ -40,12 +40,17 @@ func (h *Handler) serveResourceMetadata(w http.ResponseWriter, r *http.Request, 
 	o := h.Cfg.Reverse.OAuth
 	p := strings.TrimPrefix(r.URL.Path, wellKnownPRM)
 	c, rest := h.Connectors.FindReverse(p, http.MethodGet)
-	if o == nil || c == nil || !c.Reverse.OAuth || rest != "" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+	var base string
+	ok := o != nil
+	if ok {
+		base, ok = o.BaseFor(r.Host)
+	}
+	if !ok || c == nil || !c.Reverse.OAuth || rest != "" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		refuse(http.StatusForbidden, "no resource metadata for this path")
 		return
 	}
 	doc := map[string]any{
-		"resource":                 o.PublicBase() + c.Reverse.Path,
+		"resource":                 base + c.Reverse.Path,
 		"authorization_servers":    o.AuthorizationServers,
 		"bearer_methods_supported": []string{"header"},
 	}

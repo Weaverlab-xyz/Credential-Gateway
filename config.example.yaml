@@ -44,7 +44,7 @@ proxy:                             # injecting forward proxy (omit listen to dis
 #   tls_cert: ./certs/server.crt
 #   tls_key: ./certs/server.key
 #   oauth:                         # optional: let MCP clients sign in with OIDC (docs/mcp-oidc.md)
-#     public_url: https://gateway.example.com:8443
+#     public_url: https://gateway.example.com:8443   # or public_url_env: NAME, or public_hosts: [host, ...]
 #     authorization_servers: ["https://login.example.com/tenant/v2.0"]   # must be a caller's jwt issuer
 
 # One entry per safe instance. Add as many as you like, of any mix of types.

@@ -70,3 +70,47 @@ func TestReverseOAuthIsValidated(t *testing.T) {
 		t.Fatalf("oauth without a listener: %v", err)
 	}
 }
+
+func TestReverseOAuthPublicAddressSources(t *testing.T) {
+	const iss = "https://login.example.com/tenant/v2.0"
+	callers := []Caller{{Name: "agent", JWT: &JWTMatch{Issuer: iss, Audience: "gw", Subject: []string{"a"}}}}
+	build := func(o ReverseOAuth) (Config, error) {
+		o.AuthorizationServers = []string{iss}
+		c := Config{Callers: callers, Reverse: ReverseConfig{Listen: ":8443", Insecure: true, OAuth: &o}}
+		return c, c.Validate()
+	}
+	t.Setenv("GW_PUBLIC_URL", "https://gw.example.com:8443/")
+	t.Setenv("GW_BAD_URL", "http://gw.example.com")
+	for name, tc := range map[string]struct {
+		o    ReverseOAuth
+		want string
+	}{
+		"none":             {ReverseOAuth{}, "exactly one"},
+		"two sources":      {ReverseOAuth{PublicURL: "https://a.example.com", PublicHosts: []string{"b.example.com"}}, "exactly one"},
+		"env not set":      {ReverseOAuth{PublicURLEnv: "GW_NOT_SET_ANYWHERE"}, "is not set"},
+		"env not https":    {ReverseOAuth{PublicURLEnv: "GW_BAD_URL"}, "https"},
+		"host with a path": {ReverseOAuth{PublicHosts: []string{"gw.example.com/mcp"}}, "must be a host name"},
+		"host with scheme": {ReverseOAuth{PublicHosts: []string{"https://gw.example.com"}}, "must be a host name"},
+	} {
+		if _, err := build(tc.o); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: %v should mention %q", name, err, tc.want)
+		}
+	}
+	c, err := build(ReverseOAuth{PublicURLEnv: "GW_PUBLIC_URL"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := c.Reverse.OAuth.BaseFor("anything"); !ok || b != "https://gw.example.com:8443" {
+		t.Fatalf("env: %q %v", b, ok)
+	}
+	c, err = build(ReverseOAuth{PublicHosts: []string{"gw.example.com", "gw.example.com:8443"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := c.Reverse.OAuth.BaseFor("GW.example.com:8443"); !ok || b != "https://gw.example.com:8443" {
+		t.Fatalf("hosts: %q %v", b, ok)
+	}
+	if _, ok := c.Reverse.OAuth.BaseFor("evil.example"); ok {
+		t.Fatal("a host that is not listed must not be advertised")
+	}
+}
