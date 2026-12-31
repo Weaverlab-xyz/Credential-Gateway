@@ -1,12 +1,12 @@
 # Design: a device agent for MCP clients
 
-**Status: proposed, for review. Nothing described under "To build" exists yet.**
+**Status: prototype.** The gateway side works. `cmd/ccgateway-agent` is a prototype, tested against simulated services only and not part of a release. To try it on Windows with Claude and Entra ID, see [the trial guide](device-agent-windows-trial.md).
 
 ## Goal
 
 When a chatbot on someone's computer makes an MCP call, the gateway should serve it only if **both** are proven:
 
-- **the person**, by the OIDC access token the MCP client already gets ([mcp-oidc.md](../mcp-oidc.md)), and
+- **the person**, by an OIDC access token, and
 - **the device**, by an X.509-SVID that SPIRE issued to that computer ([spiffe.md](../spiffe.md)).
 
 A stolen user token is then useless on another computer, and an enrolled computer is useless without a signed-in user.
@@ -15,19 +15,20 @@ A stolen user token is then useless on another computer, and an enrolled compute
 
 ```
  the user's computer
- ┌──────────────────────────────────────────────────────┐
- │ chatbot ──http://127.0.0.1:7443/pathfinder──► agent   │      mutual TLS (device SVID)
- │           Authorization: Bearer <user's OIDC token>   ├──────────────────────────────────► gateway ──► MCP server
- │                               SPIRE agent ──SVID──►┘  │      Authorization: <user's token>         <Safe's token>
- └──────────────────────────────────────────────────────┘
+ +-------------------------------------------------+
+ | chatbot --stdio--> device agent                 |  mutual TLS (device SVID)
+ |                     |  ^      ^                 |  Authorization: <user's token>
+ |          signs in   |  |      +-- SVID -- SPIRE |-------------------> gateway --> MCP server
+ |          (browser)  v  |                  agent |                       (Safe's token)
+ +------------------ OIDC provider ----------------+
 ```
 
-1. The chatbot's MCP server URL points at the device agent on loopback.
-2. The device agent gets the device's SVID from the local SPIRE agent and keeps it in memory.
-3. It relays the call to the gateway's reverse listener over mutual TLS and leaves the user's `Authorization` header alone. It never stores or logs that token.
-4. The gateway checks the certificate and the token, then swaps in the MCP server's token from the Safe, as it does now.
+1. The chatbot starts the device agent as a **local MCP server** and talks to it over stdio. There is no listening port for other programs or web pages to use.
+2. The device agent gets the device's SVID from the local SPIRE agent and signs the user in with their browser (authorization code with PKCE). The SVID's key and the tokens are kept in memory only.
+3. It relays each MCP message to the gateway's reverse listener over mutual TLS.
+4. The gateway checks both, then swaps in the MCP server's token from the Safe.
 
-The device agent decides nothing. A tampered one can only fail to prove the device.
+The device agent decides nothing. A tampered one can only fail to prove the device or the user.
 
 The gateway side is one caller with both rules. Every identifier on a caller must match:
 
@@ -43,44 +44,31 @@ callers:
 
 List **only** this caller on the connector. A second caller with just a `jwt` rule would let the same user in without the device.
 
-## What works today
+## Why the device agent signs in, and why stdio
 
-`TestADeviceSVIDAndAPersonsTokenAreBothRequired` shows that the person alone, the device alone, another person, a non-device SVID and a certificate from another authority are all refused, and that access ends when the first of the two credentials expires.
+The first idea was a loopback web address that passed on the token the chatbot had obtained. It does not work with Claude and Entra ID:
 
-## To build
+- MCP clients must send the server's address as the OAuth `resource`. Entra ID requires that to agree with the requested scope, and answers `AADSTS9010010` when it does not. Claude Code users report this against Entra-protected servers ([#52871](https://github.com/anthropics/claude-code/issues/52871), [#76096](https://github.com/anthropics/claude-code/issues/76096)). The device agent asks for the scope and sends no `resource`.
+- Once the device agent holds the user's sign-in, an open port would lend it to every program on the computer. Stdio has no port.
 
-**Gateway**
+## Built
 
-1. **Audit both.** The actor's `subject` becomes the user, and the SPIFFE ID is lost. Add `device` to the actor.
-2. **Answer a missing device correctly.** A signed-in user without a valid device currently gets `401 invalid_token`, which sends the client to sign in again, possibly in a loop. Return `403` when the token is good and only the device proof is missing, and record that reason in the audit log.
+- Gateway: a caller needs both proofs, and access ends when the first of them expires.
+- Gateway: the audit actor has the user in `subject` and the device in `spiffe_id`.
+- Gateway: a user with a good token on an unproven device gets `403`, not a `401` that would send them to sign in again. The audit log says why.
+- Device agent: stdio to streamable HTTP, sign-in and refresh, SVID renewal without dropping calls, the gateway verified by CA or SPIFFE ID, and a `-check` option.
 
-**Device agent** (`cmd/ccgateway-agent`, a separate small binary, so no gateway server code is installed on laptops)
+## Not built
 
-3. A loopback-only listener that relays requests and streams to one configured gateway. It is not a general proxy.
-4. The SVID from the Workload API, using the `workload_api` support from Phase 2. With no SVID it refuses calls with a clear local error.
-5. The gateway's identity checked by SPIFFE ID, or by an ordinary CA.
-6. OAuth discovery rewritten for the local URL. The gateway advertises its public address as `resource`, but the client was given a loopback address, and the two are expected to agree.
-7. `Host` and `Origin` checks, so that a web page cannot reach the listener by DNS rebinding.
-8. A `check` command, service installation for each platform, release builds and docs.
+1. **A way through an ingress that ends TLS.** The VM Dashboard hosts the gateway behind one, so the device's certificate never arrives. The plan is an opt-in second header with a short-lived JWT-SVID. It can be replayed until it expires, which mutual TLS does not allow.
+2. **Remembering the sign-in.** Each start of the device agent signs in again. On Windows the refresh token could be kept with DPAPI.
+3. Installer, signed release builds, user documentation.
 
 ## Limits
 
-- **Only clients that call MCP servers from the computer are covered.** Some hosted chatbots call remote MCP servers from the vendor's cloud. Those calls never touch the user's computer, so no local agent can vouch for them.
+- **Only MCP servers that run on the computer are covered.** Claude's custom connectors are called from Anthropic's cloud, [in Claude Desktop too](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), so they never pass through the device. Use the local MCP server configuration of Claude Desktop or Claude Code.
 - **It proves enrolment, not health.** An SVID says "this is a computer we enrolled". It says nothing about patching, disk encryption or malware. Posture would have to control whether the SVID is issued or renewed.
-- **Any program on the computer can use the loopback port.** It would still need the user's token. Malware running as the user can get both.
+- **Malware running as the user can get both proofs.**
 - **Device and user are not paired.** Any permitted user on any enrolled device is accepted.
 - **Revocation takes time.** Removing a device's SPIRE entry stops renewal; an SVID already issued lasts until it expires (an hour by default).
-- **How strong the proof is depends on enrolment.** SPIRE's built-in node attestors include `tpm_devid` (key held in the TPM, needs a DevID certificate), `x509pop` (an existing device certificate, for example from MDM) and `join_token` (fine for a lab, weak for a fleet).
-
-## Decisions needed
-
-1. **Does TLS reach the gateway?** Mutual TLS needs a direct connection or TCP passthrough. Behind an ingress that ends TLS, which is how the VM Dashboard hosts it, the certificate never arrives. The alternative is a short-lived JWT-SVID in a second header, which works through any ingress but can be replayed until it expires. *Recommendation: mutual TLS first; add the header as an explicit opt-in if you need the hosted setup.*
-2. **Which platform first?** *Recommendation: whichever one your demo laptop runs. SPIRE's device attestation on Windows needs checking before we commit to it.*
-3. **How are devices enrolled?** *Recommendation: `join_token` for the lab, `x509pop` with MDM certificates for real use.*
-
-## To prove early
-
-- That a real MCP client accepts a plain `http://127.0.0.1` server that uses OAuth. The MCP specification does not address this.
-- That the identity provider accepts the `resource` value the client sends, which would be the loopback URL. The specification requires clients to send one. If the provider refuses it, the device agent will have to do the sign-in itself.
-
-These two can change the design, so the first step is a throwaway relay tested with your chatbot and identity provider, before any packaging.
+- **How strong the proof is depends on enrolment.** SPIRE's `join_token` is fine for a lab and weak for a fleet. `x509pop` uses an existing device certificate, but reads its key from a file, not from the Windows certificate store. `tpm_devid` keeps the key in the TPM and needs a DevID certificate; its source has Windows support, which we have not tried.
