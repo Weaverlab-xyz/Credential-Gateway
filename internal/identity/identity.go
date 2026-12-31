@@ -85,7 +85,8 @@ type Actor struct {
 	Via     []string          `json:"via,omitempty"`     // what was checked: cidr, cert, token, jwt, app_id
 	Claims  map[string]string `json:"claims,omitempty"`  // only the claims the caller lists in audit_claims
 
-	// Expires is when the credential this identity rests on stops being valid (a token's exp). Zero when it has no end.
+	// Expires is when the first of the credentials this identity rests on stops being valid (a token's exp, an
+	// SVID's end). Zero when it has no end.
 	Expires time.Time `json:"-"`
 }
 
@@ -263,7 +264,10 @@ func (m *Matcher) matches(c *config.Caller, p *presented, appID string) (Actor, 
 		}
 		a.Via = append(a.Via, "jwt")
 		a.Subject, a.Issuer = res.sub, c.JWT.Issuer
-		a.Expires = res.exp
+		// With a SPIFFE identity as well (a device and a person), the identification ends when the first of them does.
+		if a.Expires.IsZero() || (!res.exp.IsZero() && res.exp.Before(a.Expires)) {
+			a.Expires = res.exp
+		}
 		for _, k := range c.AuditClaims {
 			if v, ok := res.claims[k].(string); ok && v != "" {
 				if a.Claims == nil {

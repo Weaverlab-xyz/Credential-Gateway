@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"crypto/x509"
 	"path/filepath"
 	"testing"
 	"time"
@@ -86,5 +87,60 @@ func TestACertificateFromAnotherAuthorityDoesNotMatchSpiffeRules(t *testing.T) {
 	r.TLS = tlsState(ok, true)
 	if got := m.Identify(r, "", CCP); len(got) != 2 {
 		t.Fatalf("the real one should match both rules: %+v", got)
+	}
+}
+
+// A device (X.509-SVID over mutual TLS) and a person (OIDC bearer token) on one caller: both must be proven, and
+// the identification ends when the first of the two does.
+func TestADeviceSVIDAndAPersonsTokenAreBothRequired(t *testing.T) {
+	d := spiffetest.NewDomain(t, "example.org")
+	is := newIssuer(t)
+	m := NewMatcher(spiffeCfg(t, d, config.Caller{
+		Name:   "staff-on-managed-device",
+		Spiffe: &config.SpiffeMatch{IDPrefix: []string{"spiffe://example.org/device/"}},
+		JWT:    &config.JWTMatch{Issuer: is.srv.URL, Audience: "gw", Subject: []string{"alice"}},
+	}), nil)
+	person := func(sub string, life time.Duration) string {
+		return is.token(t, is.key, map[string]any{"sub": sub, "aud": "gw", "exp": time.Now().Add(life).Unix()})
+	}
+	ask := func(cert *x509.Certificate, tok string) []Result {
+		h := map[string]string{}
+		if tok != "" {
+			h["Authorization"] = "Bearer " + tok
+		}
+		r := req("1.1.1.1:1", h)
+		if cert != nil {
+			r.TLS = tlsState(cert, true)
+		}
+		return m.Identify(r, "", CCP)
+	}
+	laptop, _ := d.SVID(t, "/device/laptop-1")
+	server, _ := d.SVID(t, "/server/db-1")
+	rogue, _ := spiffetest.NewDomain(t, "example.org").SVID(t, "/device/laptop-1")
+
+	for name, got := range map[string][]Result{
+		"the person alone":            ask(nil, person("alice", time.Hour)),
+		"the device alone":            ask(laptop, ""),
+		"another person":              ask(laptop, person("mallory", time.Hour)),
+		"an SVID that is no device":   ask(server, person("alice", time.Hour)),
+		"a device from another CA":    ask(rogue, person("alice", time.Hour)),
+		"a device SVID as the bearer": ask(nil, d.JWT(t, "/device/laptop-1", []string{"gw"}, time.Hour)),
+	} {
+		if len(got) != 0 {
+			t.Errorf("%s was enough: %+v", name, got)
+		}
+	}
+	for name, life := range map[string]time.Duration{"token ends first": time.Minute, "SVID ends first": 240 * time.Hour} {
+		got := ask(laptop, person("alice", life))
+		if len(got) != 1 {
+			t.Fatalf("%s: both proofs should match: %+v", name, got)
+		}
+		want := time.Now().Add(life)
+		if laptop.NotAfter.Before(want) {
+			want = laptop.NotAfter
+		}
+		if diff := got[0].Until.Sub(want).Abs(); diff > 5*time.Second {
+			t.Errorf("%s: good until %s, want %s", name, got[0].Until, want)
+		}
 	}
 }
