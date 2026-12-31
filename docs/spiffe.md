@@ -49,6 +49,7 @@ The first half of this page is the *caller* side with bundles fetched from a bun
 | JWT-SVID | Signature against the trust domain's JWT keys in the bundle, expiry, audience, and that the subject is a SPIFFE ID in a trust domain you listed. The signing algorithm comes from the SPIFFE JWT-SVID specification as implemented by go-spiffe. |
 | X.509-SVID | The chain against **its own trust domain's** bundle (not just any bundle), a leaf that is not a CA, one SPIFFE ID in the URI SAN, and validity. A certificate from one trust domain cannot claim an ID in another. |
 | Existing `cert_uri` rules | A certificate whose SPIFFE ID is in a trust domain you listed must verify against that domain's bundle, or it matches nothing, so a look-alike from the shared handshake pool cannot match an old rule. |
+| With a `jwt` rule too | Both must match: the SVID proves the device or workload, the token the person. Access ends when the first of them expires. The audit actor's `subject` is then the person and `spiffe_id` the device. See [the device agent design](design/device-agent.md). |
 | Lifetime | The SVID's expiry ends an open reverse-proxy stream, like any other expiring caller. |
 | Audit | The actor is the SPIFFE ID, with `via` set to `spiffe-x509` or `spiffe-jwt`. |
 

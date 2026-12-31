@@ -54,6 +54,8 @@ func setupReverseWith(t *testing.T, extraCfg, post func(*config.Config)) *revers
 				_, _ = io.WriteString(w, "data: two\n\n")
 			case <-r.Context().Done():
 			}
+		case "/mcp/rpc":
+			mcpServer(w, r)
 		case "/mcp/auth":
 			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="https://upstream.example/.well-known/oauth-protected-resource"`)
 			w.WriteHeader(http.StatusUnauthorized)
