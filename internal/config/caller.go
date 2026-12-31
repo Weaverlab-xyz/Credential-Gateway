@@ -40,6 +40,10 @@ type Caller struct {
 	// a cloud VM or container identity token, a CI job token, a SPIFFE JWT-SVID.
 	JWT *JWTMatch `yaml:"jwt,omitempty"`
 
+	// Spiffe matches a workload by SPIFFE ID, from an X.509-SVID (client certificate) or a JWT-SVID (bearer
+	// token) verified against a trust domain listed in the spiffe section.
+	Spiffe *SpiffeMatch `yaml:"spiffe,omitempty"`
+
 	// AuditClaims names verified identity-token claims to record in the audit log with each request
 	// (for example azp, an agent id, a run id). Only claims listed here are logged.
 	AuditClaims []string `yaml:"audit_claims,omitempty"`
@@ -144,7 +148,7 @@ func parseNetOrIP(s string) (*net.IPNet, error) {
 }
 
 func (c *Caller) validate() error {
-	hasCert := c.CertCN != "" || len(c.CertDNS) > 0 || len(c.CertURI) > 0 || len(c.CertURIPrefix) > 0
+	hasCert := c.CertCN != "" || len(c.CertDNS) > 0 || len(c.CertURI) > 0 || len(c.CertURIPrefix) > 0 || c.Spiffe != nil
 	if !hasCert && c.AppID == "" && len(c.CIDRs) == 0 && c.TokenEnv == "" && c.TokenFile == "" && c.JWT == nil {
 		return fmt.Errorf("caller %q needs at least one identifier: cidrs, cert_cn / cert_dns / cert_uri / cert_uri_prefix, token_env / token_file, jwt, or app_id", c.Name)
 	}

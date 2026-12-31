@@ -13,10 +13,12 @@ import (
 
 type Config struct {
 	// TLS sets the key-exchange policy for every listener and outbound connection (restart to change).
-	TLS       TLSConfig     `yaml:"tls,omitempty"`
-	CCP       CCPConfig     `yaml:"ccp"`
-	Proxy     ProxyConfig   `yaml:"proxy"`
-	Reverse   ReverseConfig `yaml:"reverse"`
+	TLS     TLSConfig     `yaml:"tls,omitempty"`
+	CCP     CCPConfig     `yaml:"ccp"`
+	Proxy   ProxyConfig   `yaml:"proxy"`
+	Reverse ReverseConfig `yaml:"reverse"`
+	// Spiffe lets callers be matched by SPIFFE ID (see SpiffeMatch).
+	Spiffe    *SpiffeConfig `yaml:"spiffe,omitempty"`
 	Admin     AdminConfig   `yaml:"admin"`
 	AuditFile string        `yaml:"audit_file"`
 	// AuditSinks forward each audit entry to a log collector (syslog or a webhook) as it is written.
@@ -261,6 +263,9 @@ func (c *Config) Validate() error {
 		names[p.Name] = true
 	}
 	callers := map[string]bool{}
+	if err := c.Spiffe.validate(); err != nil {
+		return err
+	}
 	for i := range c.Callers {
 		cl := &c.Callers[i]
 		if cl.Name == "" {
@@ -268,6 +273,11 @@ func (c *Config) Validate() error {
 		}
 		if err := cl.validate(); err != nil {
 			return err
+		}
+		if cl.Spiffe != nil {
+			if err := c.Spiffe.validateMatch(cl.Name, cl.Spiffe); err != nil {
+				return err
+			}
 		}
 		for _, s := range cl.CIDRs {
 			_, n, err := net.ParseCIDR(s)

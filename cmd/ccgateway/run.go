@@ -20,6 +20,7 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/auditsink"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/spiffe"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/tlsutil"
 )
 
@@ -173,14 +174,8 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 			cert, key = "", ""
 		} else {
 			tc = tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12})
-			if cfg.CCP.ClientCA != "" {
-				pem, err := os.ReadFile(cfg.CCP.ClientCA)
-				if err != nil {
-					return nil, err
-				}
-				pool := x509.NewCertPool()
-				pool.AppendCertsFromPEM(pem)
-				tc.ClientCAs, tc.ClientAuth = pool, tls.VerifyClientCertIfGiven
+			if err := clientCerts(tc, cfg.CCP.ClientCA, cfg.Spiffe.Configured()); err != nil {
+				return nil, err
 			}
 		}
 		if err := add("CCP endpoint", cfg.CCP.Listen, a.CCPHandler(), tc, cert, key, cfg.CCP.ProxyProtocol); err != nil {
@@ -195,15 +190,9 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 			cert, key = "", ""
 		} else {
 			tc = tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12})
-			if rc.ClientCA != "" {
-				pem, err := os.ReadFile(rc.ClientCA)
-				if err != nil {
-					closeAll()
-					return nil, err
-				}
-				pool := x509.NewCertPool()
-				pool.AppendCertsFromPEM(pem)
-				tc.ClientCAs, tc.ClientAuth = pool, tls.VerifyClientCertIfGiven
+			if err := clientCerts(tc, rc.ClientCA, cfg.Spiffe.Configured()); err != nil {
+				closeAll()
+				return nil, err
 			}
 		}
 		if err := add("reverse proxy", rc.Listen, a.ReverseHandler(), tc, cert, key, rc.ProxyProtocol); err != nil {
@@ -262,4 +251,39 @@ func recordRequest(e audit.Event) {
 	case "ccp":
 		metrics.Default.Inc("ccgateway_requests_total", "kind", "ccp", "outcome", e.Outcome, "caller", e.Caller)
 	}
+}
+
+// clientCerts lets a TLS listener accept (but not require) client certificates: those chaining to client_ca
+// and, when the spiffe section is configured, those chaining to the current bundle of a trusted SPIFFE trust
+// domain. The bundles are read at each handshake, so a rotation needs no restart. This is the coarse gate; the
+// identity layer then checks a certificate against the bundle of its own trust domain.
+func clientCerts(tc *tls.Config, clientCA string, withSpiffe bool) error {
+	var pem []byte
+	if clientCA != "" {
+		var err error
+		if pem, err = os.ReadFile(clientCA); err != nil {
+			return err
+		}
+	}
+	if !withSpiffe {
+		if pem != nil {
+			pool := x509.NewCertPool()
+			pool.AppendCertsFromPEM(pem)
+			tc.ClientCAs, tc.ClientAuth = pool, tls.VerifyClientCertIfGiven
+		}
+		return nil
+	}
+	tc.ClientAuth = tls.VerifyClientCertIfGiven
+	base := tc.Clone()
+	tc.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		c := base.Clone()
+		if a := spiffe.Current(); a != nil {
+			c.ClientCAs = a.ClientCAs(pem)
+		} else if pem != nil {
+			c.ClientCAs = x509.NewCertPool()
+			c.ClientCAs.AppendCertsFromPEM(pem)
+		}
+		return c, nil
+	}
+	return nil
 }

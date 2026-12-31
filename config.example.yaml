@@ -77,6 +77,16 @@ providers:
 # Callers. EVERY identifier set on a caller must match.
 # app_id is only a label and is available on the CCP endpoint only (the proxy has
 # no AppID), so combine it with cidrs/cert_cn, and use separate callers for the proxy.
+# SPIFFE: callers matched by SPIFFE ID (X.509-SVID over mutual TLS, or JWT-SVID as the bearer token), with
+# the trust domain's bundle followed for rotation. See docs/spiffe.md.
+#spiffe:
+#  jwt_audience: ccgateway
+#  trust_domains:
+#    - name: example.org
+#      bundle_endpoint: https://spire.example.org:8443
+#callers:
+#  - name: planner
+#    spiffe: {id: [spiffe://example.org/agent/planner]}
 callers:
   - name: billing-app
     app_id: billing

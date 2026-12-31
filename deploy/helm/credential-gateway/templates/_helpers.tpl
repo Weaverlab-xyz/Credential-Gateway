@@ -184,6 +184,7 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- $_ := set $c "admin" $admin -}}
 {{- end -}}
 {{- with $v.safes -}}{{- $_ := set $c "providers" . -}}{{- end -}}
+{{- with $v.spiffe -}}{{- $_ := set $c "spiffe" . -}}{{- end -}}
 {{- with $v.callers -}}{{- $_ := set $c "callers" . -}}{{- end -}}
 {{- with $v.ccpAccounts -}}{{- $_ := set $c "ccp_accounts" . -}}{{- end -}}
 {{- toYaml $c -}}
@@ -194,5 +195,5 @@ Changes that cannot be reloaded live (listeners, TLS, logging, mounts) must rest
 rest (Safes, connectors, callers, accounts, fleet size, watch interval) reload from the ConfigMap.
 */}}
 {{- define "cg.restartChecksum" -}}
-{{- toYaml (dict "gateway" (omit .Values.gateway "watchConfig" "fleetSize") "wi" .Values.workloadIdentity "sm" .Values.secretMounts "env" .Values.extraEnv "ev" .Values.extraVolumes "evm" .Values.extraVolumeMounts "image" (include "cg.image" .)) | sha256sum -}}
+{{- toYaml (dict "gateway" (omit .Values.gateway "watchConfig" "fleetSize") "wi" .Values.workloadIdentity "sp" (not (empty .Values.spiffe)) "sm" .Values.secretMounts "env" .Values.extraEnv "ev" .Values.extraVolumes "evm" .Values.extraVolumeMounts "image" (include "cg.image" .)) | sha256sum -}}
 {{- end -}}

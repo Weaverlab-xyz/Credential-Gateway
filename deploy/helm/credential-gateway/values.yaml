@@ -96,6 +96,17 @@ safes: []
 #    token_file: /var/run/secrets/workload-identity/token
 #    cache_ttl: 5m
 #    rate_limit_rps: 20
+# SPIFFE: trust domains whose SVIDs may identify callers (see docs/spiffe.md). Bundle files and CA files
+# must be mounted (extraVolumes / extraVolumeMounts); the gateway reads paths, it stores nothing.
+spiffe: {}
+#  jwt_audience: ccgateway
+#  trust_domains:
+#    - name: example.org
+#      bundle_endpoint: https://spire.example.org:8443
+#      ca_file: /etc/spire/ca.pem          # only for an endpoint behind a private CA
+#callers:
+#  - name: planner
+#    spiffe: {id: ["spiffe://example.org/agent/planner"]}
 callers: []
 #  - name: ci
 #    cidrs: ["10.0.0.0/8"]

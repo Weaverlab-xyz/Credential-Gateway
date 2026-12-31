@@ -181,6 +181,23 @@
         }
       }
     },
+    "spiffe": {
+      "type": "object",
+      "properties": {
+        "jwt_audience": {
+          "type": "string"
+        },
+        "trust_domains": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ]
+          }
+        }
+      }
+    },
     "callers": {
       "type": "array",
       "items": {

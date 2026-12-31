@@ -55,7 +55,18 @@ secretMounts:
     secretName: ps-credentials
     mountPath: /var/run/secrets/ps
 
+spiffe:
+  jwt_audience: ccgateway
+  trust_domains:
+    - name: example.org
+      bundle_endpoint: https://spire.example.org:8443
+      max_stale: 12h
+    - name: partner.example
+      bundle_file: /var/run/spire/partner-bundle.json
+
 callers:
+  - name: spiffe-agents
+    spiffe: {id_prefix: ["spiffe://example.org/agent/"]}
   - name: apps
     cidrs: ["10.0.0.0/8"]
   - name: pipelines

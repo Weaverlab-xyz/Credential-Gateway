@@ -40,6 +40,10 @@ callers:
     cidrs: ["10.0.0.0/8"]
 ```
 
+### SPIFFE identity (SVIDs, with bundle rotation)
+
+If your workloads get SVIDs from SPIRE, a `spiffe` caller rule matches an X.509-SVID over mutual TLS or a JWT-SVID as the bearer token, and the gateway follows the trust domain's bundle so key rotation needs no change. See [spiffe.md](spiffe.md).
+
 ## Shared token
 
 ```powershell
