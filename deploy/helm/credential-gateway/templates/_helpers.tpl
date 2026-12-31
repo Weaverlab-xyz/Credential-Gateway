@@ -89,6 +89,24 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- fail (printf "spiffe.workloadApi.socket must be a file under spiffe.workloadApi.mount.path (%s), where the agent's socket directory is mounted" (default "/spiffe-workload-api" $m.path)) -}}
 {{- end -}}
 {{- end -}}
+{{- if .Values.spiffeHelper.enabled -}}
+{{- $h := .Values.spiffeHelper -}}
+{{- if not (hasPrefix "unix://" $socket) -}}
+{{- fail "spiffeHelper needs a unix spiffe.workloadApi.socket (for example unix:///spiffe-workload-api/spire-agent.sock): the sidecar reads the agent's socket" -}}
+{{- end -}}
+{{- if not (include "cg.spiffeMount" .) -}}
+{{- fail "spiffeHelper needs the agent's socket mounted: set spiffe.workloadApi.mount.type to csi or hostPath" -}}
+{{- end -}}
+{{- if not $h.audience -}}
+{{- fail "spiffeHelper.audience is required (your Workload Credentials site ID)" -}}
+{{- end -}}
+{{- if or (not $h.image.repository) (not $h.image.tag) -}}
+{{- fail "spiffeHelper.image.repository and spiffeHelper.image.tag are required: the chart has no default image, so choose and verify one" -}}
+{{- end -}}
+{{- if and .Values.workloadIdentity.enabled (eq (trimSuffix "/" $h.mountPath) (trimSuffix "/" .Values.workloadIdentity.mountPath)) -}}
+{{- fail "spiffeHelper.mountPath and workloadIdentity.mountPath must differ" -}}
+{{- end -}}
+{{- end -}}
 {{- $o := .Values.gateway.listeners.reverse.oauth -}}
 {{- if and .Values.gateway.listeners.reverse.enabled $o.authorizationServers (ne (len (compact (list $o.publicURL $o.publicURLEnv (join "" $o.publicHosts)))) 1) -}}
 {{- fail "gateway.listeners.reverse.oauth needs exactly one of publicURL, publicURLEnv or publicHosts when authorizationServers is set" -}}
@@ -232,5 +250,18 @@ Changes that cannot be reloaded live (listeners, TLS, logging, mounts) must rest
 rest (Safes, connectors, callers, accounts, fleet size, watch interval) reload from the ConfigMap.
 */}}
 {{- define "cg.restartChecksum" -}}
-{{- toYaml (dict "gateway" (omit .Values.gateway "watchConfig" "fleetSize") "wi" .Values.workloadIdentity "sp" (not (empty (omit .Values.spiffe "workloadApi"))) "sm" .Values.secretMounts "env" .Values.extraEnv "ev" .Values.extraVolumes "evm" .Values.extraVolumeMounts "image" (include "cg.image" .)) | sha256sum -}}
+{{- toYaml (dict "gateway" (omit .Values.gateway "watchConfig" "fleetSize") "wi" .Values.workloadIdentity "sh" (omit .Values.spiffeHelper "resources") "sp" (not (empty (omit .Values.spiffe "workloadApi"))) "sm" .Values.secretMounts "env" .Values.extraEnv "ev" .Values.extraVolumes "evm" .Values.extraVolumeMounts "image" (include "cg.image" .)) | sha256sum -}}
+{{- end -}}
+
+{{/* spiffe-helper's configuration: one JWT-SVID, written to the shared volume. */}}
+{{- define "cg.spiffeHelperConfig" -}}
+agent_address = {{ trimPrefix "unix://" (include "cg.spiffeSocket" .) | quote }}
+cert_dir = "/spiffe-jwt"
+daemon_mode = true
+jwt_svids = [
+  {
+    jwt_audience = {{ .Values.spiffeHelper.audience | quote }}
+    jwt_svid_file_name = {{ .Values.spiffeHelper.fileName | quote }}
+  }
+]
 {{- end -}}

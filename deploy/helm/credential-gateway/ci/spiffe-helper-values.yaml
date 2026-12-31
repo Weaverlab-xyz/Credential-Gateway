@@ -1,0 +1,31 @@
+# The gateway signs in to Workload Credentials with a SPIRE JWT-SVID written by a spiffe-helper sidecar,
+# instead of a projected service-account token. Self-contained (CI renders each file here on its own).
+# The image is a placeholder: the chart has no default, choose and verify your own.
+gateway:
+  tls:
+    existingSecret: gateway-tls
+spiffe:
+  workloadApi:
+    socket: unix:///spiffe-workload-api/spire-agent.sock
+spiffeHelper:
+  enabled: true
+  image:
+    repository: registry.example.com/spiffe/spiffe-helper
+    tag: "0.0.0-example"
+  audience: 00000000-0000-0000-0000-000000000000
+safes:
+  - name: wlc
+    type: workloadcreds
+    site_id: 00000000-0000-0000-0000-000000000000
+    token_file: /var/run/secrets/spiffe-jwt/token
+    cache_ttl: 5m
+callers:
+  - name: apps
+    cidrs: ["10.0.0.0/8"]
+connectors:
+  github:
+    match: {host: api.github.com}
+    provider: wlc
+    ref: {path: prod/github/token}
+    inject: {type: bearer}
+    callers: [apps]

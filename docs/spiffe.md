@@ -5,7 +5,7 @@ A workload that gets its identity from [SPIRE](https://spiffe.io) (or any SPIFFE
 - **X.509-SVID** over mutual TLS, on the CCP listener and the reverse-proxy listener.
 - **JWT-SVID** sent as `Authorization: Bearer <jwt>`, on every listener that reads a bearer token (CCP, reverse proxy, injecting proxy).
 
-The first half of this page is the *caller* side with bundles fetched from a bundle endpoint or a file. [The gateway's own SVID and live bundles](#the-gateways-own-svid-and-live-bundles-the-workload-api) (below) covers the gateway getting its own identity, and its bundles, from a SPIRE agent. How the gateway signs in to a Safe is a separate topic (not covered yet). The generic `cert_uri` and `jwt:` rules in [caller-identity.md](caller-identity.md) keep working; use this page when you want rotation handled for you. A default SPIRE JWT-SVID has no `iss` claim, which is why the `jwt:` rule (it needs an issuer) cannot verify it and this one can.
+The first half of this page is the *caller* side with bundles fetched from a bundle endpoint or a file. [The gateway's own SVID and live bundles](#the-gateways-own-svid-and-live-bundles-the-workload-api) (below) covers the gateway getting its own identity, and its bundles, from a SPIRE agent. How the gateway signs in to a Workload Credentials Safe with a SPIRE JWT-SVID is [its own section](#signing-in-to-a-workload-credentials-safe-with-a-jwt-svid). The generic `cert_uri` and `jwt:` rules in [caller-identity.md](caller-identity.md) keep working; use this page when you want rotation handled for you. A default SPIRE JWT-SVID has no `iss` claim, which is why the `jwt:` rule (it needs an issuer) cannot verify it and this one can.
 
 ## Set it up
 
@@ -100,6 +100,123 @@ callers:
 
 **Kubernetes.** Mount the agent's socket directory into the pod, preferably with the SPIFFE CSI driver; the chart does it for you, see [kubernetes.md](kubernetes.md#spiffe-the-gateways-own-svid).
 
+## Signing in to a Workload Credentials Safe with a JWT-SVID
+
+The gateway can sign in to a Workload Credentials Safe with a JWT-SVID issued by your SPIRE server, so no token or PAT is provisioned at all. This needs **no gateway code**: SPIRE's [spiffe-helper](https://github.com/spiffe/spiffe-helper) fetches a JWT-SVID from the Workload API and keeps it fresh in a file, and the Safe's `token_file` points at that file.
+
+```
+SPIRE agent --Workload API--> spiffe-helper --writes--> /…/token <--read on every call-- gateway --Bearer--> Workload Credentials
+```
+
+### What this depends on outside the gateway
+
+**Workload Credentials must accept the SVID.** The gateway only presents it. Both of these must be true at your site, and neither can be checked from here:
+
+1. **Workload Credentials trusts SPIRE as an OIDC issuer.** It validates a workload token by fetching the issuer's OIDC discovery document and keys, so the SVID needs an `iss` claim and the issuer URL must be reachable *by the Workload Credentials service*. A default SPIRE JWT-SVID has **no `iss`**: set `jwt_issuer` in the SPIRE server's `server.conf` to the public URL of [SPIRE's OIDC discovery provider](https://github.com/spiffe/spire/tree/main/support/oidc-discovery-provider), run that provider where Workload Credentials can reach it over HTTPS (it serves `/.well-known/openid-configuration` and the keys), and register that issuer URL in Pathfinder.
+2. **The SVID's `sub` (its SPIFFE ID, for example `spiffe://example.org/ns/gateway/sa/credential-gateway`) is granted read access** to only the secrets the gateway should serve, and the token's **audience is your site ID**.
+
+If your site does not accept SPIRE as an issuer, this does not work, and the alternatives are the platform's own identity token ([kubernetes.md](kubernetes.md)) or a PAT.
+
+### spiffe-helper
+
+Register the helper's workload (in Kubernetes the gateway pod's own entry is enough, since the sidecar shares its pod and service account), then configure the helper with one JWT-SVID whose audience is the site ID:
+
+```hcl
+agent_address = "/run/spire/sockets/agent.sock"
+cert_dir = "/svid"
+daemon_mode = true
+jwt_svids = [
+  {
+    jwt_audience = "<your Workload Credentials site ID>"
+    jwt_svid_file_name = "token"
+  }
+]
+```
+
+The helper writes `/svid/token` and renews it before it expires (SPIRE's default lifetime is five minutes). Check the option names against the spiffe-helper version you run; they have changed between releases.
+
+The gateway side is an ordinary Safe:
+
+```yaml
+providers:
+  - name: wlc
+    type: workloadcreds
+    site_id: <your Workload Credentials site ID>
+    token_file: /svid/token
+    cache_ttl: 5m
+```
+
+### Kubernetes
+
+The chart can add the helper as a sidecar that writes the token into a memory-backed volume shared with the gateway (read-only there). It reuses the agent socket from `spiffe.workloadApi` (see [kubernetes.md](kubernetes.md#spiffe-the-gateways-own-svid)):
+
+```yaml
+spiffe:
+  workloadApi:
+    socket: unix:///spiffe-workload-api/spire-agent.sock
+    mount: {type: csi}
+spiffeHelper:
+  enabled: true
+  image:
+    repository: <the spiffe-helper image you have chosen>
+    tag: <a tag or digest you have checked>
+  audience: <your Workload Credentials site ID>
+safes:
+  - name: wlc
+    type: workloadcreds
+    site_id: <your Workload Credentials site ID>
+    token_file: /var/run/secrets/spiffe-jwt/token
+```
+
+The chart has **no default image**: it refuses to render until `image.repository` and `image.tag` are set, so nothing is pulled that you did not choose. If the image's entrypoint is not the helper binary, set `spiffeHelper.command`. The helper needs a unix socket with a mounted directory (`csi` or `hostPath`), an `audience`, and a `mountPath` different from `workloadIdentity.mountPath` if both are on. `ci/spiffe-helper-values.yaml` is the tested example.
+
+### Docker Compose
+
+Next to the VM Dashboard's `docker-compose.spire.yml` (which runs the SPIRE server and agent), add the helper and the gateway sharing the agent's socket volume and a token volume. The service and volume names below are examples; use the ones in your file:
+
+```yaml
+services:
+  spiffe-helper:
+    image: <the spiffe-helper image you have chosen>
+    command: ["-config", "/etc/spiffe-helper/helper.conf"]   # drop if the image's entrypoint is already the helper
+    volumes:
+      - spire-agent-socket:/run/spire/sockets:ro   # the volume your SPIRE agent writes its socket to
+      - ./spiffe-helper.conf:/etc/spiffe-helper/helper.conf:ro
+      - svid-token:/svid
+  gateway:
+    image: ghcr.io/weaverlab-xyz/credential-gateway:<version>
+    volumes:
+      - ./config.yaml:/etc/ccgateway/config.yaml:ro
+      - svid-token:/svid:ro
+volumes:
+  svid-token:
+```
+
+Register the helper's workload with SPIRE with a selector the helper will match, for example `spire-server entry create -parentID <agent id> -spiffeID spiffe://example.org/gateway -selector docker:label:com.example:gateway -jwtSVIDTTL 300`. Two caveats: the helper's UID needs to be able to write the volume and the gateway's UID to read it, and the agent socket must be readable by the helper.
+
+### How it behaves
+
+The token file is read on **every call** to the Safe, so rotation needs no restart (the gateway's tests cover a file replaced between calls). What follows is read from the code, not observed against a real helper:
+
+- **File missing** (the helper has not fetched a token yet, or the volume is not shared): the call fails with `read token_file: ...` and the caller gets an error, not a deny. Calls succeed once the file appears; nothing needs a restart. Cached values keep being served within `cache_ttl` (and `cache_stale_if_error`), so a short gap behind a warm cache is invisible.
+- **Token expired** (the helper stopped renewing): the Safe returns 401 and the gateway reports an unauthorized error. It is not retried and it does not cache the failure.
+- **Empty or half-written file:** an empty file is sent as an empty bearer token and is refused with a 401. If the helper writes in place rather than replacing the file, a call can land mid-write and fail once; the next call is fine.
+- Pod readiness (`/readyz`) does not depend on the token, so a misconfigured sidecar shows as failing Safe calls, not as pods that never become ready.
+
+### Test it against your site
+
+Run these in order; the first one that fails tells you which part is wrong.
+
+1. **The helper gets a token.** `cat /svid/token` (in Kubernetes, `kubectl exec <pod> -c gateway -- cat /var/run/secrets/spiffe-jwt/token`) should print a JWT. Empty, absent, or the helper logging "no identity issued": the SPIRE entry does not match the helper's workload.
+2. **The token has the right claims.** Decode the payload (`cut -d. -f2 /svid/token | base64 -d`, tidy the padding if needed): `aud` must be exactly your site ID, `sub` the SPIFFE ID you granted access, and `iss` your OIDC discovery provider's URL. **No `iss`** means `jwt_issuer` is not set on the SPIRE server. A different `aud` means `jwt_audience` is wrong.
+3. **The issuer is reachable by Workload Credentials.** `curl <iss>/.well-known/openid-configuration` from the public internet (or wherever Workload Credentials runs) must return JSON whose `issuer` equals `iss`, and its `jwks_uri` must return the keys. A private address, a certificate Workload Credentials does not trust, or a mismatched `issuer` shows up in the next step as a 401.
+4. **The Safe accepts it.** In the console: **Safes**, then **Test connection** on the Safe, or `ccgateway check` against the config. Then read one secret through the gateway.
+   - **401 unauthorized:** the issuer is not registered in Pathfinder, cannot be reached, `iss`/`aud` do not match, or the token expired (check the helper is renewing).
+   - **403 forbidden:** the token is accepted but the `sub` has no access to that secret: grant the SPIFFE ID read on it.
+   - **404 not found:** the identity works; the secret path is wrong.
+   - **`read token_file: ...`:** the volume is not shared, the path differs, or the helper has not written yet.
+5. **Rotation.** Lower the entry's JWT TTL (`-jwtSVIDTTL 120`), wait for the file's contents to change, and read a secret again. It should keep working without a restart.
+
 ## Trying it against a SPIRE server
 
 The VM Dashboard's `docker-compose.spire.yml` is a ready test bed. In outline:
@@ -117,4 +234,4 @@ Tested here with generated SVIDs and bundles: valid, expired, wrong-audience and
 
 The Workload API path is tested against a fake Workload API (a small gRPC server in `internal/spiffe/spiffetest` that pushes SVIDs and bundles to open streams): not ready and refusing handshakes before the first SVID, ready after it, SVID rotation and CA rotation followed with the listener still up (also with the real `ccgateway` binary), the bundle counter ignoring SVID-only rotations, client certificates and JWT-SVIDs from the agent's own and federated trust domains accepted and an unlisted one refused, and the expiry gauge.
 
-**Not yet tried with the real thing:** a real SPIRE server and agent (including the Workload API's behaviour when no entry matches, and agent restarts), the https_spiffe bundle endpoint profile against SPIRE (covered by the library, not by a test here), federation between trust domains against a real federated deployment, the SPIFFE CSI driver and the chart's mount in a real cluster, and the Workload API on Windows.
+**Not yet tried with the real thing:** signing in to Workload Credentials with a SPIRE JWT-SVID (a real SPIRE agent, spiffe-helper, and a real Workload Credentials site that trusts the SPIRE issuer: the chart's sidecar renders and passes the gateway's config checks, nothing more); a real SPIRE server and agent (including the Workload API's behaviour when no entry matches, and agent restarts), the https_spiffe bundle endpoint profile against SPIRE (covered by the library, not by a test here), federation between trust domains against a real federated deployment, the SPIFFE CSI driver and the chart's mount in a real cluster, and the Workload API on Windows.

@@ -569,3 +569,112 @@ func TestE2EFixtureRendersAConfigTheGatewayAccepts(t *testing.T) {
 		t.Fatalf("providers: %+v", cfg.Providers)
 	}
 }
+
+func helperValues() []string {
+	return []string{filepath.Join(chart, "ci", "spiffe-helper-values.yaml")}
+}
+
+func containerNamed(t *testing.T, d obj, name string) obj {
+	t.Helper()
+	for _, c := range get(t, d, "spec", "template", "spec", "containers").([]any) {
+		if c.(obj)["name"] == name {
+			return c.(obj)
+		}
+	}
+	return nil
+}
+
+func mountNamed(c obj, name string) obj {
+	for _, m := range c["volumeMounts"].([]any) {
+		if m.(obj)["name"] == name {
+			return m.(obj)
+		}
+	}
+	return nil
+}
+
+func TestSpiffeHelperSidecarSharesAMemoryBackedJWTWithTheGateway(t *testing.T) {
+	docs := mustRender(t, helperValues())
+	d := deployment(t, docs)
+	sc, gw := containerNamed(t, d, "spiffe-helper"), containerNamed(t, d, "gateway")
+	if sc == nil || gw == nil {
+		t.Fatal("both the gateway and the spiffe-helper container are expected")
+	}
+	if sc["image"] != "registry.example.com/spiffe/spiffe-helper:0.0.0-example" {
+		t.Fatalf("the image is exactly what the values say: %v", sc["image"])
+	}
+	v := volumeNamed(t, d, "spiffe-jwt")
+	if v == nil || get(t, v, "emptyDir", "medium") != "Memory" {
+		t.Fatalf("the token must live in a memory-backed emptyDir: %v", v)
+	}
+	if m := mountNamed(gw, "spiffe-jwt"); m == nil || m["readOnly"] != true || m["mountPath"] != "/var/run/secrets/spiffe-jwt" {
+		t.Fatalf("the gateway reads the token, read-only: %v", m)
+	}
+	if m := mountNamed(sc, "spiffe-jwt"); m == nil || m["readOnly"] == true {
+		t.Fatalf("the sidecar writes the token: %v", m)
+	}
+	if m := mountNamed(sc, "spiffe-workload-api"); m == nil || m["readOnly"] != true || m["mountPath"] != "/spiffe-workload-api" {
+		t.Fatalf("the sidecar needs the agent socket, read-only: %v", m)
+	}
+	if get(t, sc, "securityContext", "readOnlyRootFilesystem") != true || get(t, sc, "securityContext", "allowPrivilegeEscalation") != false {
+		t.Fatalf("the sidecar must be hardened: %v", sc["securityContext"])
+	}
+	cm := docs["ConfigMap/rel-credential-gateway-spiffe-helper"]
+	if cm == nil {
+		t.Fatalf("no spiffe-helper ConfigMap among %v", keys(docs))
+	}
+	conf, _ := get(t, cm, "data", "helper.conf").(string)
+	for _, want := range []string{
+		`agent_address = "/spiffe-workload-api/spire-agent.sock"`,
+		`jwt_audience = "00000000-0000-0000-0000-000000000000"`,
+		`jwt_svid_file_name = "token"`,
+	} {
+		if !strings.Contains(conf, want) {
+			t.Fatalf("helper.conf lacks %q:\n%s", want, conf)
+		}
+	}
+	// the Safe's token_file must match where the sidecar's file appears
+	if runtime.GOOS != "windows" {
+		cfg, _ := loadRendered(t, docs)
+		if len(cfg.Providers) != 1 || cfg.Providers[0].Options["token_file"] != "/var/run/secrets/spiffe-jwt/token" {
+			t.Fatalf("the Safe's token_file was lost in rendering: %+v", cfg.Providers)
+		}
+	}
+	// off by default: no sidecar, no volume, no ConfigMap
+	off := mustRender(t, helperValues(), "spiffeHelper.enabled=false")
+	if containerNamed(t, deployment(t, off), "spiffe-helper") != nil || volumeNamed(t, deployment(t, off), "spiffe-jwt") != nil || off["ConfigMap/rel-credential-gateway-spiffe-helper"] != nil {
+		t.Fatal("spiffeHelper.enabled=false must add nothing")
+	}
+	// a changed helper config rolls the pods
+	a := mustRender(t, helperValues(), "spiffeHelper.audience=aaa")
+	b := mustRender(t, helperValues(), "spiffeHelper.audience=bbb")
+	if get(t, deployment(t, a), "spec", "template", "metadata", "annotations", "checksum/spiffe-helper") == get(t, deployment(t, b), "spec", "template", "metadata", "annotations", "checksum/spiffe-helper") {
+		t.Fatal("changing the helper config must change the pod template")
+	}
+}
+
+func TestSpiffeHelperGuardrails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sets []string
+		want string
+	}{
+		"no image":                {[]string{"spiffeHelper.image.repository="}, "no default image"},
+		"no tag":                  {[]string{"spiffeHelper.image.tag="}, "no default image"},
+		"no audience":             {[]string{"spiffeHelper.audience="}, "audience is required"},
+		"no socket":               {[]string{"spiffe.workloadApi.socket="}, "needs a unix spiffe.workloadApi.socket"},
+		"tcp socket":              {[]string{"spiffe.workloadApi.socket=tcp://127.0.0.1:8081"}, "needs a unix spiffe.workloadApi.socket"},
+		"socket not mounted":      {[]string{"spiffe.workloadApi.mount.type=none"}, "socket mounted"},
+		"clashing mount path":     {[]string{"workloadIdentity.enabled=true", "workloadIdentity.audience=x", "workloadIdentity.mountPath=/var/run/secrets/spiffe-jwt"}, "must differ"},
+		"a path in the file name": {[]string{"spiffeHelper.fileName=../x"}, "fileName"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := render(t, helperValues(), tc.sets...); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want an error mentioning %q, got %v", tc.want, err)
+			}
+		})
+	}
+	// both sign-in methods can coexist on different paths
+	if _, err := render(t, helperValues(), "workloadIdentity.enabled=true", "workloadIdentity.audience=x"); err != nil {
+		t.Fatalf("workloadIdentity and spiffeHelper on different paths must be accepted: %v", err)
+	}
+}

@@ -174,6 +174,8 @@ Token files are re-read on every use, so a rotating workload-identity token or a
 2. Make the platform write the gateway's identity token to a file (for Kubernetes, a projected service-account token with that audience).
 3. In the console: **Safes → + Workload Credentials**. Enter the site ID, choose **File path**, and enter the token file's path. **Test connection**.
 
+**SPIRE JWT-SVID:** if you run SPIRE, a `spiffe-helper` sidecar can write a JWT-SVID (audience = your site ID) to the token file instead, provided your site trusts the SPIRE issuer. See [spiffe.md](spiffe.md#signing-in-to-a-workload-credentials-safe-with-a-jwt-svid).
+
 **Personal Access Token (fallback):** create the PAT in Pathfinder for an identity limited to the secrets the gateway should serve (PATs may need enabling for your site), supply it as an environment variable or file, and enter that reference instead.
 
 ### Password Safe
