@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -215,6 +216,13 @@ func TestFullValuesRenderAConfigTheGatewayAccepts(t *testing.T) {
 	if !jwtCaller || !tokenCaller {
 		t.Fatalf("caller identity settings were lost in rendering: %+v", cfg.Callers)
 	}
+	var spiffeCaller bool
+	for _, c := range cfg.Callers {
+		spiffeCaller = spiffeCaller || (c.Spiffe != nil && len(c.Spiffe.IDPrefix) == 1)
+	}
+	if cfg.Spiffe == nil || len(cfg.Spiffe.TrustDomains) != 2 || cfg.Spiffe.TrustDomains[0].StaleAfter() != 12*time.Hour || !spiffeCaller {
+		t.Fatalf("the spiffe section or a spiffe caller was lost in rendering: %+v", cfg.Spiffe)
+	}
 	if cfg.Providers[0].RateLimitRPS != 20 || cfg.Providers[1].RateLimitBurst != 8 || len(cfg.Accounts) != 1 || cfg.Accounts[0].Cache.TTL != "1m" {
 		t.Fatalf("rate limits / accounts / cache overrides were lost: %+v %+v", cfg.Providers, cfg.Accounts)
 	}
@@ -363,12 +371,13 @@ func TestPodsRestartOnlyForSettingsThatCannotReload(t *testing.T) {
 	}
 	// these cannot be reloaded: pods must restart
 	for name, sets := range map[string][]string{
-		"the proxy port": {"gateway.listeners.proxy.port=3129"},
-		"log format":     {"gateway.logFormat=text"},
-		"the TLS secret": {"gateway.tls.existingSecret=other-tls"},
-		"shutdown delay": {"gateway.shutdownDelay=8s"},
-		"a secret mount": {"secretMounts[0].name=x", "secretMounts[0].secretName=x", "secretMounts[0].mountPath=/x"},
-		"the image tag":  {"image.tag=9.9.9"},
+		"the proxy port":    {"gateway.listeners.proxy.port=3129"},
+		"log format":        {"gateway.logFormat=text"},
+		"the TLS secret":    {"gateway.tls.existingSecret=other-tls"},
+		"shutdown delay":    {"gateway.shutdownDelay=8s"},
+		"a secret mount":    {"secretMounts[0].name=x", "secretMounts[0].secretName=x", "secretMounts[0].mountPath=/x"},
+		"the image tag":     {"image.tag=9.9.9"},
+		"turning on spiffe": {"spiffe.trust_domains[0].name=example.org", "spiffe.trust_domains[0].bundle_file=/b.json"},
 	} {
 		if checksum(t, sets...) == base {
 			t.Errorf("%s cannot be reloaded, so it must restart the pods", name)

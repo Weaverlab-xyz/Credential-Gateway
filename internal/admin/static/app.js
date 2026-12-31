@@ -372,6 +372,8 @@ function callersView() {
       const nm = h('input', { value: c.name || '' }); nm.addEventListener('input', () => c.name = nm.value.trim());
       const j = () => { c.jwt = c.jwt || {}; return c.jwt; };
       const jwtText = (k, ph) => { const el = h('input', { value: (c.jwt || {})[k] || '', placeholder: ph || '' }); el.addEventListener('input', () => { if (el.value.trim()) j()[k] = el.value.trim(); else if (c.jwt) { delete c.jwt[k]; if (!Object.keys(c.jwt).length) delete c.jwt; } }); return el; };
+      const sp = () => { c.spiffe = c.spiffe || {}; return c.spiffe; };
+      const spList = (k, ph) => { const el = h('textarea', { rows: '2', placeholder: ph || '' }); el.value = ((c.spiffe || {})[k] || []).join('\n'); el.addEventListener('input', () => { const v = el.value.split(/[\n,]/).map(s => s.trim()).filter(Boolean); if (v.length) sp()[k] = v; else if (c.spiffe) { delete c.spiffe[k]; if (!Object.keys(c.spiffe).length) delete c.spiffe; } }); return el; };
       const jwtList = (k, ph) => { const el = h('textarea', { rows: '2', placeholder: ph || '' }); el.value = ((c.jwt || {})[k] || []).join('\n'); el.addEventListener('input', () => { const v = el.value.split(/[\n,]/).map(s => s.trim()).filter(Boolean); if (v.length) j()[k] = v; else if (c.jwt) { delete c.jwt[k]; if (!Object.keys(c.jwt).length) delete c.jwt; } }); return el; };
       const claims = h('textarea', { rows: '2', placeholder: 'namespace=billing' });
       claims.value = Object.entries((c.jwt || {}).claims || {}).map(([k, v]) => k + '=' + v).join('\n');
@@ -396,6 +398,9 @@ function callersView() {
         field('DNS names (SAN)', list('cert_dns', 'billing.internal.example.com')),
         field('URIs (SAN, e.g. SPIFFE IDs)', list('cert_uri', 'spiffe://example.org/ns/billing/sa/api')),
         field('URI prefixes (must end in /)', list('cert_uri_prefix', 'spiffe://example.org/ns/billing/')),
+        h('h3', {}, 'SPIFFE identity (X.509-SVID over mutual TLS, or JWT-SVID as the bearer token)'),
+        field('SPIFFE IDs', spList('id', 'spiffe://example.org/agent/planner'), 'Needs the spiffe section in config.yaml (trust domains and where their bundles come from).'),
+        field('SPIFFE ID prefixes (must end in /)', spList('id_prefix', 'spiffe://example.org/agent/')),
         h('h3', {}, 'Shared token'),
         field('Environment variable NAME', text('token_env', 'BILLING_TOKEN'), 'The name of a variable on the gateway that holds the token, never the token itself. Create one with: ccgateway gen-token. The application sends it as a Bearer token (proxy: as the proxy password).'),
         field('or token FILE path', text('token_file', '/run/secrets/billing-token'), 'One token per line, so you can rotate without downtime.'),

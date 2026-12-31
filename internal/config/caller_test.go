@@ -228,3 +228,40 @@ func TestTLSKeyExchangeIsValidated(t *testing.T) {
 		t.Fatalf("an unknown key_exchange must be refused: %v", err)
 	}
 }
+
+func TestSpiffeSettingsAreValidated(t *testing.T) {
+	td := func(m func(*SpiffeTrustDomain)) *SpiffeConfig {
+		t := SpiffeTrustDomain{Name: "example.org", BundleEndpoint: "https://spire.example.org:8443"}
+		if m != nil {
+			m(&t)
+		}
+		return &SpiffeConfig{TrustDomains: []SpiffeTrustDomain{t}}
+	}
+	sp := func(m SpiffeMatch) Caller { return Caller{Name: "a", Spiffe: &m} }
+	cases := []struct {
+		name    string
+		cfg     *SpiffeConfig
+		caller  Caller
+		wantErr string
+	}{
+		{"endpoint", td(nil), sp(SpiffeMatch{ID: []string{"spiffe://example.org/a"}}), ""},
+		{"file", td(func(t *SpiffeTrustDomain) { t.BundleEndpoint, t.BundleFile = "", "/run/b.json" }), sp(SpiffeMatch{IDPrefix: []string{"spiffe://example.org/a/"}}), ""},
+		{"no source", td(func(t *SpiffeTrustDomain) { t.BundleEndpoint = "" }), sp(SpiffeMatch{ID: []string{"spiffe://example.org/a"}}), "exactly one of bundle_endpoint"},
+		{"both sources", td(func(t *SpiffeTrustDomain) { t.BundleFile = "/b" }), sp(SpiffeMatch{ID: []string{"spiffe://example.org/a"}}), "exactly one"},
+		{"http endpoint", td(func(t *SpiffeTrustDomain) { t.BundleEndpoint = "http://x" }), sp(SpiffeMatch{ID: []string{"spiffe://example.org/a"}}), "https"},
+		{"max_stale too small", td(func(t *SpiffeTrustDomain) { t.MaxStale = "5s" }), sp(SpiffeMatch{ID: []string{"spiffe://example.org/a"}}), "max_stale"},
+		{"rule without a section", nil, sp(SpiffeMatch{ID: []string{"spiffe://example.org/a"}}), "spiffe"},
+		{"id in an unknown trust domain", td(nil), sp(SpiffeMatch{ID: []string{"spiffe://other.example/a"}}), "trust domain"},
+		{"prefix without slash", td(nil), sp(SpiffeMatch{IDPrefix: []string{"spiffe://example.org/a"}}), "slash"},
+		{"empty rule", td(nil), sp(SpiffeMatch{}), "spiffe"},
+	}
+	for _, tc := range cases {
+		err := validate(Config{Spiffe: tc.cfg, Callers: []Caller{tc.caller}})
+		switch {
+		case tc.wantErr == "" && err != nil:
+			t.Fatalf("%s: unexpected error %v", tc.name, err)
+		case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+			t.Fatalf("%s: error %v, want it to mention %q", tc.name, err, tc.wantErr)
+		}
+	}
+}
