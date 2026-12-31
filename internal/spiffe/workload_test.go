@@ -21,12 +21,11 @@ import (
 
 const bundleUpdates = "ccgateway_spiffe_bundle_updates_total"
 
+func init() { workloadRetry = 50 * time.Millisecond } // set once, like the knobs in spiffe_test.go
+
 func workloadAuthority(t *testing.T, w *spiffetest.WorkloadAPI) *Authority {
 	t.Helper()
 	fast(t)
-	d := workloadRetry
-	workloadRetry = 50 * time.Millisecond
-	t.Cleanup(func() { workloadRetry = d })
 	return Configure(&config.SpiffeConfig{WorkloadAPI: w.Addr()}, t.Logf)
 }
 
