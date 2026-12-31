@@ -27,12 +27,14 @@ gateway:
       enabled: true
       port: 8443
       proxyProtocol: false
+      tlsSpiffe: false       # present the gateway's own SPIFFE SVID (needs spiffe.workloadApi.socket) instead of tls.existingSecret
     # Reverse proxy for MCP clients that cannot use a proxy: they send their gateway token to a URL here and the
     # gateway adds the Safe's token for connectors with `reverse.enabled`. See docs/reverse-proxy.md.
     reverse:
       enabled: false
       port: 8444
       proxyProtocol: false
+      tlsSpiffe: false       # as for ccp
       allowedOrigins: []     # browser origins allowed to call it (none by default)
       maxStreamLife: ""      # longest one request or stream may last, 1m to 24h (default 1h)
       streamIdleTimeout: ""  # end a request that moves no bytes for this long, 30s to 24h (default off)
@@ -98,7 +100,16 @@ safes: []
 #    rate_limit_rps: 20
 # SPIFFE: trust domains whose SVIDs may identify callers (see docs/spiffe.md). Bundle files and CA files
 # must be mounted (extraVolumes / extraVolumeMounts); the gateway reads paths, it stores nothing.
-spiffe: {}
+spiffe:
+  # The gateway's own identity and live bundles from a SPIFFE Workload API (a SPIRE agent). Empty = off.
+  # With it, listeners can set tlsSpiffe (the gateway presents its SVID, rotated automatically) and callers are
+  # verified against the agent's current bundles, own and federated. Linux and macOS agents use a unix socket.
+  workloadApi:
+    socket: ""                       # e.g. unix:///spiffe-workload-api/spire-agent.sock (the file must be under mount.path)
+    mount:
+      type: csi                      # csi (the SPIFFE CSI driver, csi.spiffe.io), hostPath, or none (mount it yourself with extraVolumes)
+      path: /spiffe-workload-api     # where the socket directory appears in the container
+      hostPath: /run/spire/agent-sockets   # hostPath only: the agent's socket directory on the node
 #  jwt_audience: ccgateway
 #  trust_domains:
 #    - name: example.org

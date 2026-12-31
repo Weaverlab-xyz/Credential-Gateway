@@ -71,6 +71,9 @@
                 "enabled": {
                   "type": "boolean"
                 },
+                "tlsSpiffe": {
+                  "type": "boolean"
+                },
                 "port": {
                   "type": "integer",
                   "minimum": 1,
@@ -82,6 +85,9 @@
               "type": "object",
               "properties": {
                 "enabled": {
+                  "type": "boolean"
+                },
+                "tlsSpiffe": {
                   "type": "boolean"
                 },
                 "port": {
@@ -184,6 +190,32 @@
     "spiffe": {
       "type": "object",
       "properties": {
+        "workloadApi": {
+          "type": "object",
+          "properties": {
+            "socket": {
+              "type": "string"
+            },
+            "mount": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "enum": [
+                    "csi",
+                    "hostPath",
+                    "none"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                },
+                "hostPath": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
         "jwt_audience": {
           "type": "string"
         },

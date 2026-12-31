@@ -80,6 +80,9 @@ type CCPConfig struct {
 	KeyFile  string `yaml:"tls_key"`
 	ClientCA string `yaml:"client_ca"`     // enables mTLS (verify if given)
 	Insecure bool   `yaml:"insecure_http"` // lab only: serve plain HTTP (or behind a load balancer that ends TLS)
+	// TLSSpiffe presents the gateway's own X.509-SVID (from spiffe.workload_api, rotated automatically)
+	// instead of tls_cert and tls_key.
+	TLSSpiffe bool `yaml:"tls_spiffe,omitempty"`
 	// ProxyProtocol reads the PROXY protocol (v1/v2) header a TCP load balancer sends so the real
 	// client address is known. Accepted only from trusted_proxies.
 	ProxyProtocol bool `yaml:"proxy_protocol,omitempty"`
@@ -337,8 +340,14 @@ func (c *Config) Validate() error {
 	if (c.CCP.ProxyProtocol || c.Proxy.ProxyProtocol || c.Reverse.ProxyProtocol) && len(c.trustedNets) == 0 {
 		return fmt.Errorf("proxy_protocol needs trusted_proxies: only your load balancer may supply the client address")
 	}
-	if c.CCP.Listen != "" && !c.CCP.Insecure && (c.CCP.CertFile == "" || c.CCP.KeyFile == "") {
-		return fmt.Errorf("ccp.listen requires tls_cert and tls_key (or insecure_http: true for lab use)")
+	if c.CCP.Listen != "" && !c.CCP.Insecure && !c.CCP.TLSSpiffe && (c.CCP.CertFile == "" || c.CCP.KeyFile == "") {
+		return fmt.Errorf("ccp.listen requires tls_cert and tls_key, or tls_spiffe (or insecure_http: true for lab use)")
+	}
+	if err := c.Spiffe.validateTLSSpiffe("ccp", c.CCP.TLSSpiffe, c.CCP.CertFile, c.CCP.KeyFile, c.CCP.Insecure); err != nil {
+		return err
+	}
+	if err := c.Spiffe.validateTLSSpiffe("reverse", c.Reverse.TLSSpiffe, c.Reverse.CertFile, c.Reverse.KeyFile, c.Reverse.Insecure); err != nil {
+		return err
 	}
 	if m := c.Proxy.MITM; m.Enabled() && (m.CACert == "" || m.CAKey == "") {
 		return fmt.Errorf("proxy.mitm needs both ca_cert and ca_key")

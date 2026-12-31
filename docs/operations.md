@@ -91,7 +91,9 @@ ops:
 | `ccgateway_safe_limiter_events_total` | `safe`, `event`: waited, throttled, upstream_429 | rate-limit protection |
 | `ccgateway_safe_cooldown_seconds` | `safe` | seconds left on a Safe-imposed pause |
 | `ccgateway_config_loads_total` | `result` (ok, error) | configuration loads, including automatic reloads |
-| `ccgateway_ready` | | 1 when ready for traffic |
+| `ccgateway_ready` | | 1 when ready for traffic (with `spiffe.workload_api`, only once the gateway's first SVID has arrived) |
+| `ccgateway_spiffe_svid_expiry_timestamp_seconds` | | Unix time at which the gateway's own X.509-SVID expires; absent until one arrives. Alert if `time()` gets close to it: rotation has stopped. See [spiffe.md](spiffe.md) |
+| `ccgateway_spiffe_bundle_updates_total` | `source` (workload_api, endpoint, file) | trust bundle updates received; from the Workload API only real changes to the CA set count, not SVID rotations |
 | `ccgateway_build_info` | `version`, `info` | build identity |
 
 Labels are limited to names you configured: a connector, and a caller's configured name. They never contain a secret, a credential, a network address, a certificate or a token.

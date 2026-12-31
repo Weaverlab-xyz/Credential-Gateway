@@ -1,0 +1,14 @@
+# Layered on minimal-values.yaml: the gateway gets its own SVID and live bundles from a SPIRE agent (through the
+# SPIFFE CSI driver) and serves both caller-facing listeners with it, so no TLS Secret is needed.
+spiffe:
+  workloadApi:
+    socket: unix:///spiffe-workload-api/spire-agent.sock
+gateway:
+  tls:
+    existingSecret: ""
+  listeners:
+    ccp: {tlsSpiffe: true}
+    reverse: {enabled: true, tlsSpiffe: true}
+callers:
+  - name: agents
+    spiffe: {id_prefix: ["spiffe://example.org/agent/"]}

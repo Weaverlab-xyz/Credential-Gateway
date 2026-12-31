@@ -265,3 +265,47 @@ func TestSpiffeSettingsAreValidated(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkloadAPIAndTLSSpiffeAreValidated(t *testing.T) {
+	wl := &SpiffeConfig{WorkloadAPI: "tcp://127.0.0.1:8081"}
+	ccp := func(m func(*CCPConfig)) CCPConfig {
+		c := CCPConfig{Listen: ":8443", TLSSpiffe: true}
+		if m != nil {
+			m(&c)
+		}
+		return c
+	}
+	cases := []struct {
+		name    string
+		cfg     Config
+		wantErr string
+	}{
+		{"workload API alone", Config{Spiffe: wl}, ""},
+		{"workload API with a bad address", Config{Spiffe: &SpiffeConfig{WorkloadAPI: "/run/spire/agent.sock"}}, "workload_api"},
+		{"a tcp address that is not an IP", Config{Spiffe: &SpiffeConfig{WorkloadAPI: "tcp://agent:8081"}}, "workload_api"},
+		{"neither source", Config{Spiffe: &SpiffeConfig{JWTAudience: "x"}}, "workload_api or at least one"},
+		{"tls_spiffe on ccp", Config{Spiffe: wl, CCP: ccp(nil)}, ""},
+		{"tls_spiffe without a workload API", Config{Spiffe: &SpiffeConfig{TrustDomains: []SpiffeTrustDomain{{Name: "example.org", BundleFile: "/b"}}}, CCP: ccp(nil)}, "spiffe.workload_api"},
+		{"tls_spiffe without a spiffe section", Config{CCP: ccp(nil)}, "spiffe.workload_api"},
+		{"tls_spiffe with a certificate", Config{Spiffe: wl, CCP: ccp(func(c *CCPConfig) { c.CertFile, c.KeyFile = "/c", "/k" })}, "replaces tls_cert"},
+		{"tls_spiffe with insecure_http", Config{Spiffe: wl, CCP: ccp(func(c *CCPConfig) { c.Insecure = true })}, "insecure_http"},
+		{"tls_spiffe on reverse", Config{Spiffe: wl, Reverse: ReverseConfig{Listen: ":8444", TLSSpiffe: true}}, ""},
+		{"reverse tls_spiffe without a workload API", Config{Reverse: ReverseConfig{Listen: ":8444", TLSSpiffe: true}}, "spiffe.workload_api"},
+		{"reverse tls_spiffe with no listener", Config{Spiffe: wl, Reverse: ReverseConfig{TLSSpiffe: true}}, "no listen"},
+		{"ccp still needs a certificate otherwise", Config{CCP: CCPConfig{Listen: ":8443"}}, "tls_spiffe"},
+	}
+	for _, tc := range cases {
+		err := validate(tc.cfg)
+		switch {
+		case tc.wantErr == "" && err != nil:
+			t.Errorf("%s: unexpected error %v", tc.name, err)
+		case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+			t.Errorf("%s: error %v, want it to mention %q", tc.name, err, tc.wantErr)
+		}
+	}
+	// With a Workload API the trust domains are learned at run time, so a caller may name any trust domain.
+	c := Config{Spiffe: wl, Callers: []Caller{{Name: "a", Spiffe: &SpiffeMatch{ID: []string{"spiffe://partner.example/a"}, IDPrefix: []string{"spiffe://example.org/ns/x/"}}}}}
+	if err := validate(c); err != nil {
+		t.Errorf("a caller in a federated trust domain: %v", err)
+	}
+}

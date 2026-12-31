@@ -15,8 +15,10 @@ type ReverseConfig struct {
 	Listen   string `yaml:"listen"` // empty = disabled
 	CertFile string `yaml:"tls_cert"`
 	KeyFile  string `yaml:"tls_key"`
-	ClientCA string `yaml:"client_ca"`     // enables mTLS caller identity (verify if given)
-	Insecure bool   `yaml:"insecure_http"` // lab only, or behind a load balancer that ends TLS
+	ClientCA string `yaml:"client_ca"` // enables mTLS caller identity (verify if given)
+	// TLSSpiffe presents the gateway's own X.509-SVID (from spiffe.workload_api) instead of tls_cert and tls_key.
+	TLSSpiffe bool `yaml:"tls_spiffe,omitempty"`
+	Insecure  bool `yaml:"insecure_http"` // lab only, or behind a load balancer that ends TLS
 	// ProxyProtocol reads the PROXY protocol header a TCP load balancer sends. Accepted only from trusted_proxies.
 	ProxyProtocol bool `yaml:"proxy_protocol,omitempty"`
 	// AllowedOrigins are the browser origins that may call the listener. A request with an Origin header
@@ -86,13 +88,13 @@ func (r ReverseConfig) OriginAllowed(origin string) bool {
 
 func (r ReverseConfig) validate(callers []Caller) error {
 	if !r.Enabled() {
-		if r.CertFile != "" || r.KeyFile != "" || r.ClientCA != "" || r.Insecure || r.ProxyProtocol || len(r.AllowedOrigins) > 0 || r.MaxStreamLife != "" || r.StreamIdleTimeout != "" || r.OAuth != nil {
+		if r.CertFile != "" || r.KeyFile != "" || r.ClientCA != "" || r.TLSSpiffe || r.Insecure || r.ProxyProtocol || len(r.AllowedOrigins) > 0 || r.MaxStreamLife != "" || r.StreamIdleTimeout != "" || r.OAuth != nil {
 			return fmt.Errorf("reverse has settings but no listen address")
 		}
 		return nil
 	}
-	if !r.Insecure && (r.CertFile == "" || r.KeyFile == "") {
-		return fmt.Errorf("reverse.listen requires tls_cert and tls_key (or insecure_http: true for lab use)")
+	if !r.Insecure && !r.TLSSpiffe && (r.CertFile == "" || r.KeyFile == "") {
+		return fmt.Errorf("reverse.listen requires tls_cert and tls_key, or tls_spiffe (or insecure_http: true for lab use)")
 	}
 	for _, o := range r.AllowedOrigins {
 		u, err := url.Parse(o)

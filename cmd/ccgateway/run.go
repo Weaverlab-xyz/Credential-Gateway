@@ -90,7 +90,7 @@ func run(ctx context.Context, cfgPath string) error {
 	var ready atomic.Bool
 	metrics.Default.Gauge("ccgateway_ready", "1 when the gateway is ready for traffic.", func() []metrics.Sample {
 		v := 0.0
-		if ready.Load() {
+		if ready.Load() && spiffe.Ready() {
 			v = 1
 		}
 		return []metrics.Sample{{Value: v}}
@@ -157,7 +157,7 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 		}
 		srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, TLSConfig: tlsCfg}
 		l := listener{name: name, ln: ln, srv: srv}
-		if cert != "" {
+		if tlsCfg != nil {
 			l.serve = func() error { log.Printf("%s listening on https://%s", name, addr); return srv.ServeTLS(ln, cert, key) }
 		} else {
 			l.serve = func() error { log.Printf("%s listening on http://%s", name, addr); return srv.Serve(ln) }
@@ -174,6 +174,9 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 			cert, key = "", ""
 		} else {
 			tc = tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12})
+			if cfg.CCP.TLSSpiffe {
+				tc.GetCertificate = spiffe.ServerCertificate
+			}
 			if err := clientCerts(tc, cfg.CCP.ClientCA, cfg.Spiffe.Configured()); err != nil {
 				return nil, err
 			}
@@ -190,6 +193,9 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 			cert, key = "", ""
 		} else {
 			tc = tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12})
+			if rc.TLSSpiffe {
+				tc.GetCertificate = spiffe.ServerCertificate
+			}
 			if err := clientCerts(tc, rc.ClientCA, cfg.Spiffe.Configured()); err != nil {
 				closeAll()
 				return nil, err
@@ -225,7 +231,8 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 		mux := http.NewServeMux()
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 		mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-			if ready.Load() {
+			// With a SPIFFE Workload API the gateway is not ready until its first SVID has arrived.
+			if ready.Load() && spiffe.Ready() {
 				_, _ = w.Write([]byte("ready"))
 				return
 			}

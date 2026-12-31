@@ -18,6 +18,7 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/spiffe/go-spiffe/v2/bundle/jwtbundle"
 	"github.com/spiffe/go-spiffe/v2/bundle/spiffebundle"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 )
@@ -75,6 +76,20 @@ func (d *Domain) BundleJSON(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	b.SetRefreshHint(time.Second)
+	out, err := b.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// JWTBundleJSON is the domain's JWT authorities as a JWKS, the form the Workload API serves JWT bundles in.
+func (d *Domain) JWTBundleJSON(t *testing.T) []byte {
+	t.Helper()
+	b := jwtbundle.New(spiffeid.RequireTrustDomainFromString(d.Name))
+	if err := b.AddJWTAuthority(d.KeyID, crypto.PublicKey(&d.JWTKey.PublicKey)); err != nil {
+		t.Fatal(err)
+	}
 	out, err := b.Marshal()
 	if err != nil {
 		t.Fatal(err)

@@ -19,6 +19,7 @@ ccp:                               # CCP-compatible REST endpoint (omit listen t
   tls_cert: ./certs/server.crt
   tls_key: ./certs/server.key
   # client_ca: ./certs/clients-ca.pem   # enables mTLS; callers can then match on cert_cn
+  # tls_spiffe: true                    # instead of tls_cert/tls_key: present the gateway's own SPIFFE SVID (see spiffe: below)
   # insecure_http: true                 # lab only
 
 admin:                             # web console (changes here are written back to this file)
@@ -81,6 +82,8 @@ providers:
 # the trust domain's bundle followed for rotation. See docs/spiffe.md.
 #spiffe:
 #  jwt_audience: ccgateway
+#  workload_api: unix:///run/spire/agent.sock   # the gateway's own SVID and live bundles from a SPIRE agent (Linux/macOS)
+#                                               # then ccp / reverse can set tls_spiffe: true instead of tls_cert and tls_key
 #  trust_domains:
 #    - name: example.org
 #      bundle_endpoint: https://spire.example.org:8443
