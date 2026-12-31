@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	"github.com/spiffe/go-spiffe/v2/workloadapi"
 )
 
 // SpiffeConfig lets the gateway verify SPIFFE identities (X.509-SVIDs and JWT-SVIDs) from the trust domains it
@@ -13,8 +14,13 @@ import (
 // docs/spiffe.md.
 type SpiffeConfig struct {
 	// JWTAudience is the audience a JWT-SVID must carry to be accepted here (default "ccgateway").
-	JWTAudience  string              `yaml:"jwt_audience,omitempty"`
-	TrustDomains []SpiffeTrustDomain `yaml:"trust_domains"`
+	JWTAudience string `yaml:"jwt_audience,omitempty"`
+	// WorkloadAPI is the address of a SPIFFE Workload API (a SPIRE agent), e.g. unix:///run/spire/agent.sock.
+	// The gateway then gets its own X.509-SVID from it (listeners with tls_spiffe present it, rotated
+	// automatically) and follows the live bundles of its own and federated trust domains, in addition to any
+	// trust_domains listed below. There is no built-in default address: name it.
+	WorkloadAPI  string              `yaml:"workload_api,omitempty"`
+	TrustDomains []SpiffeTrustDomain `yaml:"trust_domains,omitempty"`
 }
 
 // SpiffeTrustDomain says where one trust domain's bundle comes from. Set exactly one of bundle_endpoint and
@@ -50,8 +56,10 @@ func (s SpiffeConfig) Audience() string {
 	return "ccgateway"
 }
 
-// Configured reports whether any trust domain is set.
-func (s *SpiffeConfig) Configured() bool { return s != nil && len(s.TrustDomains) > 0 }
+// Configured reports whether any trust domain or a Workload API is set.
+func (s *SpiffeConfig) Configured() bool {
+	return s != nil && (len(s.TrustDomains) > 0 || s.WorkloadAPI != "")
+}
 
 // StaleAfter is how long a bundle may go without a refresh (0 = never expires).
 func (t SpiffeTrustDomain) StaleAfter() time.Duration {
@@ -69,8 +77,13 @@ func (s *SpiffeConfig) validate() error {
 	if s == nil {
 		return nil
 	}
-	if len(s.TrustDomains) == 0 {
-		return fmt.Errorf("spiffe needs at least one trust_domains entry")
+	if s.WorkloadAPI != "" {
+		if err := workloadapi.ValidateAddress(s.WorkloadAPI); err != nil {
+			return fmt.Errorf("spiffe.workload_api %q: %w", s.WorkloadAPI, err)
+		}
+	}
+	if len(s.TrustDomains) == 0 && s.WorkloadAPI == "" {
+		return fmt.Errorf("spiffe needs workload_api or at least one trust_domains entry")
 	}
 	seen := map[string]bool{}
 	for _, t := range s.TrustDomains {
@@ -124,12 +137,15 @@ func (s *SpiffeConfig) validateMatch(caller string, m *SpiffeMatch) error {
 	for _, t := range s.TrustDomains {
 		known[strings.ToLower(t.Name)] = true
 	}
+	// With a Workload API the trust domains (own and federated) are learned at run time, so any
+	// well-formed trust domain is accepted here; an SVID from one the agent does not vouch for still fails.
+	anyDomain := s.WorkloadAPI != ""
 	for _, id := range m.ID {
 		v, err := spiffeid.FromString(id)
 		if err != nil {
 			return fmt.Errorf("caller %q: spiffe.id %q: %w", caller, id, err)
 		}
-		if !known[v.TrustDomain().Name()] {
+		if !anyDomain && !known[v.TrustDomain().Name()] {
 			return fmt.Errorf("caller %q: spiffe.id %q is not in a configured trust domain", caller, id)
 		}
 	}
@@ -138,9 +154,25 @@ func (s *SpiffeConfig) validateMatch(caller string, m *SpiffeMatch) error {
 			return fmt.Errorf("caller %q: spiffe.id_prefix %q must end in a slash (so spiffe://x/ns/a/ cannot match spiffe://x/ns/ab)", caller, p)
 		}
 		td, err := spiffeid.TrustDomainFromString(strings.SplitN(strings.TrimPrefix(p, "spiffe://"), "/", 2)[0])
-		if !strings.HasPrefix(p, "spiffe://") || err != nil || !known[td.Name()] {
+		if !strings.HasPrefix(p, "spiffe://") || err != nil || (!anyDomain && !known[td.Name()]) {
 			return fmt.Errorf("caller %q: spiffe.id_prefix %q must be spiffe://<configured trust domain>/…/", caller, p)
 		}
+	}
+	return nil
+}
+
+// validateTLSSpiffe checks a listener that presents the gateway's own SVID instead of a certificate file.
+func (s *SpiffeConfig) validateTLSSpiffe(listener string, tlsSpiffe bool, cert, key string, insecure bool) error {
+	if !tlsSpiffe {
+		return nil
+	}
+	switch {
+	case s == nil || s.WorkloadAPI == "":
+		return fmt.Errorf("%s.tls_spiffe needs spiffe.workload_api (the gateway's SVID comes from the Workload API)", listener)
+	case cert != "" || key != "":
+		return fmt.Errorf("%s.tls_spiffe replaces tls_cert and tls_key: set one or the other", listener)
+	case insecure:
+		return fmt.Errorf("%s.tls_spiffe and insecure_http cannot both be set", listener)
 	}
 	return nil
 }

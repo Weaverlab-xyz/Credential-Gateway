@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -476,6 +477,77 @@ func TestGuardrailsFailFastWithAClearMessage(t *testing.T) {
 	// and the longer grace period makes the same delay acceptable
 	if _, err := render(t, minimal(), "gateway.shutdownDelay=1m", "terminationGracePeriodSeconds=90"); err != nil {
 		t.Fatalf("a delay that fits the grace period must be accepted: %v", err)
+	}
+}
+
+func spiffeValues() []string {
+	return []string{filepath.Join(chart, "ci", "minimal-values.yaml"), filepath.Join(chart, "ci", "spiffe-values.yaml")}
+}
+
+func volumeNamed(t *testing.T, d obj, name string) obj {
+	t.Helper()
+	for _, v := range get(t, d, "spec", "template", "spec", "volumes").([]any) {
+		if v.(obj)["name"] == name {
+			return v.(obj)
+		}
+	}
+	return nil
+}
+
+func TestSpiffeWorkloadAPIGivesTheListenersTheGatewaysOwnSVID(t *testing.T) {
+	docs := mustRender(t, spiffeValues())
+	d := deployment(t, docs)
+	if v := volumeNamed(t, d, "spiffe-workload-api"); v == nil || get(t, v, "csi", "driver") != "csi.spiffe.io" || get(t, v, "csi", "readOnly") != true {
+		t.Fatalf("the agent socket must be mounted read-only through the SPIFFE CSI driver: %v", v)
+	}
+	if volumeNamed(t, d, "tls") != nil {
+		t.Fatal("with tlsSpiffe on every listener there is no TLS Secret to mount")
+	}
+	if runtime.GOOS != "windows" { // the gateway accepts a unix socket address on Linux and macOS only
+		cfg, _ := loadRendered(t, docs)
+		if !cfg.CCP.TLSSpiffe || !cfg.Reverse.TLSSpiffe || cfg.CCP.CertFile != "" || cfg.Spiffe.WorkloadAPI != "unix:///spiffe-workload-api/spire-agent.sock" {
+			t.Fatalf("tls_spiffe / workload_api were not rendered: %+v %+v %+v", cfg.CCP, cfg.Reverse, cfg.Spiffe)
+		}
+	}
+	// a hostPath mount, and no mount at all (the operator brings their own volume)
+	hp := mustRender(t, spiffeValues(), "spiffe.workloadApi.mount.type=hostPath", "spiffe.workloadApi.mount.hostPath=/run/spire/sockets")
+	if v := volumeNamed(t, deployment(t, hp), "spiffe-workload-api"); v == nil || get(t, v, "hostPath", "path") != "/run/spire/sockets" {
+		t.Fatalf("hostPath mount: %v", v)
+	}
+	none := mustRender(t, spiffeValues(), "spiffe.workloadApi.mount.type=none")
+	if volumeNamed(t, deployment(t, none), "spiffe-workload-api") != nil {
+		t.Fatal("mount.type none must not add a volume")
+	}
+	// a tcp address needs no volume either
+	tcp := mustRender(t, spiffeValues(), "spiffe.workloadApi.socket=tcp://127.0.0.1:8081")
+	if volumeNamed(t, deployment(t, tcp), "spiffe-workload-api") != nil {
+		t.Fatal("a tcp Workload API address needs no volume")
+	}
+}
+
+func TestSpiffeGuardrails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sets []string
+		want string
+	}{
+		"tlsSpiffe without a socket":      {[]string{"gateway.listeners.ccp.tlsSpiffe=true", "spiffe.workloadApi.socket="}, "tlsSpiffe needs spiffe.workloadApi.socket"},
+		"tlsSpiffe on a lab HTTP gateway": {[]string{"gateway.insecureHTTP=true"}, "cannot both be set"},
+		"socket outside the mount":        {[]string{"spiffe.workloadApi.socket=unix:///run/spire/agent.sock"}, "under spiffe.workloadApi.mount.path"},
+		"unknown mount type":              {[]string{"spiffe.workloadApi.mount.type=nfs"}, "must be one of"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := spiffeValues()
+			if strings.HasPrefix(name, "tlsSpiffe without") {
+				files = minimal()
+			}
+			if _, err := render(t, files, tc.sets...); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want an error mentioning %q, got %v", tc.want, err)
+			}
+		})
+	}
+	// the TLS Secret is still required for a listener that does not use tlsSpiffe
+	if _, err := render(t, spiffeValues(), "gateway.listeners.ccp.tlsSpiffe=false"); err == nil || !strings.Contains(err.Error(), "gateway.tls.existingSecret is required") {
+		t.Fatalf("a listener without tlsSpiffe still needs a certificate: %v", err)
 	}
 }
 

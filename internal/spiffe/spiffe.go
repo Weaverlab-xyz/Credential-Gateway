@@ -23,6 +23,7 @@ import (
 	"github.com/spiffe/go-spiffe/v2/svid/x509svid"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
 )
 
 // Refresh timing. Variables so tests can shorten them.
@@ -38,6 +39,7 @@ type domain struct {
 	bundle     *spiffebundle.Bundle
 	fetched    time.Time
 	staleAfter time.Duration
+	fromFile   bool
 }
 
 // Authority holds the trust bundles of the configured trust domains and verifies SVIDs against them.
@@ -47,6 +49,7 @@ type Authority struct {
 	cancel   context.CancelFunc
 	sig      string
 	cfg      []config.SpiffeTrustDomain
+	wl       *workload // the Workload API, when spiffe.workload_api is set
 
 	mu  sync.RWMutex
 	tds map[string]*domain
@@ -127,11 +130,15 @@ func start(cfg *config.SpiffeConfig, logf func(string, ...any)) *Authority {
 		d := &domain{td: td, staleAfter: t.StaleAfter()}
 		a.tds[td.Name()] = d
 		if t.BundleFile != "" {
+			d.fromFile = true
 			a.loadFile(d, t.BundleFile)
 			go a.watchFile(ctx, d, t.BundleFile)
 		} else {
 			go a.watchEndpoint(ctx, d, t)
 		}
+	}
+	if cfg.WorkloadAPI != "" {
+		a.startWorkload(ctx, cfg.WorkloadAPI)
 	}
 	return a
 }
@@ -144,6 +151,11 @@ func (a *Authority) set(d *domain, b *spiffebundle.Bundle) {
 	d.bundle, d.fetched = b, time.Now()
 	a.mu.Unlock()
 	a.gen.Add(1)
+	src := "endpoint"
+	if d.fromFile {
+		src = "file"
+	}
+	metrics.Default.Inc("ccgateway_spiffe_bundle_updates_total", "source", src)
 }
 
 func (a *Authority) loadFile(d *domain, path string) bool {
@@ -260,6 +272,9 @@ func (a *Authority) bundle(td spiffeid.TrustDomain) (*spiffebundle.Bundle, error
 func (a *Authority) GetJWTBundleForTrustDomain(td spiffeid.TrustDomain) (*jwtbundle.Bundle, error) {
 	b, err := a.bundle(td)
 	if err != nil {
+		if wb, ok := a.workloadJWT(td); ok {
+			return wb, nil
+		}
 		return nil, err
 	}
 	return b.JWTBundle(), nil
@@ -269,6 +284,9 @@ func (a *Authority) GetJWTBundleForTrustDomain(td spiffeid.TrustDomain) (*jwtbun
 func (a *Authority) GetX509BundleForTrustDomain(td spiffeid.TrustDomain) (*x509bundle.Bundle, error) {
 	b, err := a.bundle(td)
 	if err != nil {
+		if wb, ok := a.workloadX509(td); ok {
+			return wb, nil
+		}
 		return nil, err
 	}
 	return b.X509Bundle(), nil
@@ -324,8 +342,11 @@ func (a *Authority) VerifyX509(chain []*x509.Certificate) (spiffeid.ID, time.Tim
 // Knows reports whether id is in a configured trust domain.
 func (a *Authority) Knows(id spiffeid.ID) bool {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
 	_, ok := a.tds[id.TrustDomain().Name()]
+	a.mu.RUnlock()
+	if !ok {
+		_, ok = a.workloadX509(id.TrustDomain())
+	}
 	return ok
 }
 
@@ -381,6 +402,11 @@ func (a *Authority) ClientCAs(extraPEM []byte) *x509.CertPool {
 			pool.AddCert(c)
 		}
 	}
+	a.workloadAuthorities(func(b *x509bundle.Bundle) {
+		for _, c := range b.X509Authorities() {
+			pool.AddCert(c)
+		}
+	})
 	a.pool, a.poolGen, a.poolAt, a.poolExtra = pool, gen, time.Now(), extraPEM
 	return pool
 }

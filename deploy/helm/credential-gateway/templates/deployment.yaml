@@ -118,6 +118,9 @@ spec:
             {{- if .Values.workloadIdentity.enabled }}
             - {name: workload-identity, mountPath: {{ .Values.workloadIdentity.mountPath }}, readOnly: true}
             {{- end }}
+            {{- if include "cg.spiffeMount" . }}
+            - {name: spiffe-workload-api, mountPath: {{ default "/spiffe-workload-api" (dig "workloadApi" "mount" "path" "" .Values.spiffe) }}, readOnly: true}
+            {{- end }}
             {{- range .Values.secretMounts }}
             - {name: {{ printf "secret-%s" .name }}, mountPath: {{ .mountPath }}, readOnly: true}
             {{- end }}
@@ -164,6 +167,19 @@ spec:
                   audience: {{ .Values.workloadIdentity.audience | quote }}
                   expirationSeconds: {{ .Values.workloadIdentity.expirationSeconds }}
                   path: token
+        {{- end }}
+        {{- if include "cg.spiffeMount" . }}
+        {{- $m := dig "workloadApi" "mount" dict .Values.spiffe }}
+        - name: spiffe-workload-api
+          {{- if eq (default "csi" $m.type) "hostPath" }}
+          hostPath:
+            path: {{ default "/run/spire/agent-sockets" $m.hostPath }}
+            type: Directory
+          {{- else }}
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true
+          {{- end }}
         {{- end }}
         {{- range .Values.secretMounts }}
         - name: {{ printf "secret-%s" .name }}
