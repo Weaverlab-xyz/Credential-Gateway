@@ -12,3 +12,5 @@ gateway:
 callers:
   - name: agents
     spiffe: {id_prefix: ["spiffe://example.org/agent/"]}
+  - name: apps          # a list replaces minimal-values.yaml's, so keep the caller its connector uses
+    cidrs: ["10.0.0.0/8"]
