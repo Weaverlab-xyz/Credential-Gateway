@@ -14,11 +14,15 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/spiffe/spiffetest"
 )
 
+// The timing knobs are set once for the whole test binary and never restored: background goroutines of a
+// finished test may still read them, so changing them per test is a data race.
+func init() {
+	defaultRefresh, minRefresh, retryAfter, filePoll = 50*time.Millisecond, 10*time.Millisecond, 50*time.Millisecond, 20*time.Millisecond
+}
+
 func fast(t *testing.T) {
 	t.Helper()
-	d, m, r, f := defaultRefresh, minRefresh, retryAfter, filePoll
-	defaultRefresh, minRefresh, retryAfter, filePoll = 50*time.Millisecond, 10*time.Millisecond, 50*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() { defaultRefresh, minRefresh, retryAfter, filePoll = d, m, r, f; Reset() })
+	t.Cleanup(Reset)
 }
 
 func fileAuthority(t *testing.T, doms ...*spiffetest.Domain) *Authority {
