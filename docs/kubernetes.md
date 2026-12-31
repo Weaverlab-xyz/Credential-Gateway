@@ -85,6 +85,10 @@ gateway:
 - `tlsSpiffe` changes the listener setup and restarts the pods; changing the socket address alone reloads live. The `ci/spiffe-values.yaml` fixture is the tested example.
 - **Not verified:** the CSI driver and the mount in a real cluster, a real SPIRE agent, and Windows nodes (use `tcp://` or `npipe:` there).
 
+## SPIFFE: signing in to Workload Credentials
+
+Instead of a projected service-account token, a `spiffe-helper` sidecar can keep a SPIRE JWT-SVID in a memory-backed volume shared with the gateway (`spiffeHelper`, which reuses the `spiffe.workloadApi` socket above). Point the Safe's `token_file` at `<spiffeHelper.mountPath>/<fileName>` (default `/var/run/secrets/spiffe-jwt/token`). The chart has no default image: set `spiffeHelper.image.repository` and `tag` to one you have verified. This only works if your Workload Credentials site trusts the SPIRE issuer, which the gateway cannot check; read [spiffe.md](spiffe.md#signing-in-to-a-workload-credentials-safe-with-a-jwt-svid) first, including the test procedure. `ci/spiffe-helper-values.yaml` is the tested example. **Not verified:** a real spiffe-helper and a real site.
+
 ## Scaling and the rate limit
 
 `fleet_size` tells each replica how many peers share a Safe's budget. The chart derives it: an explicit `gateway.fleetSize`, else `autoscaling.maxReplicas`, else `replicaCount`. Using the maximum means the fleet can never exceed the budget even at full scale. Set `rate_limit_rps` per Safe to the *whole fleet's* allowance.

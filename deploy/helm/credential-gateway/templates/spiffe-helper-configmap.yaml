@@ -1,0 +1,11 @@
+{{- if .Values.spiffeHelper.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "cg.fullname" . }}-spiffe-helper
+  labels:
+    {{- include "cg.labels" . | nindent 4 }}
+data:
+  helper.conf: |
+    {{- include "cg.spiffeHelperConfig" . | nindent 4 }}
+{{- end }}

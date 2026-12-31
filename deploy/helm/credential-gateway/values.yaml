@@ -143,6 +143,29 @@ workloadIdentity:
   expirationSeconds: 3600
   mountPath: /var/run/secrets/workload-identity
 
+# Workload Credentials sign-in with a SPIRE JWT-SVID: an optional spiffe-helper sidecar fetches a JWT-SVID
+# (audience = your site ID) from the Workload API configured under spiffe.workloadApi and keeps it fresh in a
+# memory-backed volume shared with the gateway. Point the Safe's token_file at <mountPath>/<fileName>.
+# Needs a unix spiffe.workloadApi.socket with a mount (csi or hostPath). See docs/spiffe.md.
+spiffeHelper:
+  enabled: false
+  image:
+    repository: ""          # no default: choose and verify the spiffe-helper image yourself (the SPIFFE project publishes one)
+    tag: ""                 # pin a tag or digest you have checked
+    pullPolicy: IfNotPresent
+  command: []               # only if the image's entrypoint is not the spiffe-helper binary
+  audience: ""              # your Workload Credentials site ID
+  fileName: token
+  mountPath: /var/run/secrets/spiffe-jwt
+  resources:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {memory: 64Mi}
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+
 # Mount existing Secrets as files (for api_key_file, client_secret_file, ...).
 secretMounts: []
 #  - name: ps-credentials
