@@ -72,7 +72,7 @@ func actorOf(a identity.Actor) *audit.Actor {
 	if a.Subject == "" && a.Issuer == "" && len(a.Via) == 0 && len(a.Claims) == 0 {
 		return nil
 	}
-	return &audit.Actor{Subject: a.Subject, Issuer: a.Issuer, Via: a.Via, Claims: a.Claims}
+	return &audit.Actor{Subject: a.Subject, SpiffeID: a.SpiffeID, Issuer: a.Issuer, Via: a.Via, Claims: a.Claims}
 }
 
 func (h *Handler) matcher() *identity.Matcher {
@@ -182,7 +182,8 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, rv *reverseRequ
 	}
 	ev.Connector, ev.Provider = c.Name, c.Provider
 	picked, ok := identity.Pick(matchedHere, c.Callers)
-	if !ok && rv != nil && rv.c.Reverse.OAuth && h.Cfg.Reverse.OAuth != nil && len(matchedHere) == 0 {
+	noDevice := !ok && rv != nil && h.matcher().LacksOnlySpiffeID(r, c.Callers, identity.CCP)
+	if !ok && !noDevice && rv != nil && rv.c.Reverse.OAuth && h.Cfg.Reverse.OAuth != nil && len(matchedHere) == 0 {
 		// Nobody was identified (no token, or one that did not verify): tell an MCP client where to sign in,
 		// when there is an address to advertise (a host that is not in public_hosts gets the plain refusal).
 		if base, advertise := h.Cfg.Reverse.OAuth.BaseFor(rv.publicHost); advertise {
@@ -201,6 +202,8 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request, rv *reverseRequ
 		ev.Outcome, ev.Detail = "denied", "caller not permitted"
 		if n, why, blocked := identity.Blocked(matchedHere, c.Callers); blocked {
 			ev.Detail = "caller " + n + " is " + why // for the audit log only: the client gets the same 403
+		} else if noDevice {
+			ev.Detail = "the token is good but the device did not prove its SPIFFE ID"
 		}
 		h.Audit.Log(ev)
 		deny(w, http.StatusForbidden, "no connector permits this destination")

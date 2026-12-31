@@ -53,6 +53,7 @@ Set exactly one of these in `reverse.oauth`:
 | No token, or a token that does not verify, on an opted-in connector | `401` with `WWW-Authenticate: Bearer resource_metadata="<public_url>/.well-known/oauth-protected-resource/<path>"` (and `error="invalid_token"` if a token was sent) |
 | `GET /.well-known/oauth-protected-resource/<path>` for an opted-in connector | the protected-resource metadata ([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)): `resource`, `authorization_servers`, `bearer_methods_supported`, `scopes_supported` |
 | A token that verifies but does not satisfy any caller's rules (wrong group or scope, say) | the same `401` with `error="invalid_token"`: nobody was identified, so the client is told to sign in again |
+| A token that satisfies a caller which also needs a SPIFFE ID the client did not prove | `403`: the person is signed in, the device is what is missing |
 | A token that identifies a caller who may not use this connector | `403`: signing in again would not help |
 | Anything else: a connector that did not opt in, an unknown path, another `/.well-known/` path, a refused `Origin` | the same `403` as always |
 
@@ -84,6 +85,7 @@ Not tried against a real tenant; the shape below follows Microsoft's documentati
 Things that may stop a client from working with Entra, to check first:
 - **No dynamic client registration.** Entra does not let a client register itself on the fly. A client that insists on it will fail; a client that accepts a pre-registered client ID will work.
 - **Audience.** Entra puts the application's ID in `aud`, not the gateway's URL, and does not honor the `resource` parameter (RFC 8707) that the MCP specification asks clients to send. A client that requires the two to match will reject the flow.
+- **`AADSTS9010010`.** Entra refuses a `resource` that does not agree with the requested scope, and MCP clients send the gateway's URL. Claude Code users report this error with Entra-protected servers. Making the gateway's public URL the application's ID URI may help; not tried here.
 - **Discovery document.** Entra publishes OpenID Connect discovery (`/.well-known/openid-configuration`). A client that looks only for OAuth 2.0 authorization-server metadata (RFC 8414) may not find it.
 
 ## Okta

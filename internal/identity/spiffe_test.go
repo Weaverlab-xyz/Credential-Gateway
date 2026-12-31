@@ -130,9 +130,22 @@ func TestADeviceSVIDAndAPersonsTokenAreBothRequired(t *testing.T) {
 			t.Errorf("%s was enough: %+v", name, got)
 		}
 	}
+	lacks := func(cert *x509.Certificate, tok string, allowed ...string) bool {
+		r := req("1.1.1.1:1", map[string]string{"Authorization": "Bearer " + tok})
+		if cert != nil {
+			r.TLS = tlsState(cert, true)
+		}
+		return m.LacksOnlySpiffeID(r, allowed, CCP)
+	}
+	const caller = "staff-on-managed-device"
+	if alice := person("alice", time.Hour); !lacks(nil, alice, caller) || !lacks(rogue, alice, caller) {
+		t.Error("a signed-in person without a proven device should be recognised as such")
+	} else if lacks(laptop, alice, caller) || lacks(nil, alice, "someone-else") || lacks(nil, person("mallory", time.Hour), caller) || lacks(nil, "junk", caller) {
+		t.Error("only a good token for an allowed caller with a missing device counts")
+	}
 	for name, life := range map[string]time.Duration{"token ends first": time.Minute, "SVID ends first": 240 * time.Hour} {
 		got := ask(laptop, person("alice", life))
-		if len(got) != 1 {
+		if len(got) != 1 || got[0].Actor.Subject != "alice" || got[0].Actor.SpiffeID != "spiffe://example.org/device/laptop-1" {
 			t.Fatalf("%s: both proofs should match: %+v", name, got)
 		}
 		want := time.Now().Add(life)
