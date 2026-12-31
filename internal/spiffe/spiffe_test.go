@@ -1,6 +1,7 @@
 package spiffe
 
 import (
+	"bytes"
 	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
@@ -90,6 +91,44 @@ func TestBundleFileRotationIsPickedUp(t *testing.T) {
 	if err := os.WriteFile(path, d.BundleJSON(t), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	waitFor(t, "the rotated bundle", func() bool { _, _, err := a.VerifyJWT(fresh); return err == nil })
+	if _, _, err := a.VerifyJWT(old); err == nil {
+		t.Fatal("the retired key still verifies")
+	}
+}
+
+// A replacement that keeps the file's size and modification time (cp -p, or a coarse filesystem clock) must still
+// be noticed: missing it would leave the retired keys trusted.
+func TestBundleFileRotationWithTheSameSizeAndTime(t *testing.T) {
+	fast(t)
+	d := spiffetest.NewDomain(t, "example.org")
+	path := filepath.Join(t.TempDir(), "bundle.json")
+	when := time.Now().Add(-time.Hour).Truncate(time.Second)
+	write := func() {
+		t.Helper()
+		raw := d.BundleJSON(t)
+		raw = append(raw, bytes.Repeat([]byte(" "), 16384-len(raw))...)
+		tmp := path + ".new"
+		if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(tmp, when, when); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	a := Configure(&config.SpiffeConfig{JWTAudience: "gw", TrustDomains: []config.SpiffeTrustDomain{{Name: d.Name, BundleFile: path}}}, t.Logf)
+	old := d.JWT(t, "/a", []string{"gw"}, time.Hour)
+	if _, _, err := a.VerifyJWT(old); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * filePoll) // the watcher is running and has seen the first file
+	d.Rotate(t)
+	fresh := d.JWT(t, "/a", []string{"gw"}, time.Hour)
+	write()
 	waitFor(t, "the rotated bundle", func() bool { _, _, err := a.VerifyJWT(fresh); return err == nil })
 	if _, _, err := a.VerifyJWT(old); err == nil {
 		t.Fatal("the retired key still verifies")

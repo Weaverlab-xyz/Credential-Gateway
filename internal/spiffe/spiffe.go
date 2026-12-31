@@ -4,6 +4,7 @@
 package spiffe
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
@@ -131,8 +132,8 @@ func start(cfg *config.SpiffeConfig, logf func(string, ...any)) *Authority {
 		a.tds[td.Name()] = d
 		if t.BundleFile != "" {
 			d.fromFile = true
-			a.loadFile(d, t.BundleFile)
-			go a.watchFile(ctx, d, t.BundleFile)
+			seen := a.loadFile(d, t.BundleFile, nil)
+			go a.watchFile(ctx, d, t.BundleFile, seen)
 		} else {
 			go a.watchEndpoint(ctx, d, t)
 		}
@@ -158,22 +159,33 @@ func (a *Authority) set(d *domain, b *spiffebundle.Bundle) {
 	metrics.Default.Inc("ccgateway_spiffe_bundle_updates_total", "source", src)
 }
 
-func (a *Authority) loadFile(d *domain, path string) bool {
-	b, err := spiffebundle.Load(d.td, path)
+// loadFile reads a bundle file and uses it when its contents differ from seen (what was last read). It returns
+// what it read, so that a bad file is reported once per change and not on every poll.
+func (a *Authority) loadFile(d *domain, path string, seen []byte) []byte {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if seen == nil {
+			a.logf("spiffe: trust domain %s: bundle file %s: %v", d.td.Name(), path, err)
+			return []byte{} // reported once; the watcher picks the file up when it appears
+		}
+		return seen
+	}
+	if seen != nil && bytes.Equal(raw, seen) {
+		return seen
+	}
+	b, err := spiffebundle.Parse(d.td, raw)
 	if err != nil {
 		a.logf("spiffe: trust domain %s: bundle file %s: %v", d.td.Name(), path, err)
-		return false
+		return raw
 	}
 	a.set(d, b)
-	return true
+	return raw
 }
 
-func (a *Authority) watchFile(ctx context.Context, d *domain, path string) {
-	var lastMod time.Time
-	var lastSize int64 = -1
-	if fi, err := os.Stat(path); err == nil {
-		lastMod, lastSize = fi.ModTime(), fi.Size()
-	}
+// watchFile reloads the bundle when the file's contents change. It compares contents, not the modification time
+// and size: those miss a replacement made around the first load, or one that keeps both, and a missed rotation
+// would leave retired keys trusted.
+func (a *Authority) watchFile(ctx context.Context, d *domain, path string, seen []byte) {
 	t := time.NewTicker(filePoll)
 	defer t.Stop()
 	for {
@@ -182,13 +194,7 @@ func (a *Authority) watchFile(ctx context.Context, d *domain, path string) {
 			return
 		case <-t.C:
 		}
-		fi, err := os.Stat(path)
-		if err != nil || (fi.ModTime().Equal(lastMod) && fi.Size() == lastSize) {
-			continue
-		}
-		if a.loadFile(d, path) {
-			lastMod, lastSize = fi.ModTime(), fi.Size()
-		}
+		seen = a.loadFile(d, path, seen)
 	}
 }
 
