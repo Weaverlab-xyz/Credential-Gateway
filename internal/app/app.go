@@ -42,6 +42,10 @@ type State struct {
 	Reverse http.Handler
 	// Warm lists the consumers that ask to be read into the cache in the background after a load.
 	Warm []WarmTarget
+	// fingerprint identifies the files this state was loaded from, so the file watcher can tell a change that has
+	// not been applied yet from one that something else (the console, SIGHUP) did. It lives here so that the two
+	// are always replaced together.
+	fingerprint string
 }
 
 // WarmTarget is one secret to read ahead of the first request.
@@ -56,9 +60,6 @@ type App struct {
 	Path  string
 	Audit *audit.Logger
 	state atomic.Pointer[State]
-	// lastFP is the fingerprint of the config as last loaded, so the file watcher can tell a
-	// change it has not applied yet from one that something else (the console, SIGHUP) did.
-	lastFP atomic.Value
 	// expired remembers which time-boxed callers were already revoked when their window ended.
 	expired expiryTracker
 }
@@ -236,13 +237,20 @@ func (a *App) Load() error {
 }
 
 func (a *App) load() error {
+	// Each file is hashed before it is read for real. A change in between then leaves a fingerprint that does not
+	// match the files, so the watcher loads again; hashing afterwards would mark the change as applied.
+	configFP, fpErr := hashConfig(a.Path)
 	cfg, err := config.Load(a.Path)
 	if err != nil {
 		return err
 	}
+	connectorsFP, connErr := hashConnectors(cfg.Connectors)
 	st, err := Build(cfg, a.Audit)
 	if err != nil {
 		return err
+	}
+	if fpErr == nil && connErr == nil {
+		st.fingerprint = configFP + connectorsFP
 	}
 	// Saving a change must not throw away warm caches (for Password Safe that would force new
 	// check-outs): carry over entries for every Safe whose definition did not change.
@@ -262,9 +270,6 @@ func (a *App) load() error {
 				a.revokeIn(st, c.Name, "caller disabled")
 			}
 		}
-	}
-	if fp, err := a.fingerprint(); err == nil {
-		a.lastFP.Store(fp)
 	}
 	if len(st.Warm) > 0 {
 		go a.warm(st)
