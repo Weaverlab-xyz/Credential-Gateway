@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/tlsutil"
 	"net"
 	"net/url"
 	"os"
@@ -11,10 +12,15 @@ import (
 )
 
 type Config struct {
-	CCP       CCPConfig   `yaml:"ccp"`
-	Proxy     ProxyConfig `yaml:"proxy"`
-	Admin     AdminConfig `yaml:"admin"`
-	AuditFile string      `yaml:"audit_file"`
+	// TLS sets the key-exchange policy for every listener and outbound connection (restart to change).
+	TLS     TLSConfig     `yaml:"tls,omitempty"`
+	CCP     CCPConfig     `yaml:"ccp"`
+	Proxy   ProxyConfig   `yaml:"proxy"`
+	Reverse ReverseConfig `yaml:"reverse"`
+	// Spiffe lets callers be matched by SPIFFE ID (see SpiffeMatch).
+	Spiffe    *SpiffeConfig `yaml:"spiffe,omitempty"`
+	Admin     AdminConfig   `yaml:"admin"`
+	AuditFile string        `yaml:"audit_file"`
 	// AuditSinks forward each audit entry to a log collector (syslog or a webhook) as it is written.
 	// The audit file stays the record; a change here needs a restart.
 	AuditSinks []AuditSink      `yaml:"audit_sinks,omitempty"`
@@ -51,6 +57,13 @@ type Config struct {
 	trustedNets []*net.IPNet
 }
 
+// TLSConfig is the gateway-wide TLS policy. KeyExchange is "default" (or empty: Go's defaults, which
+// include the hybrid post-quantum X25519MLKEM768 on TLS 1.3), "classical-only" or "pq-required".
+// See docs/post-quantum.md before changing it.
+type TLSConfig struct {
+	KeyExchange string `yaml:"key_exchange,omitempty"`
+}
+
 // TrustedNets are TrustedProxies parsed by Validate.
 func (c *Config) TrustedNets() []*net.IPNet { return c.trustedNets }
 
@@ -67,6 +80,9 @@ type CCPConfig struct {
 	KeyFile  string `yaml:"tls_key"`
 	ClientCA string `yaml:"client_ca"`     // enables mTLS (verify if given)
 	Insecure bool   `yaml:"insecure_http"` // lab only: serve plain HTTP (or behind a load balancer that ends TLS)
+	// TLSSpiffe presents the gateway's own X.509-SVID (from spiffe.workload_api, rotated automatically)
+	// instead of tls_cert and tls_key.
+	TLSSpiffe bool `yaml:"tls_spiffe,omitempty"`
 	// ProxyProtocol reads the PROXY protocol (v1/v2) header a TCP load balancer sends so the real
 	// client address is known. Accepted only from trusted_proxies.
 	ProxyProtocol bool `yaml:"proxy_protocol,omitempty"`
@@ -99,6 +115,8 @@ type AdminConfig struct {
 	API AdminAPIConfig `yaml:"api"`
 	// Entitle serves the remote-adapter API an access manager uses to assign console roles.
 	Entitle Entitle `yaml:"entitle"`
+	// Theme sets the console's colors and product name (see docs/admin-guide.md).
+	Theme ThemeConfig `yaml:"theme,omitempty"`
 }
 
 type OIDCConfig struct {
@@ -195,6 +213,9 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) Validate() error {
+	if err := tlsutil.Validate(c.TLS.KeyExchange); err != nil {
+		return err
+	}
 	if c.FleetSize < 0 {
 		return fmt.Errorf("fleet_size must not be negative")
 	}
@@ -245,6 +266,9 @@ func (c *Config) Validate() error {
 		names[p.Name] = true
 	}
 	callers := map[string]bool{}
+	if err := c.Spiffe.validate(); err != nil {
+		return err
+	}
 	for i := range c.Callers {
 		cl := &c.Callers[i]
 		if cl.Name == "" {
@@ -252,6 +276,11 @@ func (c *Config) Validate() error {
 		}
 		if err := cl.validate(); err != nil {
 			return err
+		}
+		if cl.Spiffe != nil {
+			if err := c.Spiffe.validateMatch(cl.Name, cl.Spiffe); err != nil {
+				return err
+			}
 		}
 		for _, s := range cl.CIDRs {
 			_, n, err := net.ParseCIDR(s)
@@ -305,14 +334,26 @@ func (c *Config) Validate() error {
 	if c.CCP.CallerRateLimitRPS < 0 || c.CCP.CallerRateLimitBurst < 0 || c.CCP.ActorRateLimitRPS < 0 || c.CCP.ActorRateLimitBurst < 0 {
 		return fmt.Errorf("ccp rate limits (caller_rate_limit_*, actor_rate_limit_*) must not be negative")
 	}
-	if (c.CCP.ProxyProtocol || c.Proxy.ProxyProtocol) && len(c.trustedNets) == 0 {
+	if err := c.Reverse.validate(c.Callers); err != nil {
+		return err
+	}
+	if (c.CCP.ProxyProtocol || c.Proxy.ProxyProtocol || c.Reverse.ProxyProtocol) && len(c.trustedNets) == 0 {
 		return fmt.Errorf("proxy_protocol needs trusted_proxies: only your load balancer may supply the client address")
 	}
-	if c.CCP.Listen != "" && !c.CCP.Insecure && (c.CCP.CertFile == "" || c.CCP.KeyFile == "") {
-		return fmt.Errorf("ccp.listen requires tls_cert and tls_key (or insecure_http: true for lab use)")
+	if c.CCP.Listen != "" && !c.CCP.Insecure && !c.CCP.TLSSpiffe && (c.CCP.CertFile == "" || c.CCP.KeyFile == "") {
+		return fmt.Errorf("ccp.listen requires tls_cert and tls_key, or tls_spiffe (or insecure_http: true for lab use)")
+	}
+	if err := c.Spiffe.validateTLSSpiffe("ccp", c.CCP.TLSSpiffe, c.CCP.CertFile, c.CCP.KeyFile, c.CCP.Insecure); err != nil {
+		return err
+	}
+	if err := c.Spiffe.validateTLSSpiffe("reverse", c.Reverse.TLSSpiffe, c.Reverse.CertFile, c.Reverse.KeyFile, c.Reverse.Insecure); err != nil {
+		return err
 	}
 	if m := c.Proxy.MITM; m.Enabled() && (m.CACert == "" || m.CAKey == "") {
 		return fmt.Errorf("proxy.mitm needs both ca_cert and ca_key")
+	}
+	if err := c.Admin.Theme.validate(); err != nil {
+		return err
 	}
 	if c.Admin.Entitle.Enabled() && c.Admin.Listen == "" {
 		return fmt.Errorf("admin.entitle needs admin.listen: the adapter is served by the admin listener")

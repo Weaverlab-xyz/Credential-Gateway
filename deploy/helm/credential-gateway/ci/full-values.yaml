@@ -17,6 +17,7 @@ gateway:
     - {type: syslog, address: "syslog.example.com:6514"}
   listeners:
     ccp: {proxyProtocol: true}
+    reverse: {enabled: true, proxyProtocol: true, allowedOrigins: ["https://app.example.com"], maxStreamLife: 2h, streamIdleTimeout: 10m, oauth: {publicURL: "https://gateway.example.com", authorizationServers: ["https://oidc.example.com/id/ABC"], scopes: ["mcp.access"]}}
   tls:
     existingSecret: gateway-tls
     clientCA:
@@ -54,7 +55,18 @@ secretMounts:
     secretName: ps-credentials
     mountPath: /var/run/secrets/ps
 
+spiffe:
+  jwt_audience: ccgateway
+  trust_domains:
+    - name: example.org
+      bundle_endpoint: https://spire.example.org:8443
+      max_stale: 12h
+    - name: partner.example
+      bundle_file: /var/run/spire/partner-bundle.json
+
 callers:
+  - name: spiffe-agents
+    spiffe: {id_prefix: ["spiffe://example.org/agent/"]}
   - name: apps
     cidrs: ["10.0.0.0/8"]
   - name: pipelines
@@ -66,7 +78,7 @@ callers:
       issuer: https://oidc.example.com/id/ABC
       audience: ccgateway
       subject_prefix: ["system:serviceaccount:billing:"]
-      claims: {namespace: billing}
+      claims: {namespace: billing, groups: [team-a, team-b]}
   - name: billing
     app_id: billing
     cidrs: ["10.1.0.0/16"]

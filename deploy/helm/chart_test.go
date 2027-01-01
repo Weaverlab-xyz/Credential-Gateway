@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -209,11 +211,18 @@ func TestFullValuesRenderAConfigTheGatewayAccepts(t *testing.T) {
 	}
 	var jwtCaller, tokenCaller bool
 	for _, c := range cfg.Callers {
-		jwtCaller = jwtCaller || (c.JWT != nil && c.JWT.Audience == "ccgateway" && c.JWT.Claims["namespace"] == "billing")
+		jwtCaller = jwtCaller || (c.JWT != nil && c.JWT.Audience == "ccgateway" && len(c.JWT.Claims["namespace"]) == 1 && c.JWT.Claims["namespace"][0] == "billing" && len(c.JWT.Claims["groups"]) == 2)
 		tokenCaller = tokenCaller || c.TokenFile == "/var/run/secrets/ps/pipeline-token"
 	}
 	if !jwtCaller || !tokenCaller {
 		t.Fatalf("caller identity settings were lost in rendering: %+v", cfg.Callers)
+	}
+	var spiffeCaller bool
+	for _, c := range cfg.Callers {
+		spiffeCaller = spiffeCaller || (c.Spiffe != nil && len(c.Spiffe.IDPrefix) == 1)
+	}
+	if cfg.Spiffe == nil || len(cfg.Spiffe.TrustDomains) != 2 || cfg.Spiffe.TrustDomains[0].StaleAfter() != 12*time.Hour || !spiffeCaller {
+		t.Fatalf("the spiffe section or a spiffe caller was lost in rendering: %+v", cfg.Spiffe)
 	}
 	if cfg.Providers[0].RateLimitRPS != 20 || cfg.Providers[1].RateLimitBurst != 8 || len(cfg.Accounts) != 1 || cfg.Accounts[0].Cache.TTL != "1m" {
 		t.Fatalf("rate limits / accounts / cache overrides were lost: %+v %+v", cfg.Providers, cfg.Accounts)
@@ -363,12 +372,13 @@ func TestPodsRestartOnlyForSettingsThatCannotReload(t *testing.T) {
 	}
 	// these cannot be reloaded: pods must restart
 	for name, sets := range map[string][]string{
-		"the proxy port": {"gateway.listeners.proxy.port=3129"},
-		"log format":     {"gateway.logFormat=text"},
-		"the TLS secret": {"gateway.tls.existingSecret=other-tls"},
-		"shutdown delay": {"gateway.shutdownDelay=8s"},
-		"a secret mount": {"secretMounts[0].name=x", "secretMounts[0].secretName=x", "secretMounts[0].mountPath=/x"},
-		"the image tag":  {"image.tag=9.9.9"},
+		"the proxy port":    {"gateway.listeners.proxy.port=3129"},
+		"log format":        {"gateway.logFormat=text"},
+		"the TLS secret":    {"gateway.tls.existingSecret=other-tls"},
+		"shutdown delay":    {"gateway.shutdownDelay=8s"},
+		"a secret mount":    {"secretMounts[0].name=x", "secretMounts[0].secretName=x", "secretMounts[0].mountPath=/x"},
+		"the image tag":     {"image.tag=9.9.9"},
+		"turning on spiffe": {"spiffe.trust_domains[0].name=example.org", "spiffe.trust_domains[0].bundle_file=/b.json"},
 	} {
 		if checksum(t, sets...) == base {
 			t.Errorf("%s cannot be reloaded, so it must restart the pods", name)
@@ -392,8 +402,8 @@ func TestNetworkPolicyDefaultsToDenyAndOpensOnlyWhatIsAsked(t *testing.T) {
 		t.Fatalf("expected a callers rule and a metrics rule: %v", ing)
 	}
 	callerPorts := ing[0].(obj)["ports"].([]any)
-	if len(callerPorts) != 2 {
-		t.Fatalf("callers get the proxy and CCP ports only: %v", callerPorts)
+	if len(callerPorts) != 3 {
+		t.Fatalf("callers get the proxy, CCP and reverse ports only: %v", callerPorts)
 	}
 	opsPorts := ing[1].(obj)["ports"].([]any)
 	if len(opsPorts) != 1 || opsPorts[0].(obj)["port"] != 8081 {
@@ -470,6 +480,77 @@ func TestGuardrailsFailFastWithAClearMessage(t *testing.T) {
 	}
 }
 
+func spiffeValues() []string {
+	return []string{filepath.Join(chart, "ci", "minimal-values.yaml"), filepath.Join(chart, "ci", "spiffe-values.yaml")}
+}
+
+func volumeNamed(t *testing.T, d obj, name string) obj {
+	t.Helper()
+	for _, v := range get(t, d, "spec", "template", "spec", "volumes").([]any) {
+		if v.(obj)["name"] == name {
+			return v.(obj)
+		}
+	}
+	return nil
+}
+
+func TestSpiffeWorkloadAPIGivesTheListenersTheGatewaysOwnSVID(t *testing.T) {
+	docs := mustRender(t, spiffeValues())
+	d := deployment(t, docs)
+	if v := volumeNamed(t, d, "spiffe-workload-api"); v == nil || get(t, v, "csi", "driver") != "csi.spiffe.io" || get(t, v, "csi", "readOnly") != true {
+		t.Fatalf("the agent socket must be mounted read-only through the SPIFFE CSI driver: %v", v)
+	}
+	if volumeNamed(t, d, "tls") != nil {
+		t.Fatal("with tlsSpiffe on every listener there is no TLS Secret to mount")
+	}
+	if runtime.GOOS != "windows" { // the gateway accepts a unix socket address on Linux and macOS only
+		cfg, _ := loadRendered(t, docs)
+		if !cfg.CCP.TLSSpiffe || !cfg.Reverse.TLSSpiffe || cfg.CCP.CertFile != "" || cfg.Spiffe.WorkloadAPI != "unix:///spiffe-workload-api/spire-agent.sock" {
+			t.Fatalf("tls_spiffe / workload_api were not rendered: %+v %+v %+v", cfg.CCP, cfg.Reverse, cfg.Spiffe)
+		}
+	}
+	// a hostPath mount, and no mount at all (the operator brings their own volume)
+	hp := mustRender(t, spiffeValues(), "spiffe.workloadApi.mount.type=hostPath", "spiffe.workloadApi.mount.hostPath=/run/spire/sockets")
+	if v := volumeNamed(t, deployment(t, hp), "spiffe-workload-api"); v == nil || get(t, v, "hostPath", "path") != "/run/spire/sockets" {
+		t.Fatalf("hostPath mount: %v", v)
+	}
+	none := mustRender(t, spiffeValues(), "spiffe.workloadApi.mount.type=none")
+	if volumeNamed(t, deployment(t, none), "spiffe-workload-api") != nil {
+		t.Fatal("mount.type none must not add a volume")
+	}
+	// a tcp address needs no volume either
+	tcp := mustRender(t, spiffeValues(), "spiffe.workloadApi.socket=tcp://127.0.0.1:8081")
+	if volumeNamed(t, deployment(t, tcp), "spiffe-workload-api") != nil {
+		t.Fatal("a tcp Workload API address needs no volume")
+	}
+}
+
+func TestSpiffeGuardrails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sets []string
+		want string
+	}{
+		"tlsSpiffe without a socket":      {[]string{"gateway.listeners.ccp.tlsSpiffe=true", "spiffe.workloadApi.socket="}, "tlsSpiffe needs spiffe.workloadApi.socket"},
+		"tlsSpiffe on a lab HTTP gateway": {[]string{"gateway.insecureHTTP=true"}, "cannot both be set"},
+		"socket outside the mount":        {[]string{"spiffe.workloadApi.socket=unix:///run/spire/agent.sock"}, "under spiffe.workloadApi.mount.path"},
+		"unknown mount type":              {[]string{"spiffe.workloadApi.mount.type=nfs"}, "must be one of"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := spiffeValues()
+			if strings.HasPrefix(name, "tlsSpiffe without") {
+				files = minimal()
+			}
+			if _, err := render(t, files, tc.sets...); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want an error mentioning %q, got %v", tc.want, err)
+			}
+		})
+	}
+	// the TLS Secret is still required for a listener that does not use tlsSpiffe
+	if _, err := render(t, spiffeValues(), "gateway.listeners.ccp.tlsSpiffe=false"); err == nil || !strings.Contains(err.Error(), "gateway.tls.existingSecret is required") {
+		t.Fatalf("a listener without tlsSpiffe still needs a certificate: %v", err)
+	}
+}
+
 func TestChartLintsCleanly(t *testing.T) {
 	for _, f := range [][]string{minimal(), full()} {
 		cmd := exec.Command(helmBin(t), "lint", chart, "-f", f[0])
@@ -486,5 +567,114 @@ func TestE2EFixtureRendersAConfigTheGatewayAccepts(t *testing.T) {
 	cfg, _ := loadRendered(t, docs)
 	if len(cfg.Providers) != 1 || cfg.Providers[0].Name != "mock" {
 		t.Fatalf("providers: %+v", cfg.Providers)
+	}
+}
+
+func helperValues() []string {
+	return []string{filepath.Join(chart, "ci", "spiffe-helper-values.yaml")}
+}
+
+func containerNamed(t *testing.T, d obj, name string) obj {
+	t.Helper()
+	for _, c := range get(t, d, "spec", "template", "spec", "containers").([]any) {
+		if c.(obj)["name"] == name {
+			return c.(obj)
+		}
+	}
+	return nil
+}
+
+func mountNamed(c obj, name string) obj {
+	for _, m := range c["volumeMounts"].([]any) {
+		if m.(obj)["name"] == name {
+			return m.(obj)
+		}
+	}
+	return nil
+}
+
+func TestSpiffeHelperSidecarSharesAMemoryBackedJWTWithTheGateway(t *testing.T) {
+	docs := mustRender(t, helperValues())
+	d := deployment(t, docs)
+	sc, gw := containerNamed(t, d, "spiffe-helper"), containerNamed(t, d, "gateway")
+	if sc == nil || gw == nil {
+		t.Fatal("both the gateway and the spiffe-helper container are expected")
+	}
+	if sc["image"] != "registry.example.com/spiffe/spiffe-helper:0.0.0-example" {
+		t.Fatalf("the image is exactly what the values say: %v", sc["image"])
+	}
+	v := volumeNamed(t, d, "spiffe-jwt")
+	if v == nil || get(t, v, "emptyDir", "medium") != "Memory" {
+		t.Fatalf("the token must live in a memory-backed emptyDir: %v", v)
+	}
+	if m := mountNamed(gw, "spiffe-jwt"); m == nil || m["readOnly"] != true || m["mountPath"] != "/var/run/secrets/spiffe-jwt" {
+		t.Fatalf("the gateway reads the token, read-only: %v", m)
+	}
+	if m := mountNamed(sc, "spiffe-jwt"); m == nil || m["readOnly"] == true {
+		t.Fatalf("the sidecar writes the token: %v", m)
+	}
+	if m := mountNamed(sc, "spiffe-workload-api"); m == nil || m["readOnly"] != true || m["mountPath"] != "/spiffe-workload-api" {
+		t.Fatalf("the sidecar needs the agent socket, read-only: %v", m)
+	}
+	if get(t, sc, "securityContext", "readOnlyRootFilesystem") != true || get(t, sc, "securityContext", "allowPrivilegeEscalation") != false {
+		t.Fatalf("the sidecar must be hardened: %v", sc["securityContext"])
+	}
+	cm := docs["ConfigMap/rel-credential-gateway-spiffe-helper"]
+	if cm == nil {
+		t.Fatalf("no spiffe-helper ConfigMap among %v", keys(docs))
+	}
+	conf, _ := get(t, cm, "data", "helper.conf").(string)
+	for _, want := range []string{
+		`agent_address = "/spiffe-workload-api/spire-agent.sock"`,
+		`jwt_audience = "00000000-0000-0000-0000-000000000000"`,
+		`jwt_svid_file_name = "token"`,
+	} {
+		if !strings.Contains(conf, want) {
+			t.Fatalf("helper.conf lacks %q:\n%s", want, conf)
+		}
+	}
+	// the Safe's token_file must match where the sidecar's file appears
+	if runtime.GOOS != "windows" {
+		cfg, _ := loadRendered(t, docs)
+		if len(cfg.Providers) != 1 || cfg.Providers[0].Options["token_file"] != "/var/run/secrets/spiffe-jwt/token" {
+			t.Fatalf("the Safe's token_file was lost in rendering: %+v", cfg.Providers)
+		}
+	}
+	// off by default: no sidecar, no volume, no ConfigMap
+	off := mustRender(t, helperValues(), "spiffeHelper.enabled=false")
+	if containerNamed(t, deployment(t, off), "spiffe-helper") != nil || volumeNamed(t, deployment(t, off), "spiffe-jwt") != nil || off["ConfigMap/rel-credential-gateway-spiffe-helper"] != nil {
+		t.Fatal("spiffeHelper.enabled=false must add nothing")
+	}
+	// a changed helper config rolls the pods
+	a := mustRender(t, helperValues(), "spiffeHelper.audience=aaa")
+	b := mustRender(t, helperValues(), "spiffeHelper.audience=bbb")
+	if get(t, deployment(t, a), "spec", "template", "metadata", "annotations", "checksum/spiffe-helper") == get(t, deployment(t, b), "spec", "template", "metadata", "annotations", "checksum/spiffe-helper") {
+		t.Fatal("changing the helper config must change the pod template")
+	}
+}
+
+func TestSpiffeHelperGuardrails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sets []string
+		want string
+	}{
+		"no image":                {[]string{"spiffeHelper.image.repository="}, "no default image"},
+		"no tag":                  {[]string{"spiffeHelper.image.tag="}, "no default image"},
+		"no audience":             {[]string{"spiffeHelper.audience="}, "audience is required"},
+		"no socket":               {[]string{"spiffe.workloadApi.socket="}, "needs a unix spiffe.workloadApi.socket"},
+		"tcp socket":              {[]string{"spiffe.workloadApi.socket=tcp://127.0.0.1:8081"}, "needs a unix spiffe.workloadApi.socket"},
+		"socket not mounted":      {[]string{"spiffe.workloadApi.mount.type=none"}, "socket mounted"},
+		"clashing mount path":     {[]string{"workloadIdentity.enabled=true", "workloadIdentity.audience=x", "workloadIdentity.mountPath=/var/run/secrets/spiffe-jwt"}, "must differ"},
+		"a path in the file name": {[]string{"spiffeHelper.fileName=../x"}, "fileName"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := render(t, helperValues(), tc.sets...); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want an error mentioning %q, got %v", tc.want, err)
+			}
+		})
+	}
+	// both sign-in methods can coexist on different paths
+	if _, err := render(t, helperValues(), "workloadIdentity.enabled=true", "workloadIdentity.audience=x"); err != nil {
+		t.Fatalf("workloadIdentity and spiffeHelper on different paths must be accepted: %v", err)
 	}
 }

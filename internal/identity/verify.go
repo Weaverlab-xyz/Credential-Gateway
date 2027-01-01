@@ -42,24 +42,50 @@ func (v *TokenVerifier) Verify(raw string) (*Token, bool) {
 // RFC 9068), or the "scp" claim (a list or a space-separated string, as some providers send it).
 func (t *Token) Scopes() map[string]bool {
 	out := map[string]bool{}
-	add := func(s string) {
-		for _, f := range strings.Fields(s) {
-			out[f] = true
+	for _, k := range []string{"scope", "scp"} {
+		for _, s := range claimStrings(t.Claims, k) {
+			out[s] = true
 		}
 	}
-	for _, k := range []string{"scope", "scp"} {
-		switch v := t.Claims[k].(type) {
-		case string:
-			add(v)
-		case []any:
-			for _, e := range v {
-				if s, ok := e.(string); ok {
-					add(s)
-				}
+	return out
+}
+
+// claimStrings is the strings a claim holds: the string itself, or each string element of an array. For the
+// scope claims (scope, scp) every string is also split on spaces, as providers send them either way. Other
+// values (numbers, objects) and non-string array elements are ignored.
+func claimStrings(claims map[string]any, key string) []string {
+	scope := key == "scope" || key == "scp"
+	var out []string
+	add := func(s string) {
+		if scope {
+			out = append(out, strings.Fields(s)...)
+		} else if s != "" {
+			out = append(out, s)
+		}
+	}
+	switch v := claims[key].(type) {
+	case string:
+		add(v)
+	case []any:
+		for _, e := range v {
+			if s, ok := e.(string); ok {
+				add(s)
 			}
 		}
 	}
 	return out
+}
+
+// claimHasAny reports whether the claim holds any of the wanted values (exact, case-sensitive).
+func claimHasAny(claims map[string]any, key string, want []string) bool {
+	for _, have := range claimStrings(claims, key) {
+		for _, w := range want {
+			if w != "" && have == w {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Client names the OAuth client the token was issued to, for the audit log: the "azp" claim, or

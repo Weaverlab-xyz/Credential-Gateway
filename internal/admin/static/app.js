@@ -33,6 +33,28 @@ function flash(host, ok, text) {
   host.replaceChildren(h('div', { class: 'msg ' + (ok ? 'ok' : 'bad') }, text));
 }
 
+// ---------- theme ----------
+// The operator's colors come from the server (admin.theme), already validated there. They are checked
+// again here and only ever reach a stylesheet as #RRGGBB, so a value can never carry CSS.
+let BRAND = 'Credential Gateway';
+const HEX = /^#[0-9a-fA-F]{6}$/;
+function themeRules(c) {
+  const v = (name, val) => (typeof val === 'string' && HEX.test(val)) ? '--' + name + ':' + val + ';' : '';
+  c = c || {};
+  return v('acc', c.primary) + v('on-acc', c.on_primary) + v('hdr-bg', c.header) + v('hdr-fg', c.on_header) + v('hl', c.accent);
+}
+function applyTheme(t) {
+  if (!t || typeof t !== 'object') return;
+  if (typeof t.product_name === 'string' && t.product_name) { BRAND = t.product_name; document.title = BRAND; }
+  const light = themeRules(t.light), dark = themeRules(t.dark);
+  if (!light && !dark) return;
+  const el = document.getElementById('theme') || document.head.appendChild(h('style', { id: 'theme' }));
+  el.textContent = ':root{' + light + '}' + (dark ? '@media (prefers-color-scheme:dark){:root{' + dark + '}}' : '');
+}
+async function loadTheme() {
+  try { applyTheme(await (await fetch('/api/theme', { credentials: 'same-origin' })).json()); } catch (e) { /* the built-in look is fine */ }
+}
+
 async function load() { S = await api('GET', '/api/state'); }
 async function saveConfig() {
   // Say which version of the configuration this edit started from: if someone else changed it since,
@@ -61,7 +83,7 @@ const SSO_ERRORS = {
 function loginView() {
   const msg = h('div');
   const card = h('div', { id: 'login', class: 'card' },
-    h('h2', {}, 'Credential Gateway'));
+    h('h2', {}, BRAND));
   const code = new URLSearchParams(location.search).get('error');
   if (code && SSO_ERRORS[code]) msg.replaceChildren(h('div', { class: 'msg bad' }, SSO_ERRORS[code]));
   api('GET', '/api/login-options').then(o => {
@@ -234,6 +256,16 @@ function connectorsView() {
     const meth = h('input', { value: (o.match.methods || []).join(', '), placeholder: 'any (or e.g. GET, HEAD)' });
     const intl = h('input', { type: 'checkbox', style: 'width:auto' }); intl.checked = !!o.allow_internal_upstream;
     const scrub = h('input', { type: 'checkbox', style: 'width:auto' }); scrub.checked = !!o.scrub_response_body;
+    o.reverse = o.reverse || {};
+    const rev = h('input', { type: 'checkbox', style: 'width:auto' }); rev.checked = !!o.reverse.enabled;
+    const revPath = h('input', { value: o.reverse.path || '', placeholder: '/pathfinder' });
+    const revUp = h('input', { value: o.reverse.upstream_path || '', placeholder: 'path on the destination, e.g. /mcp (default: its path prefix)' });
+    const oauth = h('input', { type: 'checkbox', style: 'width:auto' }); oauth.checked = !!o.reverse.oauth;
+    const refresh = h('input', { type: 'checkbox', style: 'width:auto' }); refresh.checked = !!o.refresh_on_401;
+    const applyExtras = () => {
+      if (rev.checked) { o.reverse = { enabled: true, path: revPath.value.trim() }; if (revUp.value.trim()) o.reverse.upstream_path = revUp.value.trim(); if (oauth.checked) o.reverse.oauth = true; } else delete o.reverse;
+      if (refresh.checked) o.refresh_on_401 = true; else delete o.refresh_on_401;
+    };
     const provSel = h('select', {}, provNames().map(n => h('option', { value: n }, n))); provSel.value = o.provider;
     const drawRef = () => {
       const ts = typeSchema(provType(o.provider));
@@ -276,6 +308,7 @@ function connectorsView() {
       if (intl.checked) o.allow_internal_upstream = true; else delete o.allow_internal_upstream;
       if (scrub.checked) o.scrub_response_body = true; else { delete o.scrub_response_body; delete o.scrub_max_bytes; }
       if (plain.checked) { o.upstream_scheme = 'http'; o.allow_plaintext = true; } else { delete o.upstream_scheme; delete o.allow_plaintext; }
+      applyExtras();
     };
     const copyBtn = h('button', { class: 'btn', 'data-ro-only': true, onclick: () => { gather(); showYAML(yamlOut, '/api/preview/connector', o); } }, 'Copy YAML');
     const save = h('button', { class: 'btn pri', 'data-write': true, onclick: async () => {
@@ -284,10 +317,18 @@ function connectorsView() {
       { const m = meth.value.split(',').map(x => x.trim().toUpperCase()).filter(Boolean); if (m.length) o.match.methods = m; else delete o.match.methods; }
       if (intl.checked) o.allow_internal_upstream = true; else delete o.allow_internal_upstream;
       if (plain.checked) { o.upstream_scheme = 'http'; o.allow_plaintext = true; } else { delete o.upstream_scheme; delete o.allow_plaintext; }
+      applyExtras();
       try { await api('PUT', '/api/connectors/' + o.name, o); await load(); draw(); } catch (e) { flash(msg, false, e.message); }
     } }, 'Save');
-    const upd = () => { snip.textContent = 'curl -x http://<gateway>:' + ((S.listeners.proxy || ':3128').split(':').pop()) + ' http://' + (host.value || 'host') + (pref.value || '/') ; };
-    host.addEventListener('input', upd); pref.addEventListener('input', upd);
+    const upd = () => {
+      snip.textContent = 'curl -x http://<gateway>:' + ((S.listeners.proxy || ':3128').split(':').pop()) + ' http://' + (host.value || 'host') + (pref.value || '/');
+      if (rev.checked) {
+        const port = (S.listeners.reverse || ':8444').split(':').pop();
+        snip.textContent += '\n\n# MCP client (reverse proxy)' + (oauth.checked ? ': the client signs in with OIDC when it is asked to' : ', using this client\'s gateway token') + ':\n' + JSON.stringify({ mcpServers: { [name.value || 'name']: Object.assign({ url: 'https://<gateway>:' + port + (revPath.value || '/path') }, oauth.checked ? {} : { headers: { Authorization: 'Bearer <this client\'s gateway token>' } }) } }, null, 2);
+        if (!S.listeners.reverse) snip.textContent += '\n# The reverse proxy listener is not enabled: set reverse.listen (or gateway.listeners.reverse in the chart).';
+      }
+    };
+    host.addEventListener('input', upd); pref.addEventListener('input', upd); name.addEventListener('input', upd); revPath.addEventListener('input', upd); rev.addEventListener('change', upd); oauth.addEventListener('change', upd);
     drawRef(); drawInj(); upd();
     root.replaceChildren(h('div', { class: 'card' }, h('h2', {}, c ? 'Edit connector' : 'New connector'),
       from ? h('div', { class: 'tip' }, 'Prefilled from the "' + from + '" integration. Choose the Safe and the secret, tick the callers that may use it, and save.') : null,
@@ -305,6 +346,12 @@ function connectorsView() {
       h('label', {}, h('span', {}, plain, ' Send to the destination over plain HTTP (not recommended)')),
       h('label', {}, h('span', {}, scrub, ' Remove the credential from response bodies too (buffers responses up to 2 MiB; a larger response is refused, not passed on unscanned; not for streaming)')),
       h('label', {}, h('span', {}, intl, ' Allow this destination to be a loopback, link-local or cloud-metadata address (off unless you are sure)')),
+      h('label', {}, h('span', {}, rev, ' Also serve on the reverse proxy (for MCP clients that can only be given a URL and a header)')),
+      h('label', {}, 'Reverse proxy path', h('div', { class: 'help' }, 'Clients call the gateway at this path; the gateway adds the Safe\'s token and forwards to the destination.')), revPath,
+      h('label', {}, 'Upstream path'), revUp,
+      h('label', {}, h('span', {}, oauth, ' Let MCP clients sign in with OIDC (a client without a valid token is told where to sign in; reveals that this path exists)'),
+        S.listeners.reverse_oauth === 'true' ? null : h('div', { class: 'help' }, 'Needs the reverse.oauth section (public_url and authorization_servers) in the gateway configuration.')),
+      h('label', {}, h('span', {}, refresh, ' If the destination answers 401, read the credential again and retry once (for a rotated token)')),
       h('label', {}, 'How apps use it'), snip, msg, yamlOut, h('p'),
       h('div', { class: 'row' }, h('div'), copyBtn, save, h('button', { class: 'btn', onclick: draw }, 'Cancel'))));
   }
@@ -325,6 +372,8 @@ function callersView() {
       const nm = h('input', { value: c.name || '' }); nm.addEventListener('input', () => c.name = nm.value.trim());
       const j = () => { c.jwt = c.jwt || {}; return c.jwt; };
       const jwtText = (k, ph) => { const el = h('input', { value: (c.jwt || {})[k] || '', placeholder: ph || '' }); el.addEventListener('input', () => { if (el.value.trim()) j()[k] = el.value.trim(); else if (c.jwt) { delete c.jwt[k]; if (!Object.keys(c.jwt).length) delete c.jwt; } }); return el; };
+      const sp = () => { c.spiffe = c.spiffe || {}; return c.spiffe; };
+      const spList = (k, ph) => { const el = h('textarea', { rows: '2', placeholder: ph || '' }); el.value = ((c.spiffe || {})[k] || []).join('\n'); el.addEventListener('input', () => { const v = el.value.split(/[\n,]/).map(s => s.trim()).filter(Boolean); if (v.length) sp()[k] = v; else if (c.spiffe) { delete c.spiffe[k]; if (!Object.keys(c.spiffe).length) delete c.spiffe; } }); return el; };
       const jwtList = (k, ph) => { const el = h('textarea', { rows: '2', placeholder: ph || '' }); el.value = ((c.jwt || {})[k] || []).join('\n'); el.addEventListener('input', () => { const v = el.value.split(/[\n,]/).map(s => s.trim()).filter(Boolean); if (v.length) j()[k] = v; else if (c.jwt) { delete c.jwt[k]; if (!Object.keys(c.jwt).length) delete c.jwt; } }); return el; };
       const claims = h('textarea', { rows: '2', placeholder: 'namespace=billing' });
       claims.value = Object.entries((c.jwt || {}).claims || {}).map(([k, v]) => k + '=' + v).join('\n');
@@ -349,6 +398,9 @@ function callersView() {
         field('DNS names (SAN)', list('cert_dns', 'billing.internal.example.com')),
         field('URIs (SAN, e.g. SPIFFE IDs)', list('cert_uri', 'spiffe://example.org/ns/billing/sa/api')),
         field('URI prefixes (must end in /)', list('cert_uri_prefix', 'spiffe://example.org/ns/billing/')),
+        h('h3', {}, 'SPIFFE identity (X.509-SVID over mutual TLS, or JWT-SVID as the bearer token)'),
+        field('SPIFFE IDs', spList('id', 'spiffe://example.org/agent/planner'), 'Needs the spiffe section in config.yaml (trust domains and where their bundles come from).'),
+        field('SPIFFE ID prefixes (must end in /)', spList('id_prefix', 'spiffe://example.org/agent/')),
         h('h3', {}, 'Shared token'),
         field('Environment variable NAME', text('token_env', 'BILLING_TOKEN'), 'The name of a variable on the gateway that holds the token, never the token itself. Create one with: ccgateway gen-token. The application sends it as a Bearer token (proxy: as the proxy password).'),
         field('or token FILE path', text('token_file', '/run/secrets/billing-token'), 'One token per line, so you can rotate without downtime.'),
@@ -455,15 +507,16 @@ function render() {
   const body = h('main');
   document.body.classList.toggle('ro', !!S.read_only || S.can_write === false);
   document.body.classList.toggle('noapprove', !!S.read_only || S.can_approve === false);
+  if (S.theme_warnings && S.theme_warnings.length) body.append(h('div', { class: 'msg warn' }, 'Console colors are hard to read: ' + S.theme_warnings.join('; ') + '. Adjust admin.theme in the configuration.'));
   if (S.read_only) body.append(h('div', { class: 'msg warn' }, 'Read-only: this gateway\'s configuration is managed outside the console (for example a Kubernetes ConfigMap or Helm values). You can browse, test connections and secret references, and clear the cache. To change something, use Copy YAML on a form and apply it where your configuration is kept.'));
   if (!S.read_only && S.role && S.role !== 'administrator' && S.role !== 'access token') body.append(h('div', { class: 'msg warn' }, 'You are signed in as: ' + S.role + '. Buttons you cannot use are hidden.'));
   body.append(TABS[tab][1]());
   $app.replaceChildren(
-    h('header', {}, h('h1', {}, 'Credential Gateway'),
+    h('header', {}, h('h1', {}, BRAND),
       h('span', { class: 'help' }, S.me ? 'Signed in as ' + S.me + (S.role ? ' (' + S.role + ')' : '') : ''),
       h('button', { class: 'btn', onclick: async () => { await api('POST', '/api/logout'); S = null; render(); } }, 'Sign out')),
     h('nav', {}, Object.entries(TABS).map(([k, [t]]) => h('button', { class: k === tab ? 'on' : '', onclick: () => { tab = k; render(); } }, t))),
     body);
 }
 
-load().then(render).catch(() => { S = null; render(); });
+loadTheme().then(load).then(render).catch(() => { S = null; render(); });

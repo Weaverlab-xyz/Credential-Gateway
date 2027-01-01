@@ -15,6 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/tlsutil"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/version"
 )
 
@@ -57,7 +58,7 @@ func (s *Server) endpoints(cfg config.AdminAPIConfig) (authURL, tokenURL string)
 }
 
 func discover(cfg config.AdminAPIConfig) (authURL, tokenURL string, ok bool) {
-	tc := &tls.Config{MinVersion: tls.VersionTLS12}
+	tc := tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12})
 	if cfg.CAFile != "" {
 		pem, err := os.ReadFile(cfg.CAFile)
 		if err != nil {

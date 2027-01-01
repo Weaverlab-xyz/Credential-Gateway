@@ -24,6 +24,9 @@ func TestCallerIdentifierRules(t *testing.T) {
 		{"uri prefix without slash", Caller{Name: "a", CertURIPrefix: []string{"spiffe://x/ns/a"}}, "ending in a slash"},
 		{"uri prefix", Caller{Name: "a", CertURIPrefix: []string{"spiffe://x/ns/a/"}}, ""},
 		{"jwt ok", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Audience: "gw", SubjectPrefix: []string{"system:serviceaccount:a:"}})}, ""},
+		{"jwt algs ok", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Audience: "gw", Subject: []string{"x"}, Algs: []string{"ES256", "EdDSA"}})}, ""},
+		{"jwt alg none", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Audience: "gw", Subject: []string{"x"}, Algs: []string{"none"}})}, "not a supported algorithm"},
+		{"jwt alg hmac", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Audience: "gw", Subject: []string{"x"}, Algs: []string{"HS256"}})}, "not a supported algorithm"},
 		{"jwt accepts everyone", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Audience: "gw"})}, "otherwise every token"},
 		{"jwt no audience", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "https://oidc.example", Subject: []string{"x"}})}, "issuer and audience"},
 		{"jwt http issuer", Caller{Name: "a", JWT: jwt(JWTMatch{Issuer: "http://oidc.example", Audience: "gw", Subject: []string{"x"}})}, "must be https"},
@@ -212,5 +215,97 @@ func TestAuditSinkSettingsAreValidated(t *testing.T) {
 		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
 			t.Fatalf("%s: %v should mention %q", name, err, tc.want)
 		}
+	}
+}
+
+func TestTLSKeyExchangeIsValidated(t *testing.T) {
+	for _, ok := range []string{"", "default", "classical-only", "pq-required"} {
+		if err := validate(Config{TLS: TLSConfig{KeyExchange: ok}}); err != nil {
+			t.Fatalf("%q: %v", ok, err)
+		}
+	}
+	if err := validate(Config{TLS: TLSConfig{KeyExchange: "kyber"}}); err == nil || !strings.Contains(err.Error(), "key_exchange") {
+		t.Fatalf("an unknown key_exchange must be refused: %v", err)
+	}
+}
+
+func TestSpiffeSettingsAreValidated(t *testing.T) {
+	td := func(m func(*SpiffeTrustDomain)) *SpiffeConfig {
+		t := SpiffeTrustDomain{Name: "example.org", BundleEndpoint: "https://spire.example.org:8443"}
+		if m != nil {
+			m(&t)
+		}
+		return &SpiffeConfig{TrustDomains: []SpiffeTrustDomain{t}}
+	}
+	sp := func(m SpiffeMatch) Caller { return Caller{Name: "a", Spiffe: &m} }
+	cases := []struct {
+		name    string
+		cfg     *SpiffeConfig
+		caller  Caller
+		wantErr string
+	}{
+		{"endpoint", td(nil), sp(SpiffeMatch{ID: []string{"spiffe://example.org/a"}}), ""},
+		{"file", td(func(t *SpiffeTrustDomain) { t.BundleEndpoint, t.BundleFile = "", "/run/b.json" }), sp(SpiffeMatch{IDPrefix: []string{"spiffe://example.org/a/"}}), ""},
+		{"no source", td(func(t *SpiffeTrustDomain) { t.BundleEndpoint = "" }), sp(SpiffeMatch{ID: []string{"spiffe://example.org/a"}}), "exactly one of bundle_endpoint"},
+		{"both sources", td(func(t *SpiffeTrustDomain) { t.BundleFile = "/b" }), sp(SpiffeMatch{ID: []string{"spiffe://example.org/a"}}), "exactly one"},
+		{"http endpoint", td(func(t *SpiffeTrustDomain) { t.BundleEndpoint = "http://x" }), sp(SpiffeMatch{ID: []string{"spiffe://example.org/a"}}), "https"},
+		{"max_stale too small", td(func(t *SpiffeTrustDomain) { t.MaxStale = "5s" }), sp(SpiffeMatch{ID: []string{"spiffe://example.org/a"}}), "max_stale"},
+		{"rule without a section", nil, sp(SpiffeMatch{ID: []string{"spiffe://example.org/a"}}), "spiffe"},
+		{"id in an unknown trust domain", td(nil), sp(SpiffeMatch{ID: []string{"spiffe://other.example/a"}}), "trust domain"},
+		{"prefix without slash", td(nil), sp(SpiffeMatch{IDPrefix: []string{"spiffe://example.org/a"}}), "slash"},
+		{"empty rule", td(nil), sp(SpiffeMatch{}), "spiffe"},
+	}
+	for _, tc := range cases {
+		err := validate(Config{Spiffe: tc.cfg, Callers: []Caller{tc.caller}})
+		switch {
+		case tc.wantErr == "" && err != nil:
+			t.Fatalf("%s: unexpected error %v", tc.name, err)
+		case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+			t.Fatalf("%s: error %v, want it to mention %q", tc.name, err, tc.wantErr)
+		}
+	}
+}
+
+func TestWorkloadAPIAndTLSSpiffeAreValidated(t *testing.T) {
+	wl := &SpiffeConfig{WorkloadAPI: "tcp://127.0.0.1:8081"}
+	ccp := func(m func(*CCPConfig)) CCPConfig {
+		c := CCPConfig{Listen: ":8443", TLSSpiffe: true}
+		if m != nil {
+			m(&c)
+		}
+		return c
+	}
+	cases := []struct {
+		name    string
+		cfg     Config
+		wantErr string
+	}{
+		{"workload API alone", Config{Spiffe: wl}, ""},
+		{"workload API with a bad address", Config{Spiffe: &SpiffeConfig{WorkloadAPI: "/run/spire/agent.sock"}}, "workload_api"},
+		{"a tcp address that is not an IP", Config{Spiffe: &SpiffeConfig{WorkloadAPI: "tcp://agent:8081"}}, "workload_api"},
+		{"neither source", Config{Spiffe: &SpiffeConfig{JWTAudience: "x"}}, "workload_api or at least one"},
+		{"tls_spiffe on ccp", Config{Spiffe: wl, CCP: ccp(nil)}, ""},
+		{"tls_spiffe without a workload API", Config{Spiffe: &SpiffeConfig{TrustDomains: []SpiffeTrustDomain{{Name: "example.org", BundleFile: "/b"}}}, CCP: ccp(nil)}, "spiffe.workload_api"},
+		{"tls_spiffe without a spiffe section", Config{CCP: ccp(nil)}, "spiffe.workload_api"},
+		{"tls_spiffe with a certificate", Config{Spiffe: wl, CCP: ccp(func(c *CCPConfig) { c.CertFile, c.KeyFile = "/c", "/k" })}, "replaces tls_cert"},
+		{"tls_spiffe with insecure_http", Config{Spiffe: wl, CCP: ccp(func(c *CCPConfig) { c.Insecure = true })}, "insecure_http"},
+		{"tls_spiffe on reverse", Config{Spiffe: wl, Reverse: ReverseConfig{Listen: ":8444", TLSSpiffe: true}}, ""},
+		{"reverse tls_spiffe without a workload API", Config{Reverse: ReverseConfig{Listen: ":8444", TLSSpiffe: true}}, "spiffe.workload_api"},
+		{"reverse tls_spiffe with no listener", Config{Spiffe: wl, Reverse: ReverseConfig{TLSSpiffe: true}}, "no listen"},
+		{"ccp still needs a certificate otherwise", Config{CCP: CCPConfig{Listen: ":8443"}}, "tls_spiffe"},
+	}
+	for _, tc := range cases {
+		err := validate(tc.cfg)
+		switch {
+		case tc.wantErr == "" && err != nil:
+			t.Errorf("%s: unexpected error %v", tc.name, err)
+		case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+			t.Errorf("%s: error %v, want it to mention %q", tc.name, err, tc.wantErr)
+		}
+	}
+	// With a Workload API the trust domains are learned at run time, so a caller may name any trust domain.
+	c := Config{Spiffe: wl, Callers: []Caller{{Name: "a", Spiffe: &SpiffeMatch{ID: []string{"spiffe://partner.example/a"}, IDPrefix: []string{"spiffe://example.org/ns/x/"}}}}}
+	if err := validate(c); err != nil {
+		t.Errorf("a caller in a federated trust domain: %v", err)
 	}
 }

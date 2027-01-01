@@ -67,8 +67,49 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if and .Values.gateway.listeners.ccp.enabled (not .Values.gateway.insecureHTTP) (not .Values.gateway.tls.existingSecret) -}}
-{{- fail "gateway.tls.existingSecret is required while the CCP endpoint is enabled (a Secret with tls.crt and tls.key). Disable gateway.listeners.ccp, or set gateway.insecureHTTP=true for a lab." -}}
+{{- $socket := include "cg.spiffeSocket" . -}}
+{{- if and .Values.gateway.listeners.ccp.enabled (not .Values.gateway.insecureHTTP) (not .Values.gateway.listeners.ccp.tlsSpiffe) (not .Values.gateway.tls.existingSecret) -}}
+{{- fail "gateway.tls.existingSecret is required while the CCP endpoint is enabled (a Secret with tls.crt and tls.key), or set gateway.listeners.ccp.tlsSpiffe=true to present the gateway's SPIFFE SVID. Disable gateway.listeners.ccp, or set gateway.insecureHTTP=true for a lab." -}}
+{{- end -}}
+{{- if and .Values.gateway.listeners.reverse.enabled (not .Values.gateway.insecureHTTP) (not .Values.gateway.listeners.reverse.tlsSpiffe) (not .Values.gateway.tls.existingSecret) -}}
+{{- fail "gateway.tls.existingSecret is required while the reverse proxy is enabled (a Secret with tls.crt and tls.key), or set gateway.listeners.reverse.tlsSpiffe=true to present the gateway's SPIFFE SVID. Disable gateway.listeners.reverse, or set gateway.insecureHTTP=true for a lab." -}}
+{{- end -}}
+{{- if and (or .Values.gateway.listeners.ccp.tlsSpiffe .Values.gateway.listeners.reverse.tlsSpiffe) (not $socket) -}}
+{{- fail "tlsSpiffe needs spiffe.workloadApi.socket: the gateway's SVID comes from the SPIFFE Workload API" -}}
+{{- end -}}
+{{- if and (or .Values.gateway.listeners.ccp.tlsSpiffe .Values.gateway.listeners.reverse.tlsSpiffe) .Values.gateway.insecureHTTP -}}
+{{- fail "tlsSpiffe and gateway.insecureHTTP cannot both be set" -}}
+{{- end -}}
+{{- if $socket -}}
+{{- $m := dig "workloadApi" "mount" dict .Values.spiffe -}}
+{{- if not (has (default "csi" $m.type) (list "csi" "hostPath" "none")) -}}
+{{- fail "spiffe.workloadApi.mount.type must be csi, hostPath or none" -}}
+{{- end -}}
+{{- if and (hasPrefix "unix://" $socket) (ne (default "csi" $m.type) "none") (not (hasPrefix (printf "unix://%s/" (default "/spiffe-workload-api" $m.path | trimSuffix "/")) $socket)) -}}
+{{- fail (printf "spiffe.workloadApi.socket must be a file under spiffe.workloadApi.mount.path (%s), where the agent's socket directory is mounted" (default "/spiffe-workload-api" $m.path)) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.spiffeHelper.enabled -}}
+{{- $h := .Values.spiffeHelper -}}
+{{- if not (hasPrefix "unix://" $socket) -}}
+{{- fail "spiffeHelper needs a unix spiffe.workloadApi.socket (for example unix:///spiffe-workload-api/spire-agent.sock): the sidecar reads the agent's socket" -}}
+{{- end -}}
+{{- if not (include "cg.spiffeMount" .) -}}
+{{- fail "spiffeHelper needs the agent's socket mounted: set spiffe.workloadApi.mount.type to csi or hostPath" -}}
+{{- end -}}
+{{- if not $h.audience -}}
+{{- fail "spiffeHelper.audience is required (your Workload Credentials site ID)" -}}
+{{- end -}}
+{{- if or (not $h.image.repository) (not $h.image.tag) -}}
+{{- fail "spiffeHelper.image.repository and spiffeHelper.image.tag are required: the chart has no default image, so choose and verify one" -}}
+{{- end -}}
+{{- if and .Values.workloadIdentity.enabled (eq (trimSuffix "/" $h.mountPath) (trimSuffix "/" .Values.workloadIdentity.mountPath)) -}}
+{{- fail "spiffeHelper.mountPath and workloadIdentity.mountPath must differ" -}}
+{{- end -}}
+{{- end -}}
+{{- $o := .Values.gateway.listeners.reverse.oauth -}}
+{{- if and .Values.gateway.listeners.reverse.enabled $o.authorizationServers (ne (len (compact (list $o.publicURL $o.publicURLEnv (join "" $o.publicHosts)))) 1) -}}
+{{- fail "gateway.listeners.reverse.oauth needs exactly one of publicURL, publicURLEnv or publicHosts when authorizationServers is set" -}}
 {{- end -}}
 {{- if and .Values.gateway.admin.enabled (not .Values.gateway.admin.tokenSecret.name) -}}
 {{- fail "gateway.admin.tokenSecret.name is required when the console is enabled" -}}
@@ -79,7 +120,7 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- if and .Values.workloadIdentity.enabled (not .Values.workloadIdentity.audience) -}}
 {{- fail "workloadIdentity.audience is required (your Workload Credentials site ID)" -}}
 {{- end -}}
-{{- if and (or .Values.gateway.listeners.proxy.proxyProtocol .Values.gateway.listeners.ccp.proxyProtocol) (not .Values.gateway.trustedProxies) -}}
+{{- if and (or .Values.gateway.listeners.proxy.proxyProtocol .Values.gateway.listeners.ccp.proxyProtocol .Values.gateway.listeners.reverse.proxyProtocol) (not .Values.gateway.trustedProxies) -}}
 {{- fail "gateway.trustedProxies is required when proxyProtocol is on: only your load balancer may supply the client address" -}}
 {{- end -}}
 {{- if and (not .Values.gateway.listeners.proxy.enabled) (not .Values.gateway.listeners.ccp.enabled) -}}
@@ -90,6 +131,17 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- if lt $grace (add $delay 15) -}}
 {{- fail (printf "terminationGracePeriodSeconds (%d) must be at least gateway.shutdownDelay (%ds) + 15s, or a stop is cut short" $grace $delay) -}}
 {{- end -}}
+{{- end -}}
+
+{{/* The SPIFFE Workload API address, or empty. */}}
+{{- define "cg.spiffeSocket" -}}
+{{- dig "workloadApi" "socket" "" .Values.spiffe -}}
+{{- end -}}
+
+{{/* "yes" when the Workload API socket is a file that needs a volume (not tcp, not mounted by the user). */}}
+{{- define "cg.spiffeMount" -}}
+{{- $s := include "cg.spiffeSocket" . -}}
+{{- if and (hasPrefix "unix://" $s) (ne (default "csi" (dig "workloadApi" "mount" "type" "" .Values.spiffe)) "none") -}}yes{{- end -}}
 {{- end -}}
 
 {{/* gateway.shutdownDelay ("5s", "1m") in whole seconds. */}}
@@ -130,13 +182,48 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- if $v.gateway.insecureHTTP -}}
 {{- $_ := set $ccp "insecure_http" true -}}
 {{- else -}}
+{{- if $v.gateway.listeners.ccp.tlsSpiffe -}}
+{{- $_ := set $ccp "tls_spiffe" true -}}
+{{- else -}}
 {{- $_ := set $ccp "tls_cert" "/etc/ccgateway-tls/tls.crt" -}}
 {{- $_ := set $ccp "tls_key" "/etc/ccgateway-tls/tls.key" -}}
+{{- end -}}
 {{- if $v.gateway.tls.clientCA.existingSecret -}}
 {{- $_ := set $ccp "client_ca" (printf "/etc/ccgateway-clientca/%s" $v.gateway.tls.clientCA.key) -}}
 {{- end -}}
 {{- end -}}
 {{- $_ := set $c "ccp" $ccp -}}
+{{- end -}}
+{{- if $v.gateway.listeners.reverse.enabled -}}
+{{- $rev := dict "listen" (printf ":%d" (int $v.gateway.listeners.reverse.port)) -}}
+{{- if $v.gateway.listeners.reverse.proxyProtocol -}}{{- $_ := set $rev "proxy_protocol" true -}}{{- end -}}
+{{- with $v.gateway.listeners.reverse.allowedOrigins -}}{{- $_ := set $rev "allowed_origins" . -}}{{- end -}}
+{{- with $v.gateway.listeners.reverse.maxStreamLife -}}{{- $_ := set $rev "max_stream_life" . -}}{{- end -}}
+{{- with $v.gateway.listeners.reverse.streamIdleTimeout -}}{{- $_ := set $rev "stream_idle_timeout" . -}}{{- end -}}
+{{- with $v.gateway.listeners.reverse.oauth -}}
+{{- if .authorizationServers -}}
+{{- $oauth := dict "authorization_servers" .authorizationServers -}}
+{{- with .publicURL -}}{{- $_ := set $oauth "public_url" . -}}{{- end -}}
+{{- with .publicURLEnv -}}{{- $_ := set $oauth "public_url_env" . -}}{{- end -}}
+{{- with .publicHosts -}}{{- $_ := set $oauth "public_hosts" . -}}{{- end -}}
+{{- with .scopes -}}{{- $_ := set $oauth "scopes" . -}}{{- end -}}
+{{- $_ := set $rev "oauth" $oauth -}}
+{{- end -}}
+{{- end -}}
+{{- if $v.gateway.insecureHTTP -}}
+{{- $_ := set $rev "insecure_http" true -}}
+{{- else -}}
+{{- if $v.gateway.listeners.reverse.tlsSpiffe -}}
+{{- $_ := set $rev "tls_spiffe" true -}}
+{{- else -}}
+{{- $_ := set $rev "tls_cert" "/etc/ccgateway-tls/tls.crt" -}}
+{{- $_ := set $rev "tls_key" "/etc/ccgateway-tls/tls.key" -}}
+{{- end -}}
+{{- if $v.gateway.tls.clientCA.existingSecret -}}
+{{- $_ := set $rev "client_ca" (printf "/etc/ccgateway-clientca/%s" $v.gateway.tls.clientCA.key) -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $c "reverse" $rev -}}
 {{- end -}}
 {{- if $v.gateway.admin.enabled -}}
 {{- $admin := dict "listen" (printf ":%d" (int $v.gateway.admin.port)) "read_only" true "token_file" (printf "/etc/ccgateway-admin/%s" $v.gateway.admin.tokenSecret.key) -}}
@@ -150,6 +237,9 @@ the maximum replica count (so the fleet can never exceed the budget at full scal
 {{- $_ := set $c "admin" $admin -}}
 {{- end -}}
 {{- with $v.safes -}}{{- $_ := set $c "providers" . -}}{{- end -}}
+{{- $sp := omit $v.spiffe "workloadApi" -}}
+{{- with include "cg.spiffeSocket" . -}}{{- $_ := set $sp "workload_api" . -}}{{- end -}}
+{{- if $sp -}}{{- $_ := set $c "spiffe" $sp -}}{{- end -}}
 {{- with $v.callers -}}{{- $_ := set $c "callers" . -}}{{- end -}}
 {{- with $v.ccpAccounts -}}{{- $_ := set $c "ccp_accounts" . -}}{{- end -}}
 {{- toYaml $c -}}
@@ -160,5 +250,18 @@ Changes that cannot be reloaded live (listeners, TLS, logging, mounts) must rest
 rest (Safes, connectors, callers, accounts, fleet size, watch interval) reload from the ConfigMap.
 */}}
 {{- define "cg.restartChecksum" -}}
-{{- toYaml (dict "gateway" (omit .Values.gateway "watchConfig" "fleetSize") "wi" .Values.workloadIdentity "sm" .Values.secretMounts "env" .Values.extraEnv "ev" .Values.extraVolumes "evm" .Values.extraVolumeMounts "image" (include "cg.image" .)) | sha256sum -}}
+{{- toYaml (dict "gateway" (omit .Values.gateway "watchConfig" "fleetSize") "wi" .Values.workloadIdentity "sh" (omit .Values.spiffeHelper "resources") "sp" (not (empty (omit .Values.spiffe "workloadApi"))) "sm" .Values.secretMounts "env" .Values.extraEnv "ev" .Values.extraVolumes "evm" .Values.extraVolumeMounts "image" (include "cg.image" .)) | sha256sum -}}
+{{- end -}}
+
+{{/* spiffe-helper's configuration: one JWT-SVID, written to the shared volume. */}}
+{{- define "cg.spiffeHelperConfig" -}}
+agent_address = {{ trimPrefix "unix://" (include "cg.spiffeSocket" .) | quote }}
+cert_dir = "/spiffe-jwt"
+daemon_mode = true
+jwt_svids = [
+  {
+    jwt_audience = {{ .Values.spiffeHelper.audience | quote }}
+    jwt_svid_file_name = {{ .Values.spiffeHelper.fileName | quote }}
+  }
+]
 {{- end -}}

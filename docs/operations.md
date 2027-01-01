@@ -80,13 +80,20 @@ ops:
 | `ccgateway_request_duration_seconds` | `endpoint` (proxy, ccp), `connector` (proxy only) | histogram of time to serve a request |
 | `ccgateway_upstream_responses_total` | `connector`, `class` (2xx, 3xx, 4xx, 5xx) | responses from destinations |
 | `ccgateway_inflight_requests` | `endpoint` | requests being served right now |
+| `ccgateway_credential_refresh_total` | `connector`, `result` (retried, unchanged, error) | forced refreshes after a 401, see [reverse-proxy.md](reverse-proxy.md) |
+| `ccgateway_oauth_challenges_total` | `connector`, `reason` (no_token, invalid_token) | sign-in challenges sent to reverse-proxy clients, see [mcp-oidc.md](mcp-oidc.md) |
+| `ccgateway_oauth_metadata_total` | `connector` | protected-resource metadata documents served |
+| `ccgateway_reverse_streams_active` | `connector` | reverse-proxy requests open right now, see [reverse-proxy.md](reverse-proxy.md) |
+| `ccgateway_reverse_streams_ended_total` | `connector`, `reason` (completed, client_gone, idle, max_life, revoked) | why reverse-proxy requests ended |
 | `ccgateway_limited_total` | `endpoint`, `connector`, `reason` | requests refused by a gateway limit, see [limits.md](limits.md) |
 | `ccgateway_cache_events_total` | `event`: hit, miss, revalidated, refetched, refreshed_ahead, error | cache behavior (monotonic across config reloads) |
 | `ccgateway_cache_entries` | `safe` | values currently cached |
 | `ccgateway_safe_limiter_events_total` | `safe`, `event`: waited, throttled, upstream_429 | rate-limit protection |
 | `ccgateway_safe_cooldown_seconds` | `safe` | seconds left on a Safe-imposed pause |
 | `ccgateway_config_loads_total` | `result` (ok, error) | configuration loads, including automatic reloads |
-| `ccgateway_ready` | | 1 when ready for traffic |
+| `ccgateway_ready` | | 1 when ready for traffic (with `spiffe.workload_api`, only once the gateway's first SVID has arrived) |
+| `ccgateway_spiffe_svid_expiry_timestamp_seconds` | | Unix time at which the gateway's own X.509-SVID expires; absent until one arrives. Alert if `time()` gets close to it: rotation has stopped. See [spiffe.md](spiffe.md) |
+| `ccgateway_spiffe_bundle_updates_total` | `source` (workload_api, endpoint, file) | trust bundle updates received; from the Workload API only real changes to the CA set count, not SVID rotations |
 | `ccgateway_build_info` | `version`, `info` | build identity |
 
 Labels are limited to names you configured: a connector, and a caller's configured name. They never contain a secret, a credential, a network address, a certificate or a token.

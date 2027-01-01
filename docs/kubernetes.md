@@ -44,11 +44,11 @@ connectors:
 
 ```powershell
 # from a published release (see releasing.md), or use ./deploy/helm/credential-gateway from a checkout
-helm install gateway oci://ghcr.io/weaverlab-xyz/charts/credential-gateway --version 26.0.0 -n credential-gateway --create-namespace -f values.yaml
+helm install gateway oci://ghcr.io/weaverlab-xyz/charts/credential-gateway --version 26.2.0 -n credential-gateway --create-namespace -f values.yaml
 helm test gateway -n credential-gateway
 ```
 
-Applications then use the `gateway-credential-gateway` Service: proxy port `3128`, CCP port `8443`. Password Safe and Secrets Safe use an API key or OAuth secret mounted from a Secret:
+Applications then use the `gateway-credential-gateway` Service: proxy port `3128`, CCP port `8443`. With `gateway.listeners.reverse.enabled: true` the Service also exposes the reverse proxy on port `8444` for MCP clients that can only be given a URL and a header (see [reverse-proxy.md](reverse-proxy.md)); it uses the same TLS Secret as the CCP endpoint. Behind an ingress or load balancer, turn response buffering off for that port (for ingress-nginx, `nginx.ingress.kubernetes.io/proxy-buffering: "off"`) and allow long idle connections (`proxy-read-timeout`), or server-sent events will stall; set `streamIdleTimeout` so abandoned connections are cleaned up. To let MCP clients sign in with OIDC, set `gateway.listeners.reverse.oauth` (one of `publicURL`, `publicURLEnv` (a variable you set with `extraEnv`) or `publicHosts`, plus `authorizationServers` and `scopes`); each authorization server must be the `jwt.issuer` of a caller, see [mcp-oidc.md](mcp-oidc.md). Password Safe and Secrets Safe use an API key or OAuth secret mounted from a Secret:
 
 ```yaml
 safes:
@@ -63,6 +63,31 @@ secretMounts:
     secretName: ps-credentials
     mountPath: /var/run/secrets/ps
 ```
+
+## SPIFFE: the gateway's own SVID
+
+With a SPIRE agent on the nodes, the gateway can present its own SPIFFE identity and follow the agent's live bundles ([spiffe.md](spiffe.md#the-gateways-own-svid-and-live-bundles-the-workload-api)):
+
+```yaml
+spiffe:
+  workloadApi:
+    socket: unix:///spiffe-workload-api/spire-agent.sock
+    mount: {type: csi}          # the SPIFFE CSI driver (csi.spiffe.io); or hostPath, or none to mount it yourself
+gateway:
+  listeners:
+    ccp: {tlsSpiffe: true}      # no gateway.tls.existingSecret needed for a listener that sets this
+    reverse: {enabled: true, tlsSpiffe: true}
+```
+
+- The chart mounts the agent's socket directory read-only at `mount.path` (default `/spiffe-workload-api`); the socket must be a file under it. `mount.type: hostPath` mounts `mount.hostPath` (default `/run/spire/agent-sockets`) from the node instead. A `tcp://` address needs no volume.
+- Register the gateway's pod with SPIRE (for example by namespace and service account) so the agent issues it an SVID. **The pod is not ready until the first SVID arrives** (`/readyz`), so a missing registration shows as pods that never become ready, not as an outage.
+- The console, if enabled, still uses `gateway.tls.existingSecret`.
+- `tlsSpiffe` changes the listener setup and restarts the pods; changing the socket address alone reloads live. The `ci/spiffe-values.yaml` fixture is the tested example.
+- **Not verified:** the CSI driver and the mount in a real cluster, a real SPIRE agent, and Windows nodes (use `tcp://` or `npipe:` there).
+
+## SPIFFE: signing in to Workload Credentials
+
+Instead of a projected service-account token, a `spiffe-helper` sidecar can keep a SPIRE JWT-SVID in a memory-backed volume shared with the gateway (`spiffeHelper`, which reuses the `spiffe.workloadApi` socket above). Point the Safe's `token_file` at `<spiffeHelper.mountPath>/<fileName>` (default `/var/run/secrets/spiffe-jwt/token`). The chart has no default image: set `spiffeHelper.image.repository` and `tag` to one you have verified. This only works if your Workload Credentials site trusts the SPIRE issuer, which the gateway cannot check; read [spiffe.md](spiffe.md#signing-in-to-a-workload-credentials-safe-with-a-jwt-svid) first, including the test procedure. `ci/spiffe-helper-values.yaml` is the tested example. **Not verified:** a real spiffe-helper and a real site.
 
 ## Scaling and the rate limit
 

@@ -24,6 +24,9 @@ spec:
         {{- if .Values.rollOnRestartOnlyChanges }}
         checksum/restart-only-settings: {{ include "cg.restartChecksum" . }}
         {{- end }}
+        {{- if .Values.spiffeHelper.enabled }}
+        checksum/spiffe-helper: {{ include "cg.spiffeHelperConfig" . | sha256sum }}
+        {{- end }}
         {{- if .Values.monitoring.prometheusAnnotations }}
         prometheus.io/scrape: "true"
         prometheus.io/port: {{ .Values.gateway.listeners.ops.port | quote }}
@@ -63,6 +66,10 @@ spec:
             {{- if .Values.gateway.listeners.ccp.enabled }}
             - name: ccp
               containerPort: {{ .Values.gateway.listeners.ccp.port }}
+            {{- end }}
+            {{- if .Values.gateway.listeners.reverse.enabled }}
+            - name: reverse
+              containerPort: {{ .Values.gateway.listeners.reverse.port }}
             {{- end }}
             - name: ops
               containerPort: {{ .Values.gateway.listeners.ops.port }}
@@ -114,12 +121,38 @@ spec:
             {{- if .Values.workloadIdentity.enabled }}
             - {name: workload-identity, mountPath: {{ .Values.workloadIdentity.mountPath }}, readOnly: true}
             {{- end }}
+            {{- if .Values.spiffeHelper.enabled }}
+            - {name: spiffe-jwt, mountPath: {{ .Values.spiffeHelper.mountPath }}, readOnly: true}
+            {{- end }}
+            {{- if include "cg.spiffeMount" . }}
+            - {name: spiffe-workload-api, mountPath: {{ default "/spiffe-workload-api" (dig "workloadApi" "mount" "path" "" .Values.spiffe) }}, readOnly: true}
+            {{- end }}
             {{- range .Values.secretMounts }}
             - {name: {{ printf "secret-%s" .name }}, mountPath: {{ .mountPath }}, readOnly: true}
             {{- end }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+        {{- if .Values.spiffeHelper.enabled }}
+        {{- $h := .Values.spiffeHelper }}
+        # Keeps a JWT-SVID (audience = the Workload Credentials site ID) fresh in the shared memory volume.
+        - name: spiffe-helper
+          image: "{{ $h.image.repository }}:{{ $h.image.tag }}"
+          imagePullPolicy: {{ $h.image.pullPolicy }}
+          {{- with $h.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          args: ["-config", "/etc/spiffe-helper/helper.conf"]
+          resources:
+            {{- toYaml $h.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml $h.securityContext | nindent 12 }}
+          volumeMounts:
+            - {name: spiffe-helper-config, mountPath: /etc/spiffe-helper, readOnly: true}
+            - {name: spiffe-jwt, mountPath: /spiffe-jwt}
+            - {name: spiffe-workload-api, mountPath: {{ default "/spiffe-workload-api" (dig "workloadApi" "mount" "path" "" .Values.spiffe) }}, readOnly: true}
+        {{- end }}
       volumes:
         - name: config
           configMap:
@@ -160,6 +193,26 @@ spec:
                   audience: {{ .Values.workloadIdentity.audience | quote }}
                   expirationSeconds: {{ .Values.workloadIdentity.expirationSeconds }}
                   path: token
+        {{- end }}
+        {{- if .Values.spiffeHelper.enabled }}
+        - name: spiffe-helper-config
+          configMap:
+            name: {{ include "cg.fullname" . }}-spiffe-helper
+        - name: spiffe-jwt
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        {{- end }}
+        {{- if include "cg.spiffeMount" . }}
+        {{- $m := dig "workloadApi" "mount" dict .Values.spiffe }}
+        - name: spiffe-workload-api
+          {{- if eq (default "csi" $m.type) "hostPath" }}
+          hostPath:
+            path: {{ default "/run/spire/agent-sockets" $m.hostPath }}
+            type: Directory
+          {{- else }}
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true
+          {{- end }}
         {{- end }}
         {{- range .Values.secretMounts }}
         - name: {{ printf "secret-%s" .name }}

@@ -71,10 +71,73 @@
                 "enabled": {
                   "type": "boolean"
                 },
+                "tlsSpiffe": {
+                  "type": "boolean"
+                },
                 "port": {
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 65535
+                }
+              }
+            },
+            "reverse": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "tlsSpiffe": {
+                  "type": "boolean"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "proxyProtocol": {
+                  "type": "boolean"
+                },
+                "allowedOrigins": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "maxStreamLife": {
+                  "type": "string"
+                },
+                "streamIdleTimeout": {
+                  "type": "string"
+                },
+                "oauth": {
+                  "type": "object",
+                  "properties": {
+                    "publicURL": {
+                      "type": "string"
+                    },
+                    "publicURLEnv": {
+                      "type": "string"
+                    },
+                    "publicHosts": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "authorizationServers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "scopes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               }
             },
@@ -124,6 +187,49 @@
         }
       }
     },
+    "spiffe": {
+      "type": "object",
+      "properties": {
+        "workloadApi": {
+          "type": "object",
+          "properties": {
+            "socket": {
+              "type": "string"
+            },
+            "mount": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "enum": [
+                    "csi",
+                    "hostPath",
+                    "none"
+                  ]
+                },
+                "path": {
+                  "type": "string"
+                },
+                "hostPath": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "jwt_audience": {
+          "type": "string"
+        },
+        "trust_domains": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ]
+          }
+        }
+      }
+    },
     "callers": {
       "type": "array",
       "items": {
@@ -167,6 +273,48 @@
         "expirationSeconds": {
           "type": "integer",
           "minimum": 600
+        }
+      }
+    },
+    "spiffeHelper": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "pullPolicy": {
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          }
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "audience": {
+          "type": "string"
+        },
+        "fileName": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "mountPath": {
+          "type": "string"
         }
       }
     },

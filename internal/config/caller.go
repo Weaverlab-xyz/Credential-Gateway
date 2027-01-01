@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
@@ -37,6 +39,10 @@ type Caller struct {
 	// JWT accepts a signed identity token from an OIDC issuer: a Kubernetes service-account token,
 	// a cloud VM or container identity token, a CI job token, a SPIFFE JWT-SVID.
 	JWT *JWTMatch `yaml:"jwt,omitempty"`
+
+	// Spiffe matches a workload by SPIFFE ID, from an X.509-SVID (client certificate) or a JWT-SVID (bearer
+	// token) verified against a trust domain listed in the spiffe section.
+	Spiffe *SpiffeMatch `yaml:"spiffe,omitempty"`
 
 	// AuditClaims names verified identity-token claims to record in the audit log with each request
 	// (for example azp, an agent id, a run id). Only claims listed here are logged.
@@ -81,12 +87,49 @@ type JWTMatch struct {
 	JWKSURL  string `yaml:"jwks_url,omitempty"`  // fetch the key set from here instead
 	JWKSFile string `yaml:"jwks_file,omitempty"` // or read it from a file (private clusters)
 	CAFile   string `yaml:"ca_file,omitempty"`   // CA that signed the issuer's TLS certificate
+	// Algs are the signing algorithms accepted for this issuer. Default: RS256, RS384, RS512, ES256,
+	// ES384, PS256. Narrow it to what the issuer really uses, or add ES512, PS384, PS512 or EdDSA.
+	Algs []string `yaml:"algs,omitempty"`
 
 	// At least one of these is required, otherwise every token the issuer signs would match.
-	Subject       []string          `yaml:"subject,omitempty"`        // exact sub
-	SubjectPrefix []string          `yaml:"subject_prefix,omitempty"` // sub prefix
-	Claims        map[string]string `yaml:"claims,omitempty"`         // other string claims that must equal
+	Subject       []string `yaml:"subject,omitempty"`        // exact sub
+	SubjectPrefix []string `yaml:"subject_prefix,omitempty"` // sub prefix
+	// Claims are other claims the token must carry: every listed claim must match. A value is one string or a
+	// list (any of). A string claim matches when equal; an array claim (groups, roles) when it contains the
+	// value; the scope claims scope and scp also match one item of a space-separated list.
+	Claims map[string]ClaimValues `yaml:"claims,omitempty"`
 }
+
+// ClaimValues is one wanted claim value or several (any of). In YAML it is a string or a list of strings.
+type ClaimValues []string
+
+// UnmarshalYAML accepts a scalar or a list.
+func (c *ClaimValues) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		*c = ClaimValues{n.Value}
+		return nil
+	case yaml.SequenceNode:
+		var l []string
+		if err := n.Decode(&l); err != nil {
+			return err
+		}
+		*c = l
+		return nil
+	}
+	return fmt.Errorf("a claim value must be a string or a list of strings")
+}
+
+// MarshalYAML writes a single value as a scalar, so a configuration round-trips unchanged.
+func (c ClaimValues) MarshalYAML() (any, error) {
+	if len(c) == 1 {
+		return c[0], nil
+	}
+	return []string(c), nil
+}
+
+// maxClaimValues bounds how many alternatives one claim may list.
+const maxClaimValues = 64
 
 // parseNetOrIP accepts "10.0.0.0/8" or a single address.
 func parseNetOrIP(s string) (*net.IPNet, error) {
@@ -105,7 +148,7 @@ func parseNetOrIP(s string) (*net.IPNet, error) {
 }
 
 func (c *Caller) validate() error {
-	hasCert := c.CertCN != "" || len(c.CertDNS) > 0 || len(c.CertURI) > 0 || len(c.CertURIPrefix) > 0
+	hasCert := c.CertCN != "" || len(c.CertDNS) > 0 || len(c.CertURI) > 0 || len(c.CertURIPrefix) > 0 || c.Spiffe != nil
 	if !hasCert && c.AppID == "" && len(c.CIDRs) == 0 && c.TokenEnv == "" && c.TokenFile == "" && c.JWT == nil {
 		return fmt.Errorf("caller %q needs at least one identifier: cidrs, cert_cn / cert_dns / cert_uri / cert_uri_prefix, token_env / token_file, jwt, or app_id", c.Name)
 	}
@@ -153,7 +196,27 @@ func httpsOrLoopback(u *url.URL) bool {
 	return u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname()))
 }
 
+// DefaultJWTAlgs are the signing algorithms accepted when a caller's jwt.algs is empty.
+var DefaultJWTAlgs = []string{"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}
+
+// supportedJWTAlgs are the algorithms the gateway's JOSE library can verify.
+var supportedJWTAlgs = map[string]bool{"RS256": true, "RS384": true, "RS512": true, "ES256": true, "ES384": true,
+	"ES512": true, "PS256": true, "PS384": true, "PS512": true, "EdDSA": true}
+
+// AlgList is the algorithms to accept: jwt.algs, or the defaults.
+func (j *JWTMatch) AlgList() []string {
+	if len(j.Algs) > 0 {
+		return j.Algs
+	}
+	return DefaultJWTAlgs
+}
+
 func (j *JWTMatch) validate(caller string) error {
+	for _, a := range j.Algs {
+		if !supportedJWTAlgs[a] {
+			return fmt.Errorf("caller %q: jwt.algs: %q is not a supported algorithm (RS256/384/512, ES256/384/512, PS256/384/512, EdDSA; \"none\" and HMAC are never accepted)", caller, a)
+		}
+	}
 	if j.Issuer == "" || j.Audience == "" {
 		return fmt.Errorf("caller %q: jwt needs issuer and audience", caller)
 	}
@@ -171,6 +234,16 @@ func (j *JWTMatch) validate(caller string) error {
 		ju, err := url.Parse(j.JWKSURL)
 		if err != nil || ju.Host == "" || !httpsOrLoopback(ju) {
 			return fmt.Errorf("caller %q: jwt.jwks_url must be https", caller)
+		}
+	}
+	for k, vals := range j.Claims {
+		if len(vals) == 0 || len(vals) > maxClaimValues {
+			return fmt.Errorf("caller %q: jwt.claims.%s needs between 1 and %d values", caller, k, maxClaimValues)
+		}
+		for _, v := range vals {
+			if v == "" {
+				return fmt.Errorf("caller %q: jwt.claims.%s must not contain an empty value", caller, k)
+			}
 		}
 	}
 	if len(j.Subject) == 0 && len(j.SubjectPrefix) == 0 && len(j.Claims) == 0 {

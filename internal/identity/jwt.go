@@ -17,9 +17,8 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/tlsutil"
 )
-
-var jwtAlgs = []string{"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}
 
 // jwtResult is a verified token's claims.
 type jwtResult struct {
@@ -68,8 +67,7 @@ func subjectAndClaimsMatch(j *config.JWTMatch, res *jwtResult) bool {
 		}
 	}
 	for k, want := range j.Claims {
-		got, _ := res.claims[k].(string)
-		if got == "" || got != want {
+		if !claimHasAny(res.claims, k, want) {
 			return false
 		}
 	}
@@ -115,7 +113,7 @@ func (jv *jwtVerifier) get() (*oidc.IDTokenVerifier, error) {
 }
 
 func (jv *jwtVerifier) httpClient() (*http.Client, error) {
-	tc := &tls.Config{MinVersion: tls.VersionTLS12}
+	tc := tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12})
 	if jv.cfg.CAFile != "" {
 		pem, err := os.ReadFile(jv.cfg.CAFile)
 		if err != nil {
@@ -138,10 +136,10 @@ func (jv *jwtVerifier) build() (*oidc.IDTokenVerifier, error) {
 	ctx := oidc.ClientContext(context.Background(), hc)
 	// The key set keeps this context, so its fetches (and only those) are rate limited.
 	keyCtx := oidc.ClientContext(context.Background(), throttledClient(hc))
-	oc := &oidc.Config{ClientID: jv.cfg.Audience, SupportedSigningAlgs: jwtAlgs}
+	oc := &oidc.Config{ClientID: jv.cfg.Audience, SupportedSigningAlgs: jv.cfg.AlgList()}
 	switch {
 	case jv.cfg.JWKSFile != "":
-		return oidc.NewVerifier(jv.cfg.Issuer, &fileKeySet{path: jv.cfg.JWKSFile}, oc), nil
+		return oidc.NewVerifier(jv.cfg.Issuer, &fileKeySet{path: jv.cfg.JWKSFile, algs: jv.cfg.AlgList()}, oc), nil
 	case jv.cfg.JWKSURL != "":
 		return oidc.NewVerifier(jv.cfg.Issuer, oidc.NewRemoteKeySet(keyCtx, jv.cfg.JWKSURL), oc), nil
 	default:
@@ -190,6 +188,7 @@ func (jv *jwtVerifier) verify(raw string) *jwtResult {
 // ConfigMap or Secret and mount it.
 type fileKeySet struct {
 	path string
+	algs []string
 
 	mu    sync.Mutex
 	mtime time.Time
@@ -219,8 +218,8 @@ func (f *fileKeySet) keys() ([]jose.JSONWebKey, error) {
 }
 
 func (f *fileKeySet) VerifySignature(_ context.Context, raw string) ([]byte, error) {
-	algs := make([]jose.SignatureAlgorithm, 0, len(jwtAlgs))
-	for _, a := range jwtAlgs {
+	algs := make([]jose.SignatureAlgorithm, 0, len(f.algs))
+	for _, a := range f.algs {
 		algs = append(algs, jose.SignatureAlgorithm(a))
 	}
 	jws, err := jose.ParseSignedCompact(raw, algs)

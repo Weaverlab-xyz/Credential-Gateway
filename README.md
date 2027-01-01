@@ -25,6 +25,7 @@ Adding an application is a connector file (or a form in the console), with no co
 ## What it gives you
 
 - **Credentials the application never holds.** Through the proxy a workload calls an API and never holds the key. Where it must receive a credential, CCP delivers it just in time, short-lived and logged.
+- **A URL for clients that cannot use a proxy.** A reverse-proxy listener fronts a bearer-token API or MCP server: the client calls the gateway with its own identity and the gateway adds the upstream's token from a Safe. → [reverse-proxy.md](docs/reverse-proxy.md) MCP clients can sign in with OIDC ([guide](docs/mcp-oidc.md)). Workloads with SPIFFE SVIDs can be callers by SPIFFE ID ([guide](docs/spiffe.md)).
 - **Strong caller identity.** Network range, client certificate (name, DNS or SPIFFE ID), shared token, and identity tokens from Kubernetes, cloud VMs and CI; every identifier you set must match. Default deny. → [caller-identity.md](docs/caller-identity.md)
 - **Control over agents and jobs.** Limits per caller and per agent run, time-boxed access, a kill switch that also takes back cached secrets and leases, and human approval for sensitive credentials. → [agents.md](docs/agents.md), [limits.md](docs/limits.md), [approvals.md](docs/approvals.md)
 - **Attribution.** Every audit record names the verified actor and, separately, what the client claimed; request and trace IDs follow the request to the destination; records can be forwarded to a SIEM. → [audit-sinks.md](docs/audit-sinks.md)
@@ -70,6 +71,7 @@ Other commands: `ccgateway check` (says whether a config would start and each Sa
 | Decide who may call, and for how long | [caller-identity.md](docs/caller-identity.md), [approvals.md](docs/approvals.md), [limits.md](docs/limits.md) |
 | Use it for AI agents and other non-human identities | [agents.md](docs/agents.md) |
 | Run it | [deployment.md](docs/deployment.md) (Linux, Windows, container), [kubernetes.md](docs/kubernetes.md), [operations.md](docs/operations.md), [caching.md](docs/caching.md) |
+| Plan for post-quantum cryptography | [post-quantum.md](docs/post-quantum.md) |
 | Watch and audit it | [operations.md](docs/operations.md) (probes, metrics, tracing), [audit-sinks.md](docs/audit-sinks.md) |
 | Automate it | [management-api.md](docs/management-api.md) (OpenAPI, Swagger UI, OAuth 2.0) |
 | Understand the risks, and what has been verified | [threat-model.md](docs/threat-model.md), [verification.md](docs/verification.md) |

@@ -44,10 +44,11 @@ type Event struct {
 
 // Actor is the workload behind a request, as far as the gateway could verify.
 type Actor struct {
-	Subject string            `json:"subject,omitempty"`
-	Issuer  string            `json:"issuer,omitempty"`
-	Via     []string          `json:"via,omitempty"`
-	Claims  map[string]string `json:"claims,omitempty"`
+	Subject  string            `json:"subject,omitempty"`
+	SpiffeID string            `json:"spiffe_id,omitempty"` // the device or workload, when Subject is a person's token subject
+	Issuer   string            `json:"issuer,omitempty"`
+	Via      []string          `json:"via,omitempty"`
+	Claims   map[string]string `json:"claims,omitempty"`
 }
 
 type Logger struct {
@@ -318,7 +319,7 @@ func clipEvent(e Event) Event {
 	e.Ref, e.Asserted = clipMap(e.Ref), clipMap(e.Asserted)
 	if e.Actor != nil {
 		a := *e.Actor
-		a.Subject, a.Issuer, a.Claims = clip(a.Subject), clip(a.Issuer), clipMap(a.Claims)
+		a.Subject, a.SpiffeID, a.Issuer, a.Claims = clip(a.Subject), clip(a.SpiffeID), clip(a.Issuer), clipMap(a.Claims)
 		if len(a.Via) > maxMapKeys {
 			a.Via = a.Via[:maxMapKeys]
 		}

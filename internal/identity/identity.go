@@ -21,10 +21,12 @@ import (
 	"encoding/base64"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/spiffe"
 )
 
 // Kind says which endpoint a request arrived on; it decides where a presented token is read from.
@@ -43,6 +45,7 @@ type Matcher struct {
 	callers  []config.Caller
 	trusted  []*net.IPNet
 	verifier map[string]*jwtVerifier
+	sp       *spiffe.Authority // nil unless the spiffe section is configured
 	log      func(format string, args ...any)
 	// Now is the clock for time-boxed callers; nil means time.Now (tests set it).
 	Now func() time.Time
@@ -60,7 +63,7 @@ func NewMatcher(cfg *config.Config, logf func(format string, args ...any)) *Matc
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	m := &Matcher{callers: cfg.Callers, trusted: cfg.TrustedNets(), verifier: map[string]*jwtVerifier{}, log: logf}
+	m := &Matcher{callers: cfg.Callers, trusted: cfg.TrustedNets(), verifier: map[string]*jwtVerifier{}, log: logf, sp: spiffe.Configure(cfg.Spiffe, logf)}
 	for i := range m.callers {
 		if j := m.callers[i].JWT; j != nil {
 			k := verifierKey(j)
@@ -78,12 +81,16 @@ type ctxKey struct{}
 // name but the workload behind it. It is written to the audit log so an action can be traced to a
 // specific agent, pod or job.
 type Actor struct {
-	Subject string            `json:"subject,omitempty"` // a verified token's sub, or a certificate's URI or common name
-	Issuer  string            `json:"issuer,omitempty"`  // the token issuer
-	Via     []string          `json:"via,omitempty"`     // what was checked: cidr, cert, token, jwt, app_id
-	Claims  map[string]string `json:"claims,omitempty"`  // only the claims the caller lists in audit_claims
+	Subject string `json:"subject,omitempty"` // a verified token's sub, or a certificate's URI or common name
+	Issuer  string `json:"issuer,omitempty"`  // the token issuer
+	// SpiffeID is the verified SPIFFE ID. It is kept apart from Subject because a caller that also needs a token
+	// has the token's subject there: Subject is then the person, SpiffeID the device they are on.
+	SpiffeID string            `json:"spiffe_id,omitempty"`
+	Via      []string          `json:"via,omitempty"`    // what was checked: cidr, cert, token, jwt, app_id
+	Claims   map[string]string `json:"claims,omitempty"` // only the claims the caller lists in audit_claims
 
-	// Expires is when the credential this identity rests on stops being valid (a token's exp). Zero when it has no end.
+	// Expires is when the first of the credentials this identity rests on stops being valid (a token's exp, an
+	// SVID's end). Zero when it has no end.
 	Expires time.Time `json:"-"`
 }
 
@@ -161,6 +168,16 @@ type presented struct {
 	cert    *x509.Certificate
 	token   string
 	jwtDone map[string]*jwtResult
+	chain   []*x509.Certificate // the client's certificate chain, if it sent one
+	sp      *spiffeIdentity     // the verified SPIFFE identity, once looked for
+}
+
+// spiffeIdentity is a request's verified SPIFFE ID, from a client certificate or a JWT-SVID.
+type spiffeIdentity struct {
+	id  string
+	via string
+	exp time.Time
+	ok  bool
 }
 
 // Match returns the names of all callers whose configured identifiers all match. appID comes from
@@ -171,10 +188,7 @@ func (m *Matcher) Match(r *http.Request, appID string, kind Kind) []string {
 
 // Identify is Match with the actor behind each matched caller.
 func (m *Matcher) Identify(r *http.Request, appID string, kind Kind) []Result {
-	p := &presented{ip: m.ClientIP(r), token: bearer(r, kind), jwtDone: map[string]*jwtResult{}}
-	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 && len(r.TLS.PeerCertificates) > 0 {
-		p.cert = r.TLS.PeerCertificates[0]
-	}
+	p := m.present(r, kind)
 	var out []Result
 	for i := range m.callers {
 		if actor, ok := m.matches(&m.callers[i], p, appID); ok {
@@ -186,6 +200,44 @@ func (m *Matcher) Identify(r *http.Request, appID string, kind Kind) []Result {
 		}
 	}
 	return out
+}
+
+// present collects what a request offers to identify itself.
+func (m *Matcher) present(r *http.Request, kind Kind) *presented {
+	p := &presented{ip: m.ClientIP(r), token: bearer(r, kind), jwtDone: map[string]*jwtResult{}}
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		p.chain = r.TLS.PeerCertificates
+	}
+	if r.TLS != nil && len(r.TLS.VerifiedChains) > 0 && len(r.TLS.PeerCertificates) > 0 {
+		p.cert = r.TLS.PeerCertificates[0]
+		if m.sp != nil && !m.sp.TrustedIfSpiffe(p.chain) {
+			p.cert = nil // a SPIFFE ID in a configured trust domain counts only when that domain's bundle vouches for it
+		}
+	}
+	return p
+}
+
+// LacksOnlySpiffeID reports whether the request's token satisfies one of the allowed callers and the only thing
+// missing is that caller's SPIFFE ID: a person who is signed in, but on a device that did not prove itself.
+// Signing in again would not help them, so they must not be told to.
+func (m *Matcher) LacksOnlySpiffeID(r *http.Request, allowed []string, kind Kind) bool {
+	var p *presented
+	for _, c := range m.callers {
+		if c.Spiffe == nil || c.JWT == nil || !slices.Contains(allowed, c.Name) {
+			continue
+		}
+		if p == nil {
+			p = m.present(r, kind)
+		}
+		if _, full := m.matches(&c, p, ""); full {
+			continue
+		}
+		c.Spiffe = nil // c is a copy
+		if _, ok := m.matches(&c, p, ""); ok {
+			return true
+		}
+	}
+	return false
 }
 
 const maxClaimLen = 128
@@ -223,6 +275,15 @@ func (m *Matcher) matches(c *config.Caller, p *presented, appID string) (Actor, 
 			a.Subject = p.cert.Subject.CommonName
 		}
 	}
+	if c.Spiffe != nil {
+		sid := m.spiffeOf(p)
+		if !sid.ok || !spiffeMatches(c.Spiffe, sid.id) {
+			return a, false
+		}
+		a.Via = append(a.Via, sid.via)
+		a.Subject, a.SpiffeID = sid.id, sid.id
+		a.Expires = sid.exp
+	}
 	if c.TokenEnv != "" || c.TokenFile != "" {
 		if !tokenMatches(c, p.token) {
 			return a, false
@@ -236,7 +297,10 @@ func (m *Matcher) matches(c *config.Caller, p *presented, appID string) (Actor, 
 		}
 		a.Via = append(a.Via, "jwt")
 		a.Subject, a.Issuer = res.sub, c.JWT.Issuer
-		a.Expires = res.exp
+		// With a SPIFFE identity as well (a device and a person), the identification ends when the first of them does.
+		if a.Expires.IsZero() || (!res.exp.IsZero() && res.exp.Before(a.Expires)) {
+			a.Expires = res.exp
+		}
 		for _, k := range c.AuditClaims {
 			if v, ok := res.claims[k].(string); ok && v != "" {
 				if a.Claims == nil {
@@ -247,6 +311,44 @@ func (m *Matcher) matches(c *config.Caller, p *presented, appID string) (Actor, 
 		}
 	}
 	return a, true
+}
+
+// spiffeOf finds the request's verified SPIFFE identity: the client certificate when it is an X.509-SVID the
+// trust domain's bundle vouches for, otherwise a bearer JWT-SVID. Computed once per request.
+func (m *Matcher) spiffeOf(p *presented) *spiffeIdentity {
+	if p.sp != nil {
+		return p.sp
+	}
+	p.sp = &spiffeIdentity{}
+	if m.sp == nil {
+		return p.sp
+	}
+	if len(p.chain) > 0 {
+		if id, exp, err := m.sp.VerifyX509(p.chain); err == nil {
+			p.sp = &spiffeIdentity{id: id.String(), via: "spiffe-x509", exp: exp, ok: true}
+			return p.sp
+		}
+	}
+	if strings.Count(p.token, ".") == 2 {
+		if id, exp, err := m.sp.VerifyJWT(p.token); err == nil {
+			p.sp = &spiffeIdentity{id: id.String(), via: "spiffe-jwt", exp: exp, ok: true}
+		}
+	}
+	return p.sp
+}
+
+func spiffeMatches(r *config.SpiffeMatch, id string) bool {
+	for _, want := range r.ID {
+		if id == want {
+			return true
+		}
+	}
+	for _, pre := range r.IDPrefix {
+		if strings.HasPrefix(id, pre) {
+			return true
+		}
+	}
+	return false
 }
 
 // Clean shortens s to n bytes and removes control characters, for text a client supplied that is

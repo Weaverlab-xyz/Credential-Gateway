@@ -70,12 +70,17 @@ type Connector struct {
 	// (an API that echoes the key in an error message, a debug page). The response is held in memory
 	// and scanned, so it is not streamed; one larger than ScrubMaxBytes (default 2 MiB) is refused
 	// rather than passed on unscanned. Off by default.
+	// RefreshOn401 re-reads the credential from the Safe and sends the request once more when the destination
+	// answers 401 and the value has changed (it was rotated since it was cached). Off by default.
+	RefreshOn401      bool  `yaml:"refresh_on_401,omitempty"`
 	ScrubResponseBody bool  `yaml:"scrub_response_body,omitempty"`
 	ScrubMaxBytes     int64 `yaml:"scrub_max_bytes,omitempty"`
 	// AllowInternalUpstream lets this connector reach loopback, link-local and cloud-metadata
 	// addresses. Off by default so a connector (or a DNS name) cannot be turned against the
 	// gateway's own services or the instance metadata endpoint.
 	AllowInternalUpstream bool `yaml:"allow_internal_upstream,omitempty"`
+	// Reverse also serves this connector on the reverse-proxy listener (see Reverse).
+	Reverse Reverse `yaml:"reverse,omitempty"`
 }
 
 // Limits for one connector. Rates are the whole fleet's budget in requests per second (each
@@ -109,6 +114,9 @@ func (c *Connector) validate() error {
 		return err
 	}
 	if err := c.validateRouting(); err != nil {
+		return err
+	}
+	if err := c.validateReverse(); err != nil {
 		return err
 	}
 	if err := c.Approval.Validate("connector " + c.Name); err != nil {
@@ -255,6 +263,9 @@ func Load(dir string) (*Set, error) {
 		s.list = append(s.list, &cc)
 	}
 	if err := s.checkOverlaps(); err != nil {
+		return nil, err
+	}
+	if err := s.checkReversePaths(); err != nil {
 		return nil, err
 	}
 	return s, nil

@@ -40,6 +40,10 @@ callers:
     cidrs: ["10.0.0.0/8"]
 ```
 
+### SPIFFE identity (SVIDs, with bundle rotation)
+
+If your workloads get SVIDs from SPIRE, a `spiffe` caller rule matches an X.509-SVID over mutual TLS or a JWT-SVID as the bearer token, and the gateway follows the trust domain's bundle so key rotation needs no change. See [spiffe.md](spiffe.md).
+
 ## Shared token
 
 ```powershell
@@ -66,6 +70,8 @@ On the proxy this travels in clear over plain HTTP unless the path to the gatewa
 
 The workload presents a signed token from an OpenID Connect issuer. The gateway checks the signature, issuer, audience and expiry, then your `subject`, `subject_prefix` and `claims` rules. At least one such rule is required: otherwise every token the issuer signs would match.
 
+`claims` lists other claims the token must carry; every listed claim must match. Give one value or a list (any of). A string claim matches when it is equal (case-sensitive); an array claim such as `groups` or `roles` matches when it contains a wanted value; and the scope claims `scope` and `scp` also match one item of a space-separated list. Other strings are never split. A missing or empty claim does not match. For example, `claims: {groups: [mcp-users, mcp-admins], scp: mcp.access}` accepts a token in either group that carries the `mcp.access` scope.
+
 ```yaml
 callers:
   - name: billing-pods
@@ -75,7 +81,7 @@ callers:
       subject_prefix: ["system:serviceaccount:billing:"]
 ```
 
-The token goes in the same headers as a shared token (CCP: `Authorization`, proxy: `Proxy-Authorization`). Keys come from the issuer's discovery document by default. If the issuer is not reachable from the gateway, use `jwks_url`, or `jwks_file` with an exported key set (re-read when the file changes), and `ca_file` for a private CA.
+The token goes in the same headers as a shared token (CCP: `Authorization`, proxy: `Proxy-Authorization`). Keys come from the issuer's discovery document by default. If the issuer is not reachable from the gateway, use `jwks_url`, or `jwks_file` with an exported key set (re-read when the file changes), and `ca_file` for a private CA. Signing algorithms accepted by default are RS256, RS384, RS512, ES256, ES384 and PS256; set `algs` on the `jwt` block to narrow that to what your issuer really uses, or to add ES512, PS384, PS512 or EdDSA. `none` and HMAC algorithms are never accepted.
 
 | Where the application runs | Token | Issuer |
 |---|---|---|

@@ -20,6 +20,8 @@ import (
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/auditsink"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/config"
 	"github.com/Weaverlab-xyz/Credential-Gateway/internal/metrics"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/spiffe"
+	"github.com/Weaverlab-xyz/Credential-Gateway/internal/tlsutil"
 )
 
 // listener is one bound port and how to serve it.
@@ -50,6 +52,12 @@ func run(ctx context.Context, cfgPath string) error {
 		return err
 	}
 	setupLogging(cfg.LogFormat)
+	if err := tlsutil.SetPolicy(cfg.TLS.KeyExchange); err != nil {
+		return err
+	}
+	if p := tlsutil.Policy(); p != tlsutil.Default {
+		log.Printf("TLS key exchange policy: %s", p)
+	}
 	warnInsecureFiles(cfg)
 	al, err := audit.Open(cfg.AuditFile)
 	if err != nil {
@@ -82,7 +90,7 @@ func run(ctx context.Context, cfgPath string) error {
 	var ready atomic.Bool
 	metrics.Default.Gauge("ccgateway_ready", "1 when the gateway is ready for traffic.", func() []metrics.Sample {
 		v := 0.0
-		if ready.Load() {
+		if ready.Load() && spiffe.Ready() {
 			v = 1
 		}
 		return []metrics.Sample{{Value: v}}
@@ -149,7 +157,7 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 		}
 		srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, TLSConfig: tlsCfg}
 		l := listener{name: name, ln: ln, srv: srv}
-		if cert != "" {
+		if tlsCfg != nil {
 			l.serve = func() error { log.Printf("%s listening on https://%s", name, addr); return srv.ServeTLS(ln, cert, key) }
 		} else {
 			l.serve = func() error { log.Printf("%s listening on http://%s", name, addr); return srv.Serve(ln) }
@@ -165,18 +173,36 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 			log.Printf("WARNING: CCP endpoint on plain HTTP %s (lab use only)", cfg.CCP.Listen)
 			cert, key = "", ""
 		} else {
-			tc = &tls.Config{MinVersion: tls.VersionTLS12}
-			if cfg.CCP.ClientCA != "" {
-				pem, err := os.ReadFile(cfg.CCP.ClientCA)
-				if err != nil {
-					return nil, err
-				}
-				pool := x509.NewCertPool()
-				pool.AppendCertsFromPEM(pem)
-				tc.ClientCAs, tc.ClientAuth = pool, tls.VerifyClientCertIfGiven
+			tc = tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12})
+			if cfg.CCP.TLSSpiffe {
+				tc.GetCertificate = spiffe.ServerCertificate
+			}
+			if err := clientCerts(tc, cfg.CCP.ClientCA, cfg.Spiffe.Configured()); err != nil {
+				return nil, err
 			}
 		}
 		if err := add("CCP endpoint", cfg.CCP.Listen, a.CCPHandler(), tc, cert, key, cfg.CCP.ProxyProtocol); err != nil {
+			return nil, err
+		}
+	}
+	if rc := cfg.Reverse; rc.Enabled() {
+		var tc *tls.Config
+		cert, key := rc.CertFile, rc.KeyFile
+		if rc.Insecure {
+			log.Printf("WARNING: reverse proxy on plain HTTP %s (lab use only, or behind a load balancer that ends TLS)", rc.Listen)
+			cert, key = "", ""
+		} else {
+			tc = tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12})
+			if rc.TLSSpiffe {
+				tc.GetCertificate = spiffe.ServerCertificate
+			}
+			if err := clientCerts(tc, rc.ClientCA, cfg.Spiffe.Configured()); err != nil {
+				closeAll()
+				return nil, err
+			}
+		}
+		if err := add("reverse proxy", rc.Listen, a.ReverseHandler(), tc, cert, key, rc.ProxyProtocol); err != nil {
+			closeAll()
 			return nil, err
 		}
 	}
@@ -188,11 +214,15 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 	}
 	if cfg.Admin.Listen != "" {
 		cert, key := cfg.Admin.CertFile, cfg.Admin.KeyFile
+		var adminTLS *tls.Config
+		if !cfg.Admin.Insecure {
+			adminTLS = tlsutil.Apply(&tls.Config{MinVersion: tls.VersionTLS12})
+		}
 		if cfg.Admin.Insecure {
 			log.Printf("WARNING: admin console on plain HTTP %s (lab use only)", cfg.Admin.Listen)
 			cert, key = "", ""
 		}
-		if err := add("admin console", cfg.Admin.Listen, (&admin.Server{App: a}).Routes(), nil, cert, key, false); err != nil {
+		if err := add("admin console", cfg.Admin.Listen, (&admin.Server{App: a}).Routes(), adminTLS, cert, key, false); err != nil {
 			closeAll()
 			return nil, err
 		}
@@ -201,7 +231,8 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 		mux := http.NewServeMux()
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 		mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-			if ready.Load() {
+			// With a SPIFFE Workload API the gateway is not ready until its first SVID has arrived.
+			if ready.Load() && spiffe.Ready() {
 				_, _ = w.Write([]byte("ready"))
 				return
 			}
@@ -227,4 +258,39 @@ func recordRequest(e audit.Event) {
 	case "ccp":
 		metrics.Default.Inc("ccgateway_requests_total", "kind", "ccp", "outcome", e.Outcome, "caller", e.Caller)
 	}
+}
+
+// clientCerts lets a TLS listener accept (but not require) client certificates: those chaining to client_ca
+// and, when the spiffe section is configured, those chaining to the current bundle of a trusted SPIFFE trust
+// domain. The bundles are read at each handshake, so a rotation needs no restart. This is the coarse gate; the
+// identity layer then checks a certificate against the bundle of its own trust domain.
+func clientCerts(tc *tls.Config, clientCA string, withSpiffe bool) error {
+	var pem []byte
+	if clientCA != "" {
+		var err error
+		if pem, err = os.ReadFile(clientCA); err != nil {
+			return err
+		}
+	}
+	if !withSpiffe {
+		if pem != nil {
+			pool := x509.NewCertPool()
+			pool.AppendCertsFromPEM(pem)
+			tc.ClientCAs, tc.ClientAuth = pool, tls.VerifyClientCertIfGiven
+		}
+		return nil
+	}
+	tc.ClientAuth = tls.VerifyClientCertIfGiven
+	base := tc.Clone()
+	tc.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		c := base.Clone()
+		if a := spiffe.Current(); a != nil {
+			c.ClientCAs = a.ClientCAs(pem)
+		} else if pem != nil {
+			c.ClientCAs = x509.NewCertPool()
+			c.ClientCAs.AppendCertsFromPEM(pem)
+		}
+		return c, nil
+	}
+	return nil
 }

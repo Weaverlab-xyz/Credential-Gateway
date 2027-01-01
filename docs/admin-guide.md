@@ -125,6 +125,28 @@ is fixed (no open redirect); error text from the IdP is never shown. Every sign-
 admin's identity, and the console records which admin made each change. If the IdP is unreachable the gateway still runs and the
 admin token (if configured) still works. Sessions last 8 hours unless `session_ttl` says otherwise; **Sign out** ends the gateway session but not your IdP session.
 
+## 2b. Branding the console
+
+The console's colors and product name are configuration, not something a console user edits. Set them under `admin.theme`:
+
+```yaml
+admin:
+  theme:
+    preset: beyondtrust        # default | beyondtrust
+    product_name: Acme Credential Gateway   # optional, plain text, up to 40 characters
+    # Optional overrides, each #RRGGBB hex and nothing else. They win over the preset.
+    primary: "#1903A6"         # buttons, links, selected step
+    header: "#030973"          # the top bar
+    accent: "#FF5400"          # highlights, such as the selected tab's underline
+```
+
+- `default` (or leaving `theme` out) keeps the console's own look. Any of the three colors can be set on its own, with or without a preset.
+- The `beyondtrust` preset uses BeyondTrust Blue `#1903A6`, Navy `#030973` and Orange `#FF5400`. **It is an unofficial tie-in: the BeyondTrust names and colors belong to BeyondTrust.** Use your own colors if you do not want that association.
+- Only `#RRGGBB` is accepted. Anything else (a color name, `url(...)`, quotes, a semicolon) stops startup, as does an unknown key under `theme`. This keeps the console's strict Content-Security-Policy as it is.
+- The console follows the operating system's light or dark setting. In dark mode it lightens `primary` and `accent` just enough to stay readable on the dark surface, and it picks black or white text for whatever is on top of a color.
+- Contrast is checked. If `primary` is under 4.5:1 on the light page, or `accent` under 3:1, the gateway logs a warning at startup and the console shows a notice; the colors are still applied, so the choice stays yours.
+- The sign-in page is themed too: `GET /api/theme` returns only the resolved colors and the name, without signing in. Changes take effect when the configuration is reloaded; reload the browser page to see them.
+
 ## 3. How the gateway authenticates to each safe
 
 | Safe | Preferred | Needs a provisioned secret? |
@@ -151,6 +173,8 @@ Token files are re-read on every use, so a rotating workload-identity token or a
 1. In Pathfinder, register your platform's **OIDC issuer** and grant the gateway's identity read access to only the secrets it should serve. The token's audience must be your **Site ID**.
 2. Make the platform write the gateway's identity token to a file (for Kubernetes, a projected service-account token with that audience).
 3. In the console: **Safes → + Workload Credentials**. Enter the site ID, choose **File path**, and enter the token file's path. **Test connection**.
+
+**SPIRE JWT-SVID:** if you run SPIRE, a `spiffe-helper` sidecar can write a JWT-SVID (audience = your site ID) to the token file instead, provided your site trusts the SPIRE issuer. See [spiffe.md](spiffe.md#signing-in-to-a-workload-credentials-safe-with-a-jwt-svid).
 
 **Personal Access Token (fallback):** create the PAT in Pathfinder for an identity limited to the secrets the gateway should serve (PATs may need enabling for your site), supply it as an environment variable or file, and enter that reference instead.
 
