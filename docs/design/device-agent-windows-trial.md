@@ -2,7 +2,7 @@
 
 This tests the [device agent](device-agent.md) prototype with a **standalone** gateway. It does not work through the VM Dashboard's hosted gateway yet, because the ingress there ends TLS.
 
-**None of this has been run on Windows, against a real SPIRE server, or against Entra ID.** Names in `<angle brackets>` are yours to fill in.
+**None of this has been run on Windows or against Entra ID.** The agent has worked with a real SPIRE server on Linux and a stand-in identity provider. Names in `<angle brackets>` are yours to fill in.
 
 ## 1. Entra ID
 

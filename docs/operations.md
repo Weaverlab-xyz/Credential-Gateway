@@ -69,7 +69,7 @@ ops:
 | Path | Meaning | Use for |
 |---|---|---|
 | `/healthz` | the process is up (always `200 ok`) | Kubernetes **liveness** probe |
-| `/readyz` | `200` when every listener is bound; `503` as soon as a stop signal arrives | Kubernetes **readiness** probe |
+| `/readyz` | `200` when every listener is bound; `503` as soon as a stop signal arrives. With `spiffe.workload_api`, also `503` until the first SVID arrives and, if a listener uses `tls_spiffe`, while that SVID is expired | Kubernetes **readiness** probe |
 | `/metrics` | Prometheus text format | scraping |
 
 ### Metrics

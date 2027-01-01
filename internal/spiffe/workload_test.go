@@ -85,7 +85,7 @@ func TestTheListenerRefusesUntilTheFirstSVIDThenFollowsRotation(t *testing.T) {
 	self := spiffeid.RequireFromString("spiffe://example.org/gateway")
 	c := clientFor(d, self, nil)
 
-	if Ready() {
+	if Ready(true) || Ready(false) {
 		t.Fatal("ready before any SVID arrived")
 	}
 	if _, err := ServerCertificate(nil); err == nil {
@@ -96,7 +96,7 @@ func TestTheListenerRefusesUntilTheFirstSVIDThenFollowsRotation(t *testing.T) {
 	}
 
 	first := w.Push(t, d, "/gateway")
-	waitFor(t, "readiness", Ready)
+	waitFor(t, "readiness", func() bool { return Ready(true) })
 	if id, ok := a.SelfID(); !ok || id != self {
 		t.Fatalf("the gateway's own ID: %v %v", id, ok)
 	}
@@ -124,7 +124,7 @@ func TestRotationOfTheCAIsFollowed(t *testing.T) {
 	w := spiffetest.NewWorkloadAPI(t)
 	a := workloadAuthority(t, w)
 	w.Push(t, d, "/gateway")
-	waitFor(t, "readiness", Ready)
+	waitFor(t, "readiness", func() bool { return Ready(true) })
 	before := metrics.Default.Value(bundleUpdates, "source", "workload_api")
 
 	// An SVID alone does not count as a bundle update.
@@ -155,7 +155,7 @@ func TestClientsAreVerifiedAgainstTheWorkloadBundles(t *testing.T) {
 	w := spiffetest.NewWorkloadAPI(t)
 	a := workloadAuthority(t, w)
 	w.Push(t, own, "/gateway", fed)
-	waitFor(t, "readiness", Ready)
+	waitFor(t, "readiness", func() bool { return Ready(true) })
 	addr := serveTLS(t, a)
 	gw := spiffeid.RequireFromString("spiffe://example.org/gateway")
 
@@ -217,7 +217,7 @@ func TestSVIDExpiryGaugeAndAnUnchangedConfigurationKeepsTheSource(t *testing.T) 
 	w := spiffetest.NewWorkloadAPI(t)
 	a := workloadAuthority(t, w)
 	cert := w.Push(t, d, "/gateway")
-	waitFor(t, "readiness", Ready)
+	waitFor(t, "readiness", func() bool { return Ready(true) })
 
 	var out stringsBuilder
 	metrics.Default.Expose(&out)
@@ -225,14 +225,35 @@ func TestSVIDExpiryGaugeAndAnUnchangedConfigurationKeepsTheSource(t *testing.T) 
 		t.Fatalf("expiry gauge missing %q in:\n%s", want, out.String())
 	}
 	// A reload with the same spiffe section keeps the running source and its SVID.
-	if b := Configure(&config.SpiffeConfig{WorkloadAPI: w.Addr()}, t.Logf); b != a || !Ready() {
+	if b := Configure(&config.SpiffeConfig{WorkloadAPI: w.Addr()}, t.Logf); b != a || !Ready(true) {
 		t.Fatal("an unchanged configuration restarted the Workload API source")
 	}
 	// Removing the section stops it; the gateway is then "ready" as far as SPIFFE is concerned.
 	Configure(nil, nil)
-	if !Ready() || Current() != nil {
+	if !Ready(true) || Current() != nil {
 		t.Fatal("still waiting on a Workload API after the section was removed")
 	}
+}
+
+// An agent that stops answering leaves the gateway with an SVID that runs out: a listener that presents it then
+// refuses every connection, so the gateway must stop reporting ready, and recover by itself when a new one arrives.
+func TestAnExpiredSVIDMakesATLSSpiffeGatewayNotReady(t *testing.T) {
+	d := spiffetest.NewDomain(t, "example.org")
+	w := spiffetest.NewWorkloadAPI(t)
+	workloadAuthority(t, w)
+	w.SVIDOpts = []spiffetest.Opt{func(c *x509.Certificate) { c.NotAfter = time.Now().Add(3 * time.Second) }}
+	w.Push(t, d, "/gateway")
+	waitFor(t, "readiness", func() bool { return Ready(true) })
+	waitFor(t, "not ready after the SVID expired", func() bool { return !Ready(true) })
+	if _, err := ServerCertificate(nil); err == nil {
+		t.Fatal("an expired SVID was offered")
+	}
+	if !Ready(false) {
+		t.Fatal("a gateway that only takes bundles from the Workload API can still serve")
+	}
+	w.SVIDOpts = nil
+	w.Push(t, d, "/gateway")
+	waitFor(t, "readiness after the renewal", func() bool { return Ready(true) })
 }
 
 type stringsBuilder struct{ b []byte }

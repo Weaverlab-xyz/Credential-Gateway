@@ -83,7 +83,7 @@ gateway:
 - Register the gateway's pod with SPIRE (for example by namespace and service account) so the agent issues it an SVID. **The pod is not ready until the first SVID arrives** (`/readyz`), so a missing registration shows as pods that never become ready, not as an outage.
 - The console, if enabled, still uses `gateway.tls.existingSecret`.
 - `tlsSpiffe` changes the listener setup and restarts the pods; changing the socket address alone reloads live. The `ci/spiffe-values.yaml` fixture is the tested example.
-- **Not verified:** the CSI driver and the mount in a real cluster, a real SPIRE agent, and Windows nodes (use `tcp://` or `npipe:` there).
+- **Not verified:** the CSI driver and the mount in a real cluster, and Windows nodes (use `tcp://` or `npipe:` there).
 
 ## SPIFFE: signing in to Workload Credentials
 

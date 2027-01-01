@@ -15,6 +15,8 @@ import (
 // Push is called, as an agent does when it rotates an SVID or a bundle. go-spiffe's own fake is internal to
 // that module, so this is a small one for the calls the gateway makes (FetchX509SVID, FetchJWTBundles).
 type WorkloadAPI struct {
+	SVIDOpts []Opt // applied to every SVID that Push makes
+
 	workload.UnimplementedSpiffeWorkloadAPIServer
 	addr string
 	srv  *grpc.Server
@@ -47,7 +49,7 @@ func (w *WorkloadAPI) Addr() string { return w.addr }
 // issued certificate.
 func (w *WorkloadAPI) Push(t *testing.T, d *Domain, path string, federated ...*Domain) *x509.Certificate {
 	t.Helper()
-	cert, key := d.SVID(t, path)
+	cert, key := d.SVID(t, path, w.SVIDOpts...)
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		t.Fatal(err)
