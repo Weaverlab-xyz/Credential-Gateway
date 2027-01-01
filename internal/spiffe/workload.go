@@ -40,6 +40,8 @@ type x509State struct {
 	bundles *x509bundle.Set
 }
 
+func (s *x509State) expired() bool { return !s.expires.IsZero() && time.Now().After(s.expires) }
+
 func (a *Authority) startWorkload(ctx context.Context, addr string) {
 	w := &workload{addr: addr, a: a}
 	a.wl = w
@@ -128,13 +130,15 @@ func fingerprint(set *x509bundle.Set) string {
 var ErrNoSVID = errors.New("the gateway has no SVID from the Workload API yet")
 
 // Ready reports whether the gateway can serve: always when no Workload API is configured, otherwise once its
-// first SVID has arrived. A gateway whose listeners use tls_spiffe refuses connections until then.
-func Ready() bool {
+// first SVID has arrived. servesSVID says that a listener uses tls_spiffe: that listener refuses connections until
+// then, and again when the SVID has expired without being renewed, so the gateway is not ready then either.
+func Ready(servesSVID bool) bool {
 	a := Current()
 	if a == nil || a.wl == nil {
 		return true
 	}
-	return a.wl.x509.Load() != nil
+	st := a.wl.x509.Load()
+	return st != nil && (!servesSVID || !st.expired())
 }
 
 // ServerCertificate is a listener's tls.Config.GetCertificate for tls_spiffe: the gateway's current X.509-SVID.
@@ -149,7 +153,7 @@ func ServerCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if st == nil {
 		return nil, ErrNoSVID
 	}
-	if !st.expires.IsZero() && time.Now().After(st.expires) {
+	if st.expired() {
 		return nil, fmt.Errorf("the gateway's SVID expired at %s and has not been renewed", st.expires.UTC().Format(time.RFC3339))
 	}
 	return st.cert, nil

@@ -90,7 +90,7 @@ func run(ctx context.Context, cfgPath string) error {
 	var ready atomic.Bool
 	metrics.Default.Gauge("ccgateway_ready", "1 when the gateway is ready for traffic.", func() []metrics.Sample {
 		v := 0.0
-		if ready.Load() && spiffe.Ready() {
+		if ready.Load() && spiffe.Ready(servesSVID(cfg)) {
 			v = 1
 		}
 		return []metrics.Sample{{Value: v}}
@@ -136,6 +136,9 @@ func run(ctx context.Context, cfgPath string) error {
 	return runErr
 }
 
+// servesSVID reports whether a listener presents the gateway's own SVID, so that it cannot serve without a current one.
+func servesSVID(cfg *config.Config) bool { return cfg.CCP.TLSSpiffe || cfg.Reverse.TLSSpiffe }
+
 // bindAll opens every configured port before serving anything, so a port conflict or bad
 // address is a clear startup error rather than a failure in a background goroutine.
 func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, error) {
@@ -177,7 +180,7 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 			if cfg.CCP.TLSSpiffe {
 				tc.GetCertificate = spiffe.ServerCertificate
 			}
-			if err := clientCerts(tc, cfg.CCP.ClientCA, cfg.Spiffe.Configured()); err != nil {
+			if err := clientCerts(tc, cert, key, cfg.CCP.ClientCA, cfg.Spiffe.Configured()); err != nil {
 				return nil, err
 			}
 		}
@@ -196,7 +199,7 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 			if rc.TLSSpiffe {
 				tc.GetCertificate = spiffe.ServerCertificate
 			}
-			if err := clientCerts(tc, rc.ClientCA, cfg.Spiffe.Configured()); err != nil {
+			if err := clientCerts(tc, cert, key, rc.ClientCA, cfg.Spiffe.Configured()); err != nil {
 				closeAll()
 				return nil, err
 			}
@@ -231,8 +234,9 @@ func bindAll(cfg *config.Config, a *app.App, ready *atomic.Bool) ([]listener, er
 		mux := http.NewServeMux()
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 		mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-			// With a SPIFFE Workload API the gateway is not ready until its first SVID has arrived.
-			if ready.Load() && spiffe.Ready() {
+			// With a SPIFFE Workload API the gateway is not ready until its first SVID has arrived, and a tls_spiffe
+			// listener needs one that has not expired.
+			if ready.Load() && spiffe.Ready(servesSVID(cfg)) {
 				_, _ = w.Write([]byte("ready"))
 				return
 			}
@@ -264,7 +268,11 @@ func recordRequest(e audit.Event) {
 // and, when the spiffe section is configured, those chaining to the current bundle of a trusted SPIFFE trust
 // domain. The bundles are read at each handshake, so a rotation needs no restart. This is the coarse gate; the
 // identity layer then checks a certificate against the bundle of its own trust domain.
-func clientCerts(tc *tls.Config, clientCA string, withSpiffe bool) error {
+//
+// cert and key are the listener's own certificate files, if it has them: with SPIFFE each connection gets its own
+// copy of the settings, which replaces the one http.Server.ServeTLS adds the files and HTTP/2 to, so both must be
+// in it already.
+func clientCerts(tc *tls.Config, cert, key, clientCA string, withSpiffe bool) error {
 	var pem []byte
 	if clientCA != "" {
 		var err error
@@ -280,7 +288,15 @@ func clientCerts(tc *tls.Config, clientCA string, withSpiffe bool) error {
 		}
 		return nil
 	}
+	if cert != "" {
+		pair, err := tls.LoadX509KeyPair(cert, key)
+		if err != nil {
+			return fmt.Errorf("tls_cert and tls_key: %w", err)
+		}
+		tc.Certificates = []tls.Certificate{pair}
+	}
 	tc.ClientAuth = tls.VerifyClientCertIfGiven
+	tc.NextProtos = []string{"h2", "http/1.1"}
 	base := tc.Clone()
 	tc.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
 		c := base.Clone()

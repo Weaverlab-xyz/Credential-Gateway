@@ -93,7 +93,7 @@ callers:
 - **Caller verification.** An X.509-SVID presented by a caller must chain to the bundle of *its own* trust domain as the agent reports it; a JWT-SVID is checked against the agent's JWT bundle for the subject's trust domain. A trust domain the agent does not vouch for matches nothing. `client_ca` and bundle files or endpoints still work alongside, for callers outside SPIRE. When a trust domain is both listed under `trust_domains` and known to the agent, the listed source is used while it is current and the agent's bundle otherwise.
 - **Caller rules with a Workload API** accept any well-formed trust domain in `spiffe.id` and `id_prefix`, because the set of federated domains is learned at run time. Without `workload_api` the ID must be in a listed trust domain, as before.
 
-**It fails closed.** Until the agent has delivered the first SVID, every TLS connection to a `tls_spiffe` listener fails the handshake and `/readyz` returns 503 (so Kubernetes sends no traffic). If the agent goes away the gateway keeps serving with the last SVID and bundles it has, and keeps retrying; it stops presenting an SVID once that SVID's own expiry passes. A gateway whose agent never answers therefore never becomes ready: check the socket path and the registration entry (the log reports each failed watch). The same applies when `workload_api` is set only for bundles and no listener uses `tls_spiffe`: readiness waits for the first SVID, so register the gateway either way.
+**It fails closed.** Until the agent has delivered the first SVID, every TLS connection to a `tls_spiffe` listener fails the handshake and `/readyz` returns 503 (so Kubernetes sends no traffic). If the agent goes away the gateway keeps serving with the last SVID and bundles it has, and keeps retrying; once that SVID's own expiry passes, `tls_spiffe` listeners refuse connections and `/readyz` returns 503 until a new one arrives. A gateway whose agent never answers therefore never becomes ready: check the socket path and the registration entry (the log reports each failed watch). The same applies when `workload_api` is set only for bundles and no listener uses `tls_spiffe`: readiness waits for the first SVID, so register the gateway either way.
 
 **Metrics** (on the ops listener, see [operations.md](operations.md)): `ccgateway_spiffe_svid_expiry_timestamp_seconds` (when the gateway's current SVID expires; alert when `time()` approaches it, which means rotation has stopped) and `ccgateway_spiffe_bundle_updates_total{source}` (`workload_api`, `endpoint`, `file`; the Workload API source counts only real changes to the set of CA certificates, not SVID rotations).
 
@@ -193,11 +193,11 @@ volumes:
   svid-token:
 ```
 
-Register the helper's workload with SPIRE with a selector the helper will match, for example `spire-server entry create -parentID <agent id> -spiffeID spiffe://example.org/gateway -selector docker:label:com.example:gateway -jwtSVIDTTL 300`. Two caveats: the helper's UID needs to be able to write the volume and the gateway's UID to read it, and the agent socket must be readable by the helper.
+Register the helper's workload with SPIRE with a selector the helper will match, for example `spire-server entry create -parentID <agent id> -spiffeID spiffe://example.org/gateway -selector docker:label:com.example:gateway -jwtSVIDTTL 300`. Two caveats: the helper's UID needs to be able to write the volume and the gateway's UID to read it (spiffe-helper writes the token with mode 0600, so run both as the same UID), and the agent socket must be readable by the helper.
 
 ### How it behaves
 
-The token file is read on **every call** to the Safe, so rotation needs no restart (the gateway's tests cover a file replaced between calls). What follows is read from the code, not observed against a real helper:
+The token file is read on **every call** to the Safe, so rotation needs no restart (the gateway's tests cover a file replaced between calls). Renewal has been watched with a real helper; the failure cases below are read from the code:
 
 - **File missing** (the helper has not fetched a token yet, or the volume is not shared): the call fails with `read token_file: ...` and the caller gets an error, not a deny. Calls succeed once the file appears; nothing needs a restart. Cached values keep being served within `cache_ttl` (and `cache_stale_if_error`), so a short gap behind a warm cache is invisible.
 - **Token expired** (the helper stopped renewing): the Safe returns 401 and the gateway reports an unauthorized error. It is not retried and it does not cache the failure.
@@ -235,4 +235,16 @@ Tested here with generated SVIDs and bundles: valid, expired, wrong-audience and
 
 The Workload API path is tested against a fake Workload API (a small gRPC server in `internal/spiffe/spiffetest` that pushes SVIDs and bundles to open streams): not ready and refusing handshakes before the first SVID, ready after it, SVID rotation and CA rotation followed with the listener still up (also with the real `ccgateway` binary), the bundle counter ignoring SVID-only rotations, client certificates and JWT-SVIDs from the agent's own and federated trust domains accepted and an unlisted one refused, and the expiry gauge.
 
-**Not yet tried with the real thing:** signing in to Workload Credentials with a SPIRE JWT-SVID (a real SPIRE agent, spiffe-helper, and a real Workload Credentials site that trusts the SPIRE issuer: the chart's sidecar renders and passes the gateway's config checks, nothing more); a real SPIRE server and agent (including the Workload API's behaviour when no entry matches, and agent restarts), the https_spiffe bundle endpoint profile against SPIRE (covered by the library, not by a test here), federation between trust domains against a real federated deployment, the SPIFFE CSI driver and the chart's mount in a real cluster, and the Workload API on Windows.
+**Against real SPIRE** (SPIRE 1.17.0 on Linux, two federated trust domains, join-token nodes, unix workload attestation, SVIDs of one minute; run by hand, not in CI), with one gateway per bundle source (`workload_api`, `bundle_file`, `https_spiffe` `bundle_endpoint`):
+
+- X.509-SVIDs and JWT-SVIDs accepted from both trust domains; a registered workload outside the prefix, a wrong audience and a junk token refused with 403.
+- Before its entry exists the gateway answers `/readyz` with 503 and refuses handshakes; about 5 seconds after registration it was ready.
+- The gateway's SVID was renewed, and SPIRE's X.509 and JWT authorities rotated, with 382 calls in a row succeeding.
+- After an authority was revoked, credentials it had signed were refused within 3 seconds with `workload_api` and `bundle_endpoint` (the server's `refresh_hint` was 10 seconds). With `bundle_file` they stay valid **until someone replaces the file**.
+- With the agent stopped, or the gateway's entry deleted, calls work until the SVID expires, then `/readyz` is 503 and handshakes fail; it recovered by itself about 10 seconds after the agent or entry coming back.
+- The real spiffe-helper (0.12.4) with the configuration above renewed a 40-second token while calls kept working. The Safe was a stand-in that checked the token's signature, issuer and audience through SPIRE's own OIDC discovery provider. SPIRE signed it with **ES384** by default, so check that Workload Credentials accepts that (or set `jwt_key_type` on the SPIRE server).
+- The prototype [device agent](design/device-agent.md) with a device SVID from the real agent and a stand-in identity provider.
+
+That run found two bugs, now fixed: a listener with `tls_cert`/`tls_key` refused every connection once a `spiffe` section was set, and `/readyz` stayed 200 after the gateway's SVID had expired.
+
+**Not yet tried with the real thing:** signing in to a real Workload Credentials site with a SPIRE JWT-SVID, the SPIFFE CSI driver and the chart's mount and sidecar in a real cluster, the `https_web` bundle endpoint profile against SPIRE, node attestation other than join tokens, and the Workload API on Windows.
