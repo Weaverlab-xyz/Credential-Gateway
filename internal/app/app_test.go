@@ -60,10 +60,19 @@ func (c counting) Get(context.Context, provider.Ref) (*provider.Secret, error) {
 
 var registerOnce sync.Once
 
+// duringLoad, when set, runs once in the middle of the next load: the config file has been read, the connector
+// files have not, and the new configuration is not in place yet.
+var duringLoad atomic.Pointer[func()]
+
 func setup(t *testing.T, yaml string) (*app.App, string) {
 	t.Helper()
 	registerOnce.Do(func() {
-		provider.Register("countingsafe", func(name string, _ map[string]any) (provider.Provider, error) { return counting{name}, nil })
+		provider.Register("countingsafe", func(name string, _ map[string]any) (provider.Provider, error) {
+			if f := duringLoad.Swap(nil); f != nil {
+				(*f)()
+			}
+			return counting{name}, nil
+		})
 	})
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
@@ -363,9 +372,79 @@ func TestWarmWithoutATTLIsRefusedAtLoad(t *testing.T) {
 	}
 	al, _ := audit.Open("")
 	a := &app.App{Path: p, Audit: al}
-	provider.Register("countingsafe", func(name string, _ map[string]any) (provider.Provider, error) { return counting{name}, nil })
+	provider.Register("countingsafe", func(name string, _ map[string]any) (provider.Provider, error) {
+		if f := duringLoad.Swap(nil); f != nil {
+			(*f)()
+		}
+		return counting{name}, nil
+	})
 	err := a.Load()
 	if err == nil || !strings.Contains(err.Error(), "warm") {
 		t.Fatalf("warm without a ttl is a mistake that must stop the load, got %v", err)
 	}
+}
+
+// A file that changes while a load is under way must be loaded by the next check. If the load recorded the changed
+// file as the one it had loaded, the old configuration would stay in force until somebody edited it again: a caller
+// disabled at that moment would keep its access.
+func TestWatcherAppliesAConfigThatChangedDuringALoad(t *testing.T) {
+	a, path := setup(t, base)
+	later := "providers:\n  - {name: s, type: countingsafe, cache_ttl: 1m, token: x}\ncallers: [{name: later, cidrs: [10.0.0.0/8]}]\n"
+	change := func() {
+		if err := os.WriteFile(path, []byte(later), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	duringLoad.Store(&change)
+	if err := a.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.State().Cfg.Callers) != 0 {
+		t.Fatal("setup: the change must land after the config file was read")
+	}
+	watch(t, a)
+	waitUntil(t, "the change made during the load", func() bool { return len(a.State().Cfg.Callers) == 1 })
+}
+
+// The same when two loads overlap (the console saves while the watcher reloads) and the older one finishes last.
+func TestWatcherRecoversWhenAnOlderLoadFinishesLast(t *testing.T) {
+	a, path := setup(t, base)
+	later := "providers:\n  - {name: s, type: countingsafe, cache_ttl: 1m, token: x}\ncallers: [{name: later, cidrs: [10.0.0.0/8]}]\n"
+	overlap := func() {
+		if err := os.WriteFile(path, []byte(later), 0o600); err != nil {
+			t.Error(err)
+		}
+		if err := a.Load(); err != nil {
+			t.Error(err)
+		}
+	}
+	duringLoad.Store(&overlap)
+	if err := a.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.State().Cfg.Callers) != 0 {
+		t.Fatal("setup: the older load must finish last")
+	}
+	watch(t, a)
+	waitUntil(t, "the newer config to be restored", func() bool { return len(a.State().Cfg.Callers) == 1 })
+}
+
+// Starting the watcher must not reload a configuration that has not changed, connector files included.
+func TestWatcherDoesNotReloadAnUnchangedConfigWithConnectors(t *testing.T) {
+	dir := t.TempDir()
+	conn := filepath.Join(dir, "c.yaml")
+	if err := os.WriteFile(conn, []byte("name: c\nmatch: {host: c.example.com}\nprovider: s\nref: {k: v}\ninject: {type: bearer}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := setup(t, "connectors_dir: '"+dir+"'\n"+base)
+	st := a.State()
+	watch(t, a)
+	time.Sleep(300 * time.Millisecond)
+	if a.State() != st {
+		t.Fatal("the watcher reloaded an unchanged configuration")
+	}
+	if err := os.WriteFile(conn, []byte("name: c\nmatch: {host: d.example.com}\nprovider: s\nref: {k: v}\ninject: {type: bearer}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the connector change", func() bool { return a.State() != st })
 }

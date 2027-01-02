@@ -7,7 +7,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -18,22 +17,38 @@ import (
 // noticed. It fails (and the caller skips the tick) if the file is momentarily unreadable,
 // as happens while Kubernetes swaps a ConfigMap volume in place.
 func (a *App) fingerprint() (string, error) {
-	h := sha256.New()
-	b, err := os.ReadFile(a.Path)
+	c, err := hashConfig(a.Path)
 	if err != nil {
 		return "", err
 	}
-	h.Write(b)
-	if st := a.State(); st != nil && st.Cfg.Connectors != "" {
-		ents, err := os.ReadDir(st.Cfg.Connectors)
+	dir := ""
+	if st := a.State(); st != nil {
+		dir = st.Cfg.Connectors
+	}
+	d, err := hashConnectors(dir)
+	return c + d, err
+}
+
+func hashConfig(path string) (string, error) {
+	b, err := os.ReadFile(path) //nolint:gosec // operator-supplied config path
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func hashConnectors(dir string) (string, error) {
+	h := sha256.New()
+	if dir != "" {
+		ents, err := os.ReadDir(dir) // sorted by name
 		if err == nil {
-			sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
 			for _, e := range ents {
 				ext := strings.ToLower(filepath.Ext(e.Name()))
 				if e.IsDir() || (ext != ".yaml" && ext != ".yml") {
 					continue
 				}
-				c, err := os.ReadFile(filepath.Join(st.Cfg.Connectors, e.Name()))
+				c, err := os.ReadFile(filepath.Join(dir, e.Name()))
 				if err != nil {
 					return "", err
 				}
@@ -64,7 +79,7 @@ func (a *App) WatchConfig(ctx context.Context, every time.Duration) {
 			if err != nil {
 				continue
 			}
-			if last, _ := a.lastFP.Load().(string); fp == last || fp == rejected {
+			if st := a.State(); (st != nil && fp == st.fingerprint) || fp == rejected {
 				continue
 			}
 			if err := a.Load(); err != nil {
